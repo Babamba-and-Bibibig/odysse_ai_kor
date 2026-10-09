@@ -1,0 +1,16 @@
+[package]
+name = "ody-evidence-db"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license-file.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde_json = "1.0"
+rusqlite = { version = "0.32.1", features = ["bundled"] }
+ody-application = { path = "../work-cycle/application" }
+ody-domain = { path = "../work-cycle/domain" }

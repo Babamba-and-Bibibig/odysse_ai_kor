@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
+    <title>Ody 프로젝트 개발 보고서</title>
+    <link rel="stylesheet" href="/frontend/styles.css">
+  </head>
+  <body>
+    <a class="skip-link" href="#report-content">보고서 본문으로 이동</a>
+    <main id="report-content" class="report-layout" tabindex="-1">
+      <p id="report-loading" class="empty-state" role="status" hidden>보고서 데이터를 불러오는 중입니다.</p>
+      <section id="report-error" class="empty-state" role="alert" hidden></section>
+      <div id="report-root" class="developer-report" hidden></div>
+      <noscript>
+        <p class="empty-state">이 보고서는 JavaScript를 켠 뒤에 볼 수 있습니다.</p>
+      </noscript>
+    </main>
+    <script src="/frontend/app.js" defer></script>
+  </body>
+</html>

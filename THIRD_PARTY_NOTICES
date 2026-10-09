@@ -1,0 +1,77 @@
+Ody 제삼자 구성요소 고지
+
+Ody 원저작물의 비상업 라이선스는 외부 의존성의 라이선스를 변경하지 않습니다.
+제삼자 구성요소에는 각각의 라이선스·저작권·출처 표시가 유지됩니다.
+루트 LICENSE는 해당 라이선스로 배포되는 원저작 자료에만 적용됩니다.
+
+이 소스 저장소는 아래 Rust 의존성의 소스를 직접 포함하지 않습니다. Cargo가 Cargo.lock에 따라 별도 라이선스가 적용되는 소스를 가져옵니다. 목록에는 결정된 빌드·개발·플랫폼 의존성이 포함되므로 모든 실행 파일에 들어가는 라이브러리 목록과 같지 않습니다.
+아래 라이선스 표현은 고정된 크레이트 메타데이터에서 복사했습니다. 각 크레이트의 소스 압축 파일에 적용 라이선스와 출처 고지가 있습니다. 제삼자 코드나 컴파일된 구성요소를 포함해 재배포할 때는 해당 원저작자의 조건과 고지를 보존해야 합니다. 이 목록은 그 조건과 고지를 대체하지 않습니다.
+
+SQLite: rusqlite는 libsqlite3-sys에 포함된 SQLite를 사용합니다. Rust 래퍼에는 MIT가 적용됩니다. SQLite 자체에는 별도의 공개 영역 기증 조건이 있습니다: https://www.sqlite.org/copyright.html
+Unicode: unicode-ident의 라이선스 표현은 (MIT OR Apache-2.0) AND Unicode-3.0입니다. Unicode 라이선스는 Rust 코드 라이선스의 대안이 아니라 추가 조건입니다. 소스 압축 파일에는 LICENSE-UNICODE, LICENSE-MIT, LICENSE-APACHE가 포함됩니다.
+
+고정된 크레이트 | 버전 | 선언된 라이선스 | 소스 압축 파일
+ahash | 0.8.12 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/ahash/0.8.12/download
+bitflags | 2.12.1 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/bitflags/2.12.1/download
+block-buffer | 0.10.4 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/block-buffer/0.10.4/download
+block-buffer | 0.12.1 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/block-buffer/0.12.1/download
+bytes | 1.12.1 | MIT | https://crates.io/api/v1/crates/bytes/1.12.1/download
+cc | 1.2.63 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/cc/1.2.63/download
+cfg-if | 1.0.4 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/cfg-if/1.0.4/download
+chacha20 | 0.10.2 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/chacha20/0.10.2/download
+const-oid | 0.10.2 | Apache-2.0 OR MIT | https://crates.io/api/v1/crates/const-oid/0.10.2/download
+cpufeatures | 0.2.17 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/cpufeatures/0.2.17/download
+cpufeatures | 0.3.1 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/cpufeatures/0.3.1/download
+crypto-common | 0.1.7 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/crypto-common/0.1.7/download
+crypto-common | 0.2.2 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/crypto-common/0.2.2/download
+data-encoding | 2.11.1 | MIT | https://crates.io/api/v1/crates/data-encoding/2.11.1/download
+digest | 0.10.7 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/digest/0.10.7/download
+digest | 0.11.3 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/digest/0.11.3/download
+fallible-iterator | 0.3.0 | MIT/Apache-2.0 | https://crates.io/api/v1/crates/fallible-iterator/0.3.0/download
+fallible-streaming-iterator | 0.1.9 | MIT/Apache-2.0 | https://crates.io/api/v1/crates/fallible-streaming-iterator/0.1.9/download
+find-msvc-tools | 0.1.9 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/find-msvc-tools/0.1.9/download
+fs2 | 0.4.3 | MIT/Apache-2.0 | https://crates.io/api/v1/crates/fs2/0.4.3/download
+generic-array | 0.14.7 | MIT | https://crates.io/api/v1/crates/generic-array/0.14.7/download
+getrandom | 0.4.3 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/getrandom/0.4.3/download
+hashbrown | 0.14.5 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/hashbrown/0.14.5/download
+hashlink | 0.9.1 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/hashlink/0.9.1/download
+http | 1.5.0 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/http/1.5.0/download
+httparse | 1.10.1 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/httparse/1.10.1/download
+hybrid-array | 0.4.15 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/hybrid-array/0.4.15/download
+itoa | 1.0.18 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/itoa/1.0.18/download
+libc | 0.2.186 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/libc/0.2.186/download
+libsqlite3-sys | 0.30.1 | MIT | https://crates.io/api/v1/crates/libsqlite3-sys/0.30.1/download
+log | 0.4.34 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/log/0.4.34/download
+memchr | 2.8.3 | Unlicense OR MIT | https://crates.io/api/v1/crates/memchr/2.8.3/download
+once_cell | 1.21.4 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/once_cell/1.21.4/download
+pkg-config | 0.3.33 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/pkg-config/0.3.33/download
+proc-macro2 | 1.0.106 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/proc-macro2/1.0.106/download
+quote | 1.0.45 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/quote/1.0.45/download
+r-efi | 6.0.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later | https://crates.io/api/v1/crates/r-efi/6.0.0/download
+rand | 0.10.3 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/rand/0.10.3/download
+rand_core | 0.10.1 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/rand_core/0.10.1/download
+rusqlite | 0.32.1 | MIT | https://crates.io/api/v1/crates/rusqlite/0.32.1/download
+serde | 1.0.228 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/serde/1.0.228/download
+serde_core | 1.0.228 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/serde_core/1.0.228/download
+serde_derive | 1.0.228 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/serde_derive/1.0.228/download
+serde_json | 1.0.150 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/serde_json/1.0.150/download
+sha1 | 0.11.0 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/sha1/0.11.0/download
+sha2 | 0.10.9 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/sha2/0.10.9/download
+shlex | 2.0.1 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/shlex/2.0.1/download
+smallvec | 1.15.1 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/smallvec/1.15.1/download
+syn | 2.0.117 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/syn/2.0.117/download
+syn | 3.0.6 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/syn/3.0.6/download
+thiserror | 2.0.21 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/thiserror/2.0.21/download
+thiserror-impl | 2.0.21 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/thiserror-impl/2.0.21/download
+tungstenite | 0.30.0 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/tungstenite/0.30.0/download
+typenum | 1.20.1 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/typenum/1.20.1/download
+unicode-ident | 1.0.24 | (MIT OR Apache-2.0) AND Unicode-3.0 | https://crates.io/api/v1/crates/unicode-ident/1.0.24/download
+uuid | 1.24.0 | Apache-2.0 OR MIT | https://crates.io/api/v1/crates/uuid/1.24.0/download
+vcpkg | 0.2.15 | MIT/Apache-2.0 | https://crates.io/api/v1/crates/vcpkg/0.2.15/download
+version_check | 0.9.5 | MIT/Apache-2.0 | https://crates.io/api/v1/crates/version_check/0.9.5/download
+winapi | 0.3.9 | MIT/Apache-2.0 | https://crates.io/api/v1/crates/winapi/0.3.9/download
+winapi-i686-pc-windows-gnu | 0.4.0 | MIT/Apache-2.0 | https://crates.io/api/v1/crates/winapi-i686-pc-windows-gnu/0.4.0/download
+winapi-x86_64-pc-windows-gnu | 0.4.0 | MIT/Apache-2.0 | https://crates.io/api/v1/crates/winapi-x86_64-pc-windows-gnu/0.4.0/download
+zerocopy | 0.8.50 | BSD-2-Clause OR Apache-2.0 OR MIT | https://crates.io/api/v1/crates/zerocopy/0.8.50/download
+zerocopy-derive | 0.8.50 | BSD-2-Clause OR Apache-2.0 OR MIT | https://crates.io/api/v1/crates/zerocopy-derive/0.8.50/download
+zmij | 1.0.23 | MIT | https://crates.io/api/v1/crates/zmij/1.0.23/download

@@ -1,0 +1,909 @@
+//! Typed runtime recovery authority, distinct from result acceptance and retired cleanup recovery.
+
+use super::canonical_evidence_service::CanonicalEvidenceService;
+use super::control_boundary_service::{
+    current_formal_root_record_is_exact, recovery_handoff_record_is_exact,
+};
+use super::delegated_lifecycle_service::DurableDelegatedLifecycleView;
+use super::delegated_lifecycle_service::{DelegatedLifecycleService, return_ingestion};
+use super::delegation_recovery_service::{RecoveryError, RecoveryResult};
+use crate::ports::canonical_evidence_store::{
+    CanonicalCommitReceipt, CanonicalEvidenceStore, StoredCanonicalSource,
+};
+use ody_domain::canonical_cycle::{CycleState, CycleStateView, NextDecision};
+use ody_domain::canonical_delegation::{CompleteDelegatedInjection, RuntimeBoundDispatch};
+use ody_domain::canonical_evidence::{
+    CanonicalRole, CanonicalSourceEnvelope, CanonicalSourceInput, CanonicalSourceKind,
+    PersistedControlKind, PersistedCycleAction, ProvenanceRef, Sha256Digest,
+};
+use ody_domain::canonical_recovery::runtime::{
+    CompletedReturnSource, RuntimeRecoveryEvent, RuntimeRecoveryEvidence, RuntimeRecoveryMethod,
+    RuntimeRecoveryReview, RuntimeRetryEvidence,
+};
+
+pub mod interruption;
+
+/// Read-only identities and original source references needed for an explicit root review.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct RuntimeRecoveryContext {
+    /// Exact inspected head, paired with the surrounding contract's order and envelope hash.
+    pub head_id: String,
+    /// Exact inspected canonical order.
+    pub head_order: u64,
+    /// Exact inspected source envelope hash.
+    pub head_hash: String,
+    /// Stage displayed by the inspected contract.
+    pub stage: String,
+    /// Attempt displayed by the inspected contract.
+    pub attempt_sequence: u64,
+    /// Current admitted root boundary.
+    pub authority_id: String,
+    /// Instruction of this attempt, if delegation was prepared.
+    pub injection_id: Option<String>,
+    /// Original assignment observations and recovery proofs available for inspection.
+    pub evidence_ids: Vec<String>,
+    /// Current unfinished worker's interruption observation, if one was recorded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interruption_record_id: Option<String>,
+    /// True when the caller must reopen the original parent before reconnecting its worker.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub continuation_requires_original_parent: Option<bool>,
+    /// Existing parent thread that owns the provider's persisted worker tree.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub continuation_parent_session_id: Option<String>,
+    /// Exact completed pending followup selected by the common acceptance check.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub return_proof_id: Option<String>,
+    /// Distinguishes normal return recovery from the failure-preserving retry decision.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub return_disposition:
+        Option<super::delegated_lifecycle_service::followup::CompletedFollowupDisposition>,
+}
+
+/// Builds an optional recovery review context without source reads or writes outside canonical.
+#[must_use]
+pub fn context(
+    records: &[StoredCanonicalSource],
+    state: CycleState,
+) -> Option<RuntimeRecoveryContext> {
+    if state.is_terminal() {
+        return None;
+    }
+    let owner = current_owner(records).ok()?;
+    let attempt = state.attempt()?;
+    let injection_id = records
+        .iter()
+        .rev()
+        .find(|r| {
+            r.source().kind() == CanonicalSourceKind::InjectionBundle
+                && CompleteDelegatedInjection::decode(r.source().payload()).is_ok_and(|i| {
+                    i.attempt().sequence() == attempt.sequence()
+                        && i.attempt().stage() == attempt.stage()
+                })
+        })
+        .map(|r| r.source().record_id().to_owned());
+    let evidence_ids = records
+        .iter()
+        .filter(|r| {
+            injection_id.as_ref().is_some_and(|id| {
+                r.source().record_id() == id || r.source().related_source_record_ids().contains(id)
+            })
+        })
+        .map(|r| r.source().record_id().to_owned())
+        .collect();
+    let completed =
+        super::delegated_lifecycle_service::followup::current_completed_return(records, state)
+            .ok()?;
+    let interrupted = interruption::current(records, state);
+    Some(RuntimeRecoveryContext {
+        interruption_record_id: interrupted
+            .as_ref()
+            .map(|(row, _)| row.source().record_id().to_owned()),
+        continuation_requires_original_parent: interrupted.as_ref().map(|(_, bound)| {
+            owner.source().runtime().runtime_session_ref().value()
+                != Some(bound.runtime_session_id())
+        }),
+        continuation_parent_session_id: interrupted
+            .map(|(_, bound)| bound.runtime_session_id().to_owned()),
+        head_id: records.last()?.source().record_id().to_owned(),
+        head_order: records.len() as u64,
+        head_hash: records.last()?.source().envelope_hash().to_string(),
+        stage: format!("{:?}", attempt.stage()),
+        attempt_sequence: attempt.sequence().get(),
+        authority_id: owner.source().record_id().to_owned(),
+        injection_id,
+        evidence_ids,
+        return_proof_id: completed
+            .as_ref()
+            .map(|value| value.proof.source().record_id().to_owned()),
+        return_disposition: completed.map(|value| value.disposition),
+    })
+}
+
+/// Explicit root input; every identity is checked against the protected canonical snapshot.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecoveryReviewInput {
+    /// Exact head inspected by the root.
+    pub head_id: String,
+    /// Exact inspected canonical order.
+    pub head_order: u64,
+    /// Exact inspected envelope hash.
+    pub head_hash: String,
+    /// Inspected Stage, without advancing it.
+    pub stage: String,
+    /// Inspected original attempt.
+    pub attempt_sequence: u64,
+    /// Current admitted formal root boundary.
+    pub authority_id: String,
+    /// Original instruction, when the selected Stage delegates work.
+    pub injection_id: Option<String>,
+    /// Continue, RecoverReturn or RetryStage.
+    pub method: String,
+    /// Explicit reason for the selected recovery.
+    pub rationale: String,
+    /// Original source/return availability and observed failure.
+    pub source_evidence: String,
+    /// Actual execution observation.
+    pub execution_evidence: String,
+    /// NotStarted, Ended or Unresolved; not an inferred liveness state.
+    pub execution: String,
+    /// Inventory of workspace and external effects.
+    pub effects: String,
+    /// Work still required within the accepted scope.
+    pub remaining_work: String,
+    /// Exact canonical references reviewed by the root.
+    pub evidence_ids: Vec<String>,
+}
+
+impl RecoveryReviewInput {
+    /// Parses the original explicit root submission.
+    /// # Errors
+    /// Rejects malformed or unknown input fields.
+    pub fn decode(bytes: &[u8]) -> RecoveryResult<Self> {
+        serde_json::from_slice(bytes)
+            .map_err(|_| RecoveryError("실행 복구 검토 JSON이 올바르지 않습니다"))
+    }
+
+    /// Builds the typed review from explicit input and its exact original attempt.
+    /// # Errors
+    /// Rejects unknown choices, absent attempts and invalid required facts.
+    pub fn projection(
+        &self,
+        records: &[StoredCanonicalSource],
+        state: CycleState,
+        raw: &[u8],
+    ) -> RecoveryResult<RuntimeRecoveryEvidence> {
+        use ody_domain::canonical_recovery::runtime::ExecutionDisposition;
+        let head = record(records, &self.head_id)?;
+        let attempt = state.attempt().ok_or(RecoveryError("복구에 시도가 없습니다"))?;
+        if self.head_order != records.len() as u64
+            || self.head_hash != head.source().envelope_hash().to_string()
+            || self.attempt_sequence != attempt.sequence().get()
+            || self.stage != format!("{:?}", attempt.stage())
+        {
+            return Err(RecoveryError(
+                "복구 검토가 검사한 최신 상태·Stage·시도를 변경했습니다",
+            ));
+        }
+        let method = match self.method.as_str() {
+            "Continue" => RuntimeRecoveryMethod::Continue,
+            "RecoverReturn" => RuntimeRecoveryMethod::RecoverReturn,
+            "RetryStage" => RuntimeRecoveryMethod::RetryStage,
+            _ => return Err(RecoveryError("알 수 없는 실행 복구 방식입니다")),
+        };
+        let execution = match self.execution.as_str() {
+            "NotStarted" => ExecutionDisposition::NotStarted,
+            "Ended" => ExecutionDisposition::Ended,
+            "Unresolved" => ExecutionDisposition::Unresolved,
+            _ => return Err(RecoveryError("알 수 없는 실행 처리입니다")),
+        };
+        let data = RuntimeRecoveryEvidence {
+            head_id: self.head_id.clone(),
+            head_hash: head.source().envelope_hash(),
+            source_hash: Sha256Digest::of_payload(raw),
+            event: RuntimeRecoveryEvent::RootReview(RuntimeRecoveryReview {
+                authority_id: self.authority_id.clone(),
+                injection_id: self.injection_id.clone(),
+                attempt_sequence: state
+                    .attempt()
+                    .ok_or(RecoveryError("복구에 시도가 없습니다"))?
+                    .sequence(),
+                method,
+                rationale: self.rationale.clone(),
+                source_evidence: self.source_evidence.clone(),
+                execution_evidence: self.execution_evidence.clone(),
+                execution,
+                effects: self.effects.clone(),
+                remaining_work: self.remaining_work.clone(),
+                evidence_ids: self.evidence_ids.clone(),
+            }),
+        };
+        data.validate().map_err(|_| RecoveryError("실행 복구 검토 사실이 올바르지 않습니다"))?;
+        Ok(data)
+    }
+}
+
+/// Decodes only the new runtime recovery control.
+/// # Errors
+/// Rejects malformed typed recovery bytes.
+pub fn decode(row: &StoredCanonicalSource) -> RecoveryResult<Option<RuntimeRecoveryEvidence>> {
+    match row.action() {
+        Some(PersistedCycleAction::Control(action))
+            if action.kind() == PersistedControlKind::RuntimeRecovery =>
+        {
+            RuntimeRecoveryEvidence::decode(action.projection_payload())
+                .map(Some)
+                .map_err(|_| RecoveryError("실행 복구 조회 상태 형식이 잘못됐습니다"))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Exact direct lineage for the two independent recovery operations.
+#[must_use]
+pub fn related_ids(data: &RuntimeRecoveryEvidence) -> Vec<String> {
+    let mut ids = vec![data.head_id.clone()];
+    match &data.event {
+        RuntimeRecoveryEvent::InterruptedTurn(p) => {
+            ids.extend([p.injection_id.clone(), p.binding_id.clone()]);
+            ids.extend(p.followup_pre_id.iter().cloned());
+        }
+        RuntimeRecoveryEvent::NonExecutionProof(p) => {
+            ids.extend([p.injection_id.clone(), p.pre_id.clone()])
+        }
+        RuntimeRecoveryEvent::ReturnProof(p) => {
+            ids.extend([p.injection_id.clone(), p.pre_id.clone(), p.post_id.clone()]);
+            ids.extend(p.followup_pre_id.iter().cloned());
+        }
+        RuntimeRecoveryEvent::RootReview(r) => {
+            ids.push(r.authority_id.clone());
+            ids.extend(r.injection_id.iter().cloned());
+            ids.extend(r.evidence_ids.iter().cloned());
+        }
+        RuntimeRecoveryEvent::ExecutionEndProof(p) => {
+            ids.extend([p.injection_id.clone(), p.pre_id.clone(), p.post_id.clone()]);
+            ids.extend(p.followup_pre_id.iter().cloned());
+        }
+    }
+    let mut unique = Vec::new();
+    for id in ids {
+        if !unique.contains(&id) {
+            unique.push(id);
+        }
+    }
+    unique
+}
+
+/// Validates immutable source/projection structure independently of reference resolution.
+/// # Errors
+/// Rejects mismatched source bytes, actor fields or root review structure.
+pub fn validate_source(
+    state: CycleState,
+    source: &CanonicalSourceEnvelope,
+    data: &RuntimeRecoveryEvidence,
+) -> RecoveryResult<()> {
+    data.validate().map_err(|_| RecoveryError("실행 복구 사실이 올바르지 않습니다"))?;
+    if source.payload_hash() != data.source_hash
+        || source.related_source_record_ids() != related_ids(data)
+    {
+        return Err(RecoveryError("실행 복구 원문 해시 또는 정확한 참조가 다릅니다"));
+    }
+    match &data.event {
+        RuntimeRecoveryEvent::InterruptedTurn(p) => {
+            if source.kind() != CanonicalSourceKind::RuntimeBoundary
+                || matches!(source.role(), CanonicalRole::User | CanonicalRole::Orchestra)
+                || source.runtime().runtime_turn_ref().value() != Some(p.child_turn_id.as_str())
+            {
+                return Err(RecoveryError("중단이 관측된 주체와 다릅니다"));
+            }
+        }
+        RuntimeRecoveryEvent::NonExecutionProof(p) => {
+            if source.kind() != CanonicalSourceKind::RuntimeBoundary
+                || source.role() != CanonicalRole::Orchestra
+                || source.runtime().runtime_session_ref().value()
+                    != Some(p.parent_session_id.as_str())
+                || source.runtime().runtime_turn_ref().value() != Some(p.parent_turn_id.as_str())
+                || source.runtime().runtime_agent_id() != &ProvenanceRef::Unavailable
+                || source.runtime().parent_logical_agent_id() != &ProvenanceRef::NotApplicable
+            {
+                return Err(RecoveryError(
+                    "미실행 증명이 원래 루트 호출과 다릅니다",
+                ));
+            }
+        }
+        RuntimeRecoveryEvent::ReturnProof(p) => {
+            let body = CompletedReturnSource::decode(source.payload())
+                .map_err(|_| RecoveryError("원래 반환 원문 구성이 올바르지 않습니다"))?;
+            if source.kind() != CanonicalSourceKind::RuntimeBoundary
+                || matches!(source.role(), CanonicalRole::User | CanonicalRole::Orchestra)
+                || source.runtime().runtime_session_ref().value()
+                    != Some(p.parent_session_id.as_str())
+                || source.runtime().runtime_turn_ref().value() != Some(p.child_turn_id.as_str())
+                || source.runtime().runtime_agent_id().value() != Some(p.child_agent_id.as_str())
+                || Sha256Digest::of_payload(&body.final_payload) != p.final_hash
+            {
+                return Err(RecoveryError(
+                    "실행 반환 증명이 원래 주체 또는 최종 바이트와 다릅니다",
+                ));
+            }
+        }
+        RuntimeRecoveryEvent::RootReview(r) => {
+            if source.kind() != CanonicalSourceKind::OrchestraJudgment
+                || source.role() != CanonicalRole::Orchestra
+                || source.runtime().runtime_agent_id() != &ProvenanceRef::Unavailable
+                || source.runtime().parent_logical_agent_id() != &ProvenanceRef::NotApplicable
+                || state.attempt().is_none_or(|a| {
+                    a.sequence() != r.attempt_sequence || a.stage() != source.stage()
+                })
+            {
+                return Err(RecoveryError(
+                    "실행 복구 검토가 루트 또는 시도와 다릅니다",
+                ));
+            }
+            RecoveryReviewInput::decode(source.payload())?;
+        }
+        RuntimeRecoveryEvent::ExecutionEndProof(p) => {
+            if source.kind() != CanonicalSourceKind::RuntimeBoundary
+                || matches!(source.role(), CanonicalRole::User | CanonicalRole::Orchestra)
+                || source.runtime().runtime_session_ref().value()
+                    != Some(p.parent_session_id.as_str())
+                || source.runtime().runtime_turn_ref().value() != Some(p.child_turn_id.as_str())
+                || source.runtime().runtime_agent_id().value() != Some(p.child_session_id.as_str())
+            {
+                return Err(RecoveryError("실행 완료가 원래 주체와 다릅니다"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Revalidates one durable control using only its canonical prefix and original source bytes.
+/// # Errors
+/// Rejects stale heads, wrong original dispatches, superseded roots and invalid review lineage.
+pub fn validate_record(
+    row: &StoredCanonicalSource,
+    prior: &[StoredCanonicalSource],
+) -> RecoveryResult<()> {
+    let data = decode(row)?.ok_or(RecoveryError("기록이 실행 복구가 아닙니다"))?;
+    let mut state = CycleState::start();
+    for previous in prior {
+        state = previous
+            .validate_replay(state)
+            .map_err(|_| RecoveryError("복구 이전 상태가 올바르지 않습니다"))?;
+    }
+    validate_event(prior, state, row.source(), &data)
+}
+
+pub(crate) fn validate_event(
+    prior: &[StoredCanonicalSource],
+    state: CycleState,
+    source: &CanonicalSourceEnvelope,
+    data: &RuntimeRecoveryEvidence,
+) -> RecoveryResult<()> {
+    validate_source(state, source, data)?;
+    let head = prior.last().ok_or(RecoveryError("실행 복구에 정식 최신 상태가 없습니다"))?;
+    if head.source().record_id() != data.head_id || head.source().envelope_hash() != data.head_hash
+    {
+        return Err(RecoveryError("실행 복구에서 오래된 정식 최신 상태를 선택했습니다"));
+    }
+    match &data.event {
+        RuntimeRecoveryEvent::InterruptedTurn(p) => {
+            let bound = interruption::bound(prior, state, p)?;
+            let injection = bound.reservation().injection();
+            if source.runtime().runtime_session_ref().value() != Some(bound.runtime_session_id())
+                || source.runtime().runtime_agent_id().value() != Some(bound.runtime_agent_id())
+                || source.runtime().logical_agent_id().value() != Some(injection.logical_agent_id())
+                || source.runtime().parent_logical_agent_id().value()
+                    != Some(injection.expected_logical_parent_id())
+                || source.stage() != injection.attempt().stage()
+                || source.role() != injection.target_role()
+            {
+                return Err(RecoveryError("중단이 원래 배정 또는 주체를 변경했습니다"));
+            }
+        }
+        RuntimeRecoveryEvent::NonExecutionProof(p) => {
+            let injection = instruction(prior, &p.injection_id)?;
+            let pre = record(prior, &p.pre_id)?;
+            let Some(PersistedCycleAction::DelegatedDispatch(dispatch)) = pre.action() else {
+                return Err(RecoveryError("미실행 증명에 원래 전달 Pre가 없습니다"));
+            };
+            let correlation = dispatch.boundary().correlation();
+            let view = DelegatedLifecycleService::project_snapshot(prior, state)
+                .map_err(|_| RecoveryError("거부된 전달 상태가 올바르지 않습니다"))?;
+            if record(prior, &p.injection_id)?.source().payload_hash() != p.injection_hash
+                || injection.expected_runtime_session_id() != p.parent_session_id
+                || injection.expected_runtime_turn_id() != p.parent_turn_id
+                || source.runtime().logical_agent_id().value()
+                    != Some(injection.expected_logical_parent_id())
+                || source.stage() != injection.attempt().stage()
+                || dispatch.boundary().phase()
+                    != ody_domain::canonical_delegation::DelegatedDispatchPhase::PreToolUse
+                || correlation.tool_use_id() != p.call_id
+                || correlation.tool_name() != p.tool_name
+                || pre.source().related_source_record_ids().first() != Some(&p.injection_id)
+                || !matches!(view, DurableDelegatedLifecycleView::DispatchPreObserved(ref pending)
+                    if pending.pre_record_id() == p.pre_id && pending.reservation().injection_record_id() == p.injection_id)
+            {
+                return Err(RecoveryError(
+                    "거부가 선택된 원래 전달의 미실행을 증명하지 않습니다",
+                ));
+            }
+        }
+        RuntimeRecoveryEvent::ExecutionEndProof(p) => {
+            let original = record(prior, &p.injection_id)?;
+            let injected = instruction(prior, &p.injection_id)?;
+            let pre = record(prior, &p.pre_id)?;
+            let post = record(prior, &p.post_id)?;
+            use ody_domain::canonical_delegation::DelegatedDispatchPhase;
+            if original.source().payload_hash() != p.injection_hash
+                || injected.expected_runtime_session_id() != p.parent_session_id
+                || injected.expected_runtime_turn_id() != p.parent_turn_id
+                || pre.source().related_source_record_ids().first().map(String::as_str)
+                    != Some(p.injection_id.as_str())
+                || post.source().related_source_record_ids() != [p.pre_id.as_str()]
+                || !matches!(pre.action(), Some(PersistedCycleAction::DelegatedDispatch(a)) if a.boundary().phase() == DelegatedDispatchPhase::PreToolUse)
+                || !matches!(post.action(), Some(PersistedCycleAction::DelegatedDispatch(a)) if a.boundary().phase() == DelegatedDispatchPhase::PostToolUse
+                    && a.boundary().runtime_agent_candidate().is_none_or(|id| id == p.child_session_id))
+                || source.stage() != injected.attempt().stage()
+                || source.role() != injected.target_role()
+                || source.runtime().logical_agent_id().value() != Some(injected.logical_agent_id())
+                || source.runtime().parent_logical_agent_id().value()
+                    != Some(injected.expected_logical_parent_id())
+            {
+                return Err(RecoveryError(
+                    "실행 완료가 원래 선택된 배정을 변경했습니다",
+                ));
+            }
+            if let Some(id) = &p.followup_pre_id {
+                let followup = record(prior, id)?;
+                if !super::delegated_lifecycle_service::followup::decode(followup).map_err(|_| RecoveryError("완료된 후속 작업이 올바르지 않습니다"))?.is_some_and(|data|
+                    data.injection_id == p.injection_id && matches!(data.event,
+                        ody_domain::canonical_delegation::followup::DelegatedFollowupEvent::Pre { .. })) {
+                    return Err(RecoveryError("실행 완료에 실제 후속 Pre가 없습니다"));
+                }
+            }
+        }
+        RuntimeRecoveryEvent::ReturnProof(p) => {
+            if prior.iter().any(|row| decode(row).ok().flatten().is_some_and(|data|
+                matches!(data.event, RuntimeRecoveryEvent::ReturnProof(first)
+                    if first.injection_id == p.injection_id && first.child_agent_id == p.child_agent_id
+                        && first.child_turn_id == p.child_turn_id && first.final_hash != p.final_hash))) {
+                return Err(RecoveryError("완료된 최종 반환이 최초 저장 증명과 다릅니다"));
+            }
+
+            let body = CompletedReturnSource::decode(source.payload())
+                .map_err(|_| RecoveryError("완료된 반환 원문 형식이 잘못됐습니다"))?;
+            let target = return_ingestion::identify(
+                prior,
+                &return_ingestion::ReturnObservation {
+                    parent_session: &p.parent_session_id,
+                    child_turn: &p.child_turn_id,
+                    agent_id: &p.child_agent_id,
+                    agent_type: p.agent_type.value(),
+                    final_payload: &body.final_payload,
+                },
+            )
+            .map_err(|_| RecoveryError("실행 반환에 정확한 원래 계보가 없습니다"))?
+            .ok_or(RecoveryError("실행 반환에 원래 선택된 전달이 없습니다"))?;
+            let injected = target.reservation.injection();
+            if target.reservation.injection_record_id() != p.injection_id
+                || target.reservation.injection_hash() != p.injection_hash
+                || target.pre_id != p.pre_id
+                || target.pending.as_ref().is_none_or(|v| v.post_record_id() != p.post_id)
+                || target
+                    .followup
+                    .as_ref()
+                    .and_then(|f| f.pre())
+                    .map(CanonicalSourceEnvelope::record_id)
+                    != p.followup_pre_id.as_deref()
+                || injected.expected_runtime_turn_id() != p.parent_turn_id
+                || source.stage() != injected.attempt().stage()
+                || source.role() != injected.target_role()
+                || source.runtime().logical_agent_id().value() != Some(injected.logical_agent_id())
+                || source.runtime().parent_logical_agent_id().value()
+                    != Some(injected.expected_logical_parent_id())
+            {
+                return Err(RecoveryError(
+                    "실행 증명이 원래 지시·Pre/Post·시도·주체를 변경했습니다",
+                ));
+            }
+        }
+        RuntimeRecoveryEvent::RootReview(r) => {
+            let owner = current_owner(prior)?;
+            if owner.source().record_id() != r.authority_id
+                || source.runtime().runtime_session_ref()
+                    != owner.source().runtime().runtime_session_ref()
+                || source.runtime().runtime_turn_ref()
+                    != owner.source().runtime().runtime_turn_ref()
+                || RecoveryReviewInput::decode(source.payload())?.projection(
+                    prior,
+                    state,
+                    source.payload(),
+                )? != *data
+            {
+                return Err(RecoveryError(
+                    "실행 복구 검토가 정확한 현재 루트 제출이 아닙니다",
+                ));
+            }
+            for id in &r.evidence_ids {
+                record(prior, id)?;
+            }
+            if let Some(id) = &r.injection_id {
+                let injected = instruction(prior, id)?;
+                if state.attempt().is_none_or(|a| {
+                    a.sequence() != injected.attempt().sequence()
+                        || a.stage() != injected.attempt().stage()
+                }) {
+                    return Err(RecoveryError("복구 검토에서 다른 원래 시도를 선택했습니다"));
+                }
+            }
+            interruption::continuation(prior, state, r)?;
+            if r.method == RuntimeRecoveryMethod::RetryStage {
+                if !matches!(state.view(), CycleStateView::Active(_)) {
+                    return Err(RecoveryError(
+                        "실행 재시도는 제어 또는 마감 작업 상태의 차단을 해제할 수 없습니다",
+                    ));
+                }
+                let view = DelegatedLifecycleService::project_snapshot(prior, state)
+                    .map_err(|_| RecoveryError("재시도 위임이 올바르지 않습니다"))?;
+                let original_id = r
+                    .injection_id
+                    .as_deref()
+                    .ok_or(RecoveryError("재시도에 원래 지시가 없습니다"))?;
+                let original = instruction(prior, original_id)?;
+                if view
+                    .injection()
+                    .is_none_or(|current| current.dispatch_id() != original.dispatch_id())
+                    || !r.evidence_ids.iter().any(|id| {
+                        id == original_id
+                            || record(prior, id).is_ok_and(|row| {
+                                row.source()
+                                    .related_source_record_ids()
+                                    .iter()
+                                    .any(|related| related == original_id)
+                            })
+                    })
+                {
+                    return Err(RecoveryError(
+                        "재시도 검토에 현재 원래 배정과 선택된 실행 근거가 없습니다",
+                    ));
+                }
+                if matches!(view, super::delegated_lifecycle_service::DurableDelegatedLifecycleView::ResultReceivedUnjudged(_)) {
+                    return Err(RecoveryError("반환된 결과에는 재시도 전 일반 루트 검토가 필요합니다"));
+                }
+                if r.execution == ody_domain::canonical_recovery::runtime::ExecutionDisposition::NotStarted
+                    && !matches!(view, super::delegated_lifecycle_service::DurableDelegatedLifecycleView::DispatchReserved(_))
+                    && !r.evidence_ids.iter().any(|id| prior.iter().find(|row| row.source().record_id() == id)
+                        .and_then(|row| decode(row).ok().flatten())
+                        .is_some_and(|data| matches!(data.event, RuntimeRecoveryEvent::NonExecutionProof(p)
+                            if Some(p.injection_id.as_str()) == r.injection_id.as_deref()
+                            && matches!(&view, DurableDelegatedLifecycleView::DispatchPreObserved(pre)
+                                if pre.pre_record_id() == p.pre_id)))) {
+                    return Err(RecoveryError("사용된 Pre에는 재시도 전 실제 실행 완료 근거가 필요합니다"));
+                }
+                if r.execution
+                    == ody_domain::canonical_recovery::runtime::ExecutionDisposition::Ended
+                {
+                    let selected_followup = match &view {
+                        super::delegated_lifecycle_service::DurableDelegatedLifecycleView::FollowupPending(p) => p.pre().map(|s| s.record_id()),
+                        _ => None,
+                    };
+                    let rejected =
+                        super::delegated_lifecycle_service::followup::current_completed_return(
+                            prior, state,
+                        )
+                        .map_err(|_| {
+                            RecoveryError("완료된 후속 채택 근거가 올바르지 않습니다")
+                        })?;
+                    let rejected_proof_selected = rejected.is_some_and(|value|
+                        value.disposition == super::delegated_lifecycle_service::followup::CompletedFollowupDisposition::WouldReplaceActualFailure
+                            && r.evidence_ids.iter().any(|id| id == value.proof.source().record_id()));
+                    if !rejected_proof_selected && !r.evidence_ids.iter().any(|id| record(prior, id).ok().and_then(|row| decode(row).ok()).flatten()
+                        .is_some_and(|data| matches!(data.event, RuntimeRecoveryEvent::ExecutionEndProof(p)
+                            if p.injection_id == original_id && p.followup_pre_id.as_deref() == selected_followup))) {
+                        return Err(RecoveryError("재시도에는 선택된 원래 실행 완료와 반환 부재 또는 검증된 FAIL→PASS 거부가 필요합니다"));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The latest admitted formal root boundary; never an actor borrowed from a previous session.
+/// # Errors
+/// Rejects a cycle without an admitted root.
+pub fn current_owner(records: &[StoredCanonicalSource]) -> RecoveryResult<&StoredCanonicalSource> {
+    records
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(i, _)| {
+            current_formal_root_record_is_exact(records, *i)
+                || recovery_handoff_record_is_exact(records, *i)
+        })
+        .map(|(_, row)| row)
+        .ok_or(RecoveryError("실행 복구에 현재 정식 소유자가 없습니다"))
+}
+
+/// Requires a recovered binding to name an earlier typed proof for its exact original identity.
+/// # Errors
+/// Rejects missing/wrong proofs without altering historical XDB2 validation.
+pub fn validate_binding(
+    bound: &RuntimeBoundDispatch,
+    prior: &[StoredCanonicalSource],
+) -> RecoveryResult<()> {
+    let Some(id) = bound.recovery_proof_id() else { return Ok(()) };
+    let row = record(prior, id)?;
+    let data = decode(row)?;
+    if let Some(RuntimeRecoveryEvidence {
+        event: RuntimeRecoveryEvent::ExecutionEndProof(p), ..
+    }) = &data
+    {
+        if p.injection_id != bound.reservation().injection_record_id()
+            || p.pre_id != bound.pending_dispatch().pre_record_id()
+            || p.post_id != bound.pending_dispatch().post_record_id()
+            || p.parent_session_id != bound.runtime_session_id()
+            || p.child_turn_id != bound.child_runtime_turn_id()
+            || !bound.matches_runtime_agent_id(&p.child_session_id)
+            || p.followup_pre_id.is_some()
+            || bound.runtime_agent_type()
+                != return_ingestion::established_agent_type(prior, &p.pre_id)
+        {
+            return Err(RecoveryError(
+                "복구된 식별 정보가 원래 실행 완료와 다릅니다",
+            ));
+        }
+        return Ok(());
+    }
+    let Some(RuntimeRecoveryEvidence { event: RuntimeRecoveryEvent::ReturnProof(p), .. }) = data
+    else {
+        return Err(RecoveryError("복구된 연결이 반환 증명을 지정하지 않습니다"));
+    };
+    if p.injection_id != bound.reservation().injection_record_id()
+        || p.pre_id != bound.pending_dispatch().pre_record_id()
+        || p.post_id != bound.pending_dispatch().post_record_id()
+        || p.parent_session_id != bound.runtime_session_id()
+        || p.child_turn_id != bound.child_runtime_turn_id()
+        || !bound.matches_runtime_agent_id(&p.child_agent_id)
+        || p.agent_type.value() != bound.runtime_agent_type()
+        || p.followup_pre_id.is_some()
+    {
+        return Err(RecoveryError("복구된 연결이 원래 증명과 다릅니다"));
+    }
+    Ok(())
+}
+
+/// Checks the exact recovery append against a read-only snapshot before execution admission.
+/// The write path repeats this check and retains the canonical store's atomic commit gate.
+/// # Errors
+/// Rejects changed replays, stale snapshots, invalid evidence or root authority.
+pub fn validate_append(
+    records: &[StoredCanonicalSource],
+    state: CycleState,
+    order: u64,
+    source: &CanonicalSourceEnvelope,
+    data: &RuntimeRecoveryEvidence,
+) -> RecoveryResult<()> {
+    let end = records
+        .iter()
+        .position(|r| r.source().record_id() == source.record_id())
+        .unwrap_or(records.len());
+    if end as u64 != order || records.get(end).is_some_and(|r| r.source() != source) {
+        return Err(RecoveryError("실행 복구 재생 또는 상태가 변경됐습니다"));
+    }
+    validate_event(&records[..end], state, source, data)
+}
+
+/// State-neutral append gate using existing canonical ordering and readback checks.
+pub struct RuntimeRecoveryService {
+    evidence: CanonicalEvidenceService,
+}
+impl RuntimeRecoveryService {
+    /// Composes with the existing canonical store; no separate pending table is needed.
+    pub fn new(store: impl CanonicalEvidenceStore + 'static) -> Self {
+        Self { evidence: CanonicalEvidenceService::new(store) }
+    }
+
+    /// Stores source proof or root review, or resumes its exact original commit.
+    /// # Errors
+    /// Rejects changed input, stale heads, invalid authority or closed control gates.
+    pub fn append(
+        &self,
+        state: CycleState,
+        order: u64,
+        source: CanonicalSourceEnvelope,
+        data: RuntimeRecoveryEvidence,
+    ) -> Result<CanonicalCommitReceipt, Box<dyn std::error::Error + Send + Sync>> {
+        let records = self.evidence.read_cycle(source.cycle_id())?;
+        validate_append(&records, state, order, &source, &data)?;
+        Ok(self.evidence.append_control_action(
+            state,
+            order,
+            source,
+            PersistedControlKind::RuntimeRecovery,
+            data.encode(),
+        )?)
+    }
+
+    /// Applies the existing Stage retry exactly once after the root review is durable.
+    /// # Errors
+    /// Rejects stale reviews, new intervening evidence, changed ownership and another attempt.
+    pub fn apply_reviewed_retry(
+        &self,
+        cycle_id: &str,
+        review_id: &str,
+    ) -> Result<CanonicalCommitReceipt, Box<dyn std::error::Error + Send + Sync>> {
+        let records = self.evidence.read_cycle(cycle_id)?;
+        let review = record(&records, review_id)?;
+        let Some(RuntimeRecoveryEvidence { event: RuntimeRecoveryEvent::RootReview(data), .. }) =
+            decode(review)?
+        else {
+            return Err(RecoveryError("재시도에는 명시적 루트 검토가 필요합니다").into());
+        };
+        if data.method != RuntimeRecoveryMethod::RetryStage {
+            return Err(RecoveryError("검토에서 RetryStage를 선택하지 않았습니다").into());
+        }
+        let id = format!("{review_id}-retry");
+        let end =
+            records.iter().position(|r| r.source().record_id() == id).unwrap_or(records.len());
+        let prior = &records[..end];
+        let state = replay(prior)?;
+        let source = if let Some(stored) = records.get(end) {
+            stored.source().clone()
+        } else {
+            CanonicalSourceEnvelope::new(
+                CanonicalSourceInput {
+                    record_id: id.clone(),
+                    cycle_id: cycle_id.to_owned(),
+                    source_ref: id,
+                    stage: review.source().stage(),
+                    role: CanonicalRole::Orchestra,
+                    kind: CanonicalSourceKind::OrchestraJudgment,
+                    captured_at: review.source().captured_at().to_owned(),
+                    runtime: review.source().runtime().clone(),
+                    related_source_record_ids: vec![review_id.to_owned()],
+                },
+                RuntimeRetryEvidence {
+                    review_id: review_id.to_owned(),
+                    review_hash: review.source().payload_hash(),
+                }
+                .encode(),
+            )?
+        };
+        validate_retry_source(prior, state, &source)?;
+        Ok(self
+            .evidence
+            .append_delegated_judgment(
+                state,
+                end as u64,
+                source,
+                super::delegation_recovery_service::retry_kind(state)?,
+                data.rationale,
+                NextDecision::RetryCurrent,
+            )?
+            .receipt())
+    }
+}
+
+/// Identifies only the versioned explicit runtime retry payload.
+#[must_use]
+pub fn is_retry(row: &StoredCanonicalSource) -> bool {
+    matches!(row.action(), Some(PersistedCycleAction::Judgment(_)))
+        && row.source().payload().starts_with(b"XRT1")
+}
+
+/// Replays one exact retry using its original root review and unchanged intervening head.
+/// # Errors
+/// Rejects unreviewed retries, stale owners, altered rationale or a non-retry transition.
+pub fn validate_retry(
+    row: &StoredCanonicalSource,
+    prior: &[StoredCanonicalSource],
+) -> RecoveryResult<()> {
+    let state = replay(prior)?;
+    let review = validate_retry_source(prior, state, row.source())?;
+    let Some(PersistedCycleAction::Judgment(action)) = row.action() else {
+        return Err(RecoveryError("실행 재시도에 판단이 없습니다"));
+    };
+    if action.kind() != super::delegation_recovery_service::retry_kind(state)?
+        || action.next() != NextDecision::RetryCurrent
+        || action.rationale() != review.rationale
+    {
+        return Err(RecoveryError("실행 재시도가 검토된 전이와 다릅니다"));
+    }
+    Ok(())
+}
+
+fn validate_retry_source(
+    prior: &[StoredCanonicalSource],
+    state: CycleState,
+    source: &CanonicalSourceEnvelope,
+) -> RecoveryResult<RuntimeRecoveryReview> {
+    let retry = RuntimeRetryEvidence::decode(source.payload())
+        .map_err(|_| RecoveryError("실행 재시도 근거가 올바르지 않습니다"))?;
+    let review = record(prior, &retry.review_id)?;
+    let position = prior
+        .iter()
+        .position(|r| r.source().record_id() == retry.review_id)
+        .ok_or(RecoveryError("재시도 검토가 없습니다"))?;
+    validate_record(review, &prior[..position])?;
+    let Some(RuntimeRecoveryEvidence { event: RuntimeRecoveryEvent::RootReview(data), .. }) =
+        decode(review)?
+    else {
+        return Err(RecoveryError("재시도에는 루트 검토가 필요합니다"));
+    };
+    if prior.last() != Some(review)
+        || review.source().payload_hash() != retry.review_hash
+        || data.method != RuntimeRecoveryMethod::RetryStage
+        || source.runtime() != review.source().runtime()
+        || source.stage() != review.source().stage()
+        || source.role() != CanonicalRole::Orchestra
+        || source.kind() != CanonicalSourceKind::OrchestraJudgment
+        || source.related_source_record_ids() != [retry.review_id]
+        || state
+            .attempt()
+            .is_none_or(|a| a.sequence() != data.attempt_sequence || a.stage() != source.stage())
+    {
+        return Err(RecoveryError("실행 재시도 검토가 오래됐거나 변경됐거나 다른 시도의 검토입니다"));
+    }
+    Ok(data)
+}
+
+/// Retains the original strict work input when the current judgment is an explicit recovery retry.
+/// # Errors
+/// Rejects invalid retry evidence or a missing original instruction.
+pub fn recovery_injection_for_retry(
+    records: &[StoredCanonicalSource],
+    judgment: &StoredCanonicalSource,
+) -> RecoveryResult<Option<CompleteDelegatedInjection>> {
+    if !is_retry(judgment) {
+        return Ok(None);
+    }
+    let position = records
+        .iter()
+        .position(|r| r.source().record_id() == judgment.source().record_id())
+        .ok_or(RecoveryError("실행 재시도가 없습니다"))?;
+    validate_retry(judgment, &records[..position])?;
+    let retry = RuntimeRetryEvidence::decode(judgment.source().payload())
+        .map_err(|_| RecoveryError("실행 재시도가 올바르지 않습니다"))?;
+    let Some(RuntimeRecoveryEvidence { event: RuntimeRecoveryEvent::RootReview(review), .. }) =
+        decode(record(records, &retry.review_id)?)?
+    else {
+        return Err(RecoveryError("실행 재시도에 루트 검토가 없습니다"));
+    };
+    instruction(
+        records,
+        review.injection_id.as_deref().ok_or(RecoveryError("재시도에 원래 지시가 없습니다"))?,
+    )
+    .map(Some)
+}
+
+fn replay(records: &[StoredCanonicalSource]) -> RecoveryResult<CycleState> {
+    records.iter().try_fold(CycleState::start(), |state, row| {
+        row.validate_replay(state)
+            .map_err(|_| RecoveryError("실행 복구 이전 기록을 재생할 수 없습니다"))
+    })
+}
+
+fn record<'a>(
+    records: &'a [StoredCanonicalSource],
+    id: &str,
+) -> RecoveryResult<&'a StoredCanonicalSource> {
+    records
+        .iter()
+        .find(|r| r.source().record_id() == id)
+        .ok_or(RecoveryError("실행 복구 참조가 없습니다"))
+}
+
+fn instruction(
+    records: &[StoredCanonicalSource],
+    id: &str,
+) -> RecoveryResult<CompleteDelegatedInjection> {
+    let row = record(records, id)?;
+    if row.source().kind() != CanonicalSourceKind::InjectionBundle {
+        return Err(RecoveryError("복구 지시의 원문 종류가 다릅니다"));
+    }
+    CompleteDelegatedInjection::decode(row.source().payload())
+        .map_err(|_| RecoveryError("복구 지시가 올바르지 않습니다"))
+}

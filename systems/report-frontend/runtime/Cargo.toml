@@ -1,0 +1,18 @@
+[package]
+name = "ody-report-runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license-file.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+ody-application = { path = "../../work-cycle/application" }
+ody-domain = { path = "../../work-cycle/domain" }
+ody-evidence-db = { path = "../../evidence-db" }

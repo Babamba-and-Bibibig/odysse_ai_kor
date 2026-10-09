@@ -1,0 +1,215 @@
+//! Read-only access to Codex's public App Server turn items.
+//! No thread is started, resumed, subscribed, or modified by this adapter.
+
+use serde_json::{Value, json};
+use std::error::Error;
+use std::path::Path;
+
+/// Transport or provider-contract failure; never a workflow decision.
+pub type CodexActivityReadResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
+
+/// Reads the requested turn through the existing local Codex daemon.
+///
+/// # Errors
+/// Returns an error if the host, thread, turn, or public response is unavailable.
+pub fn read_turn(thread_id: &str, turn_id: &str) -> CodexActivityReadResult<Vec<Value>> {
+    let home = std::env::var_os("CODEX_HOME")
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join(".codex")))
+        .ok_or("활동 수집에 필요한 Codex 홈을 사용할 수 없습니다")?;
+    read_turn_from_socket(
+        &home.join("app-server-control/app-server-control.sock"),
+        thread_id,
+        turn_id,
+    )
+}
+
+/// Uses the public Unix WebSocket transport and selects one exact thread and turn.
+/// User messages are retained as admission boundaries alongside visible assistant/web items.
+///
+/// # Errors
+/// Rejects connection, JSON-RPC, identity, and item-shape failures.
+#[cfg(unix)]
+pub fn read_turn_from_socket(
+    path: &Path,
+    thread_id: &str,
+    turn_id: &str,
+) -> CodexActivityReadResult<Vec<Value>> {
+    select_turn_items(&read_thread_from_socket(path, thread_id)?, thread_id, turn_id)
+}
+
+/// Reads stored public thread state without loading or resuming it.
+#[cfg(unix)]
+pub fn read_thread_from_socket(path: &Path, thread_id: &str) -> CodexActivityReadResult<Value> {
+    use std::os::unix::net::UnixStream;
+    use tungstenite::{Message, client::client_with_config, protocol::WebSocketConfig};
+
+    if thread_id.trim().is_empty() {
+        return Err("Codex 활동에는 정확한 스레드와 턴이 필요합니다".into());
+    }
+    let stream = UnixStream::connect(path)?;
+    let config = WebSocketConfig::default().max_message_size(None).max_frame_size(None);
+    let (mut socket, _) = client_with_config("ws://localhost/", stream, Some(config))?;
+    let initialize = json!({"id":1,"method":"initialize","params":{
+        "clientInfo":{"name":"ody_activity_trace","version":env!("CARGO_PKG_VERSION")},
+        "capabilities":{"experimentalApi":true}
+    }});
+    socket.send(Message::Text(initialize.to_string().into()))?;
+    read_response(&mut socket, 1)?;
+    socket.send(Message::Text(json!({"method":"initialized"}).to_string().into()))?;
+    socket.send(Message::Text(
+        json!({"id":2,"method":"thread/read","params":{
+            "threadId":thread_id,"includeTurns":true
+        }})
+        .to_string()
+        .into(),
+    ))?;
+    let result = read_response(&mut socket, 2)?;
+    if result["thread"]["id"].as_str() != Some(thread_id) {
+        return Err("Codex 응답이 다른 스레드에 속합니다".into());
+    }
+    // Closing our read connection does not unsubscribe or unload the user's thread.
+    let _ = socket.close(None);
+    Ok(result)
+}
+
+/// The installed hook dispatcher currently requires Unix process replacement.
+///
+/// # Errors
+/// Always reports that the local Unix transport is unavailable on this platform.
+#[cfg(not(unix))]
+pub fn read_turn_from_socket(
+    _path: &Path,
+    _thread_id: &str,
+    _turn_id: &str,
+) -> CodexActivityReadResult<Vec<Value>> {
+    Err("Codex 활동 수집에는 로컬 Unix App Server 전송이 필요합니다".into())
+}
+
+#[cfg(unix)]
+fn read_response(
+    socket: &mut tungstenite::WebSocket<std::os::unix::net::UnixStream>,
+    id: u64,
+) -> CodexActivityReadResult<Value> {
+    loop {
+        match socket.read()? {
+            tungstenite::Message::Text(text) => {
+                let message: Value = serde_json::from_str(&text)?;
+                if message.get("id").and_then(Value::as_u64) != Some(id) {
+                    continue;
+                }
+                if let Some(error) = message.get("error") {
+                    return Err(format!("Codex 활동 읽기 실패: {error}").into());
+                }
+                return message
+                    .get("result")
+                    .cloned()
+                    .ok_or_else(|| "Codex 활동 응답에 결과가 없습니다".into());
+            }
+            tungstenite::Message::Close(_) => return Err("Codex 활동 연결이 닫혔습니다".into()),
+            tungstenite::Message::Ping(_) => socket.flush()?,
+            _ => {}
+        }
+    }
+}
+
+fn select_turn_items(
+    result: &Value,
+    thread_id: &str,
+    turn_id: &str,
+) -> CodexActivityReadResult<Vec<Value>> {
+    let thread = &result["thread"];
+    if thread["id"].as_str() != Some(thread_id) {
+        return Err("Codex 활동 응답이 다른 스레드에 속합니다".into());
+    }
+    let turns = thread["turns"].as_array().ok_or("Codex 활동 응답에 턴이 없습니다")?;
+    let mut matching = turns.iter().filter(|turn| turn["id"].as_str() == Some(turn_id));
+    let turn =
+        matching.next().ok_or("호스트 상태에서 Codex 활동 턴을 사용할 수 없습니다")?;
+    if matching.next().is_some() {
+        return Err("Codex 활동 응답에 요청한 턴이 반복됩니다".into());
+    }
+    let items = turn["items"].as_array().ok_or("Codex 활동 턴에 항목이 없습니다")?;
+    let mut selected = Vec::new();
+    for item in items {
+        let kind = item["type"].as_str().unwrap_or_default();
+        if !matches!(kind, "userMessage" | "agentMessage" | "webSearch") {
+            continue;
+        }
+        if item["id"].as_str().is_none_or(|id| id.trim().is_empty())
+            || (kind == "agentMessage" && !item["text"].is_string())
+            || (kind == "webSearch" && !item["query"].is_string())
+            || (kind == "userMessage" && !item["content"].is_array())
+        {
+            return Err("Codex 활동 항목에 제공자 식별 정보 또는 내용이 없습니다".into());
+        }
+        selected.push(item.clone());
+    }
+    Ok(selected)
+}
+
+#[cfg(test)]
+mod tests;
+
+/// Observes one exact interrupted worker turn; it does not establish tool completion.
+pub fn read_interrupted_turn(
+    thread_id: &str,
+    parent_id: &str,
+    turn_id: &str,
+) -> CodexActivityReadResult<Option<Vec<u8>>> {
+    let home = std::env::var_os("CODEX_HOME")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|v| Path::new(&v).join(".codex")))
+        .ok_or("Codex home is unavailable")?;
+    let result = read_thread_from_socket(
+        &home.join("app-server-control/app-server-control.sock"),
+        thread_id,
+    )?;
+    select_interrupted_turn(&result, thread_id, parent_id, turn_id)
+}
+
+/// Selects only public identity and interruption fields from an actual provider response.
+pub fn select_interrupted_turn(
+    result: &Value,
+    thread_id: &str,
+    parent_id: &str,
+    turn_id: &str,
+) -> CodexActivityReadResult<Option<Vec<u8>>> {
+    let thread = &result["thread"];
+    if thread["id"].as_str() != Some(thread_id)
+        || thread["parentThreadId"].as_str() != Some(parent_id)
+        || thread.pointer("/source/subAgent/thread_spawn/parent_thread_id").and_then(Value::as_str)
+            != Some(parent_id)
+    {
+        return Err("interrupted worker differs from its 원래 상위 담당 and identity".into());
+    }
+    if !matches!(thread["status"]["type"].as_str(), Some("notLoaded" | "idle")) {
+        return Ok(None);
+    }
+    let turns = thread["turns"].as_array().ok_or("worker snapshot lacks turns")?;
+    let matching = turns
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t["id"].as_str() == Some(turn_id))
+        .collect::<Vec<_>>();
+    let [(index, turn)] = matching.as_slice() else {
+        return Err("중단된 턴 is absent or ambiguous".into());
+    };
+    if *index + 1 != turns.len() || turn["status"] != "interrupted" {
+        return Ok(None);
+    }
+    let mut observed = (*turn).clone();
+    observed.as_object_mut().ok_or("invalid turn shape")?.remove("items");
+    Ok(Some(serde_json::to_vec(&json!({
+        "version":"XAVI_CODEX_INTERRUPTION_V1", "method":"thread/read",
+        "thread":{"id":thread["id"],"parentThreadId":thread["parentThreadId"],
+            "source":thread["source"],"status":thread["status"]}, "turn":observed
+    }))?))
+}
+
+#[cfg(not(unix))]
+pub fn read_thread_from_socket(_path: &Path, _thread_id: &str) -> CodexActivityReadResult<Value> {
+    Err("Codex thread reads require the local Unix App Server transport".into())
+}

@@ -1,0 +1,98 @@
+//! Rebuildable prompt files; the canonical reservation remains the authority.
+
+use std::error::Error;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use ody_domain::canonical_evidence::Sha256Digest;
+
+type FileResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
+static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+
+pub(crate) fn path(bootstrap_root: &Path, hash: Sha256Digest) -> PathBuf {
+    bootstrap_root.join(".xavi/codex-hooks/delegated-inputs").join(format!("{hash}.txt"))
+}
+
+pub(crate) fn reference(
+    bootstrap_root: &Path,
+    hash: Sha256Digest,
+    byte_length: usize,
+) -> serde_json::Value {
+    serde_json::json!({
+        "path": path(bootstrap_root, hash),
+        "sha256": hash.to_string(),
+        "byte_length": byte_length,
+        "shell_command_prefix": project_shell_prefix(bootstrap_root),
+        "read_instruction": "UTF-8 지시 파일 전체를 겹치지 않는 구간으로 읽고 SHA-256과 바이트 길이를 검증하세요. 호스트 Bash 훅이 실행 도구의 workdir을 생략할 수 있으므로 실제 명령 앞에 shell_command_prefix를 붙이세요. 명시적 파일 읽기에는 wc -c, shasum -a 256, sed를 사용하거나 정확히 허용된 파일의 cat 출력을 표준 입력만 읽는 처리기로 전달하세요. Python 파일 인수는 읽기 전용으로 분류되지 않습니다. 한 도구 호출에서 메타데이터를 함께 계산하고 아직 읽지 않은 구간과 검증 결과만 반환하세요."
+    })
+}
+
+pub(crate) fn project_shell_prefix(bootstrap_root: &Path) -> String {
+    format!("cd -- '{}' && ", bootstrap_root.join("project").to_string_lossy().replace('\'', "'\\''"))
+}
+
+pub(crate) fn materialize(
+    bootstrap_root: &Path,
+    exact_prompt: &[u8],
+    expected_hash: Sha256Digest,
+) -> FileResult<()> {
+    if Sha256Digest::of_payload(exact_prompt) != expected_hash {
+        return Err("정식 지시 원문이 예상 SHA-256과 다릅니다".into());
+    }
+    let mut directory = bootstrap_root.to_path_buf();
+    for component in [".xavi", "codex-hooks", "delegated-inputs"] {
+        directory.push(component);
+        match fs::create_dir(&directory) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.into()),
+        }
+        if !fs::symlink_metadata(&directory)?.file_type().is_dir() {
+            return Err(format!(
+                "지시 캐시 디렉터리가 일반 디렉터리가 아닙니다: {}",
+                directory.display()
+            )
+            .into());
+        }
+    }
+    let destination = path(bootstrap_root, expected_hash);
+    match fs::symlink_metadata(&destination) {
+        Ok(metadata) => {
+            if !metadata.file_type().is_file() {
+                return Err(format!(
+                    "지시 캐시가 심볼릭 링크가 아닌 일반 파일이 아닙니다: {}",
+                    destination.display()
+                )
+                .into());
+            }
+            if fs::read(&destination)? == exact_prompt {
+                return Ok(());
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let temporary =
+        directory.join(format!(".{expected_hash}-{}-{sequence}.tmp", std::process::id()));
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&temporary)?;
+    let result = (|| -> io::Result<()> {
+        file.write_all(exact_prompt)?;
+        file.sync_all()?;
+        fs::rename(&temporary, &destination)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result?;
+    Ok(())
+}

@@ -1,0 +1,28 @@
+[workspace]
+members = [
+    "apps/ody-bootstrap",
+    "systems/evidence-db",
+    "systems/project-system",
+    "systems/report-frontend",
+    "systems/report-frontend/runtime",
+    "systems/work-cycle/application",
+    "systems/work-cycle/domain",
+]
+exclude = ["project"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license-file = "LICENSE"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unreachable_pub = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"

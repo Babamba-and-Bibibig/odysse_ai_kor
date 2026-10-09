@@ -1,0 +1,79 @@
+#!/bin/bash
+# Install the user's local build. Installation authority remains in hook setup.
+set -euo pipefail
+umask 077
+
+fail() { printf 'Ody 준비를 중단했습니다: %s\n' "$*" >&2; exit 1; }
+plain_file() { [ -f "$1" ] && [ ! -L "$1" ]; }
+plain_directory() { [ -d "$1" ] && [ ! -L "$1" ]; }
+prepare_directory() {
+    if [ -e "$1" ] || [ -L "$1" ]; then
+        plain_directory "$1" || fail "일반 폴더가 아닌 경로입니다: $1"
+    else
+        mkdir "$1"
+    fi
+}
+
+[ "$#" -eq 0 ] || fail '이 명령은 인자를 받지 않습니다. 설치할 폴더의 start.command를 실행해 주세요.'
+[ ! -L "${BASH_SOURCE[0]}" ] || fail '바로가기 대신 설치할 폴더의 start.command를 실행해 주세요.'
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+for marker in Cargo.toml Cargo.lock starter.md 'WORKFLOW.md' \
+    apps/ody-bootstrap/Cargo.toml systems/project-system/Cargo.toml; do
+    plain_file "$root/$marker" || fail "시스템 소스 파일이 없거나 올바르지 않습니다: $marker"
+done
+binary="$root/target/release/ody"
+plain_directory "$root/target" && plain_directory "$root/target/release" && \
+    plain_file "$binary" && [ -x "$binary" ] || \
+    fail '이 저장소에서 cargo build --release -p ody-bootstrap을 직접 실행한 뒤 다시 시작해 주세요.'
+for utility in git sed od tr; do
+    command -v "$utility" >/dev/null || fail "필수 명령을 설치해 주세요: $utility"
+done
+git --version >/dev/null || fail 'Git 설치를 먼저 완료해 주세요.'
+if ! command -v codex >/dev/null; then
+    [ -f /Applications/Codex.app/Contents/Info.plist ] || \
+        [ -f "$HOME/Applications/Codex.app/Contents/Info.plist" ] || \
+        fail 'Codex 앱 또는 CLI를 먼저 설치해 주세요: https://developers.openai.com/codex/'
+fi
+
+# A source download gets its own repository instead of borrowing a surrounding one.
+if [ ! -e "$root/.git" ] && [ ! -L "$root/.git" ]; then
+    git -C "$root" init --quiet
+fi
+git_root=$(git -C "$root" rev-parse --show-toplevel) || fail '현재 폴더의 Git 저장소를 확인할 수 없습니다.'
+[ "$(cd -- "$git_root" && pwd -P)" = "$root" ] || fail '소스 폴더와 Git 저장소의 루트가 다릅니다.'
+prepare_directory "$root/.xavi"
+
+# Hooks require a separate product repository. Prepare an empty working area only;
+# existing product files and repository history belong to the user.
+prepare_directory "$root/project"
+if [ ! -e "$root/project/.git" ] && [ ! -L "$root/project/.git" ]; then
+    [ -z "$(ls -A "$root/project")" ] || fail 'project 폴더에 기존 파일이 있지만 독립 Git 저장소가 없습니다. 기존 자료의 연결 상태를 먼저 확인해 주세요.'
+    git -C "$root/project" init --quiet
+fi
+plain_directory "$root/project/.git" || fail 'project 폴더에는 독립 Git 저장소가 필요합니다.'
+project_git_root=$(git -C "$root/project" rev-parse --show-toplevel)
+[ "$(cd -- "$project_git_root" && pwd -P)" = "$root/project" ] || fail 'project 폴더의 Git 루트가 다릅니다.'
+
+status=$("$binary" hook status --repo-root "$root") || fail '기존 설치 정보를 확인할 수 없습니다. 기존 영수증이나 기록을 삭제하지 말고 오류를 확인해 주세요.'
+installation=$(printf '%s\n' "$status" | sed -n 's/.*"installation_id":"\([0-9a-f]\{64\}\)".*/\1/p')
+if [ -z "$installation" ]; then
+    [[ "$status" == *'"installation_id":null'* ]] || fail '설치 ID를 확인할 수 없습니다.'
+    installation=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+fi
+[[ "$installation" =~ ^[0-9a-f]{64}$ ]] || fail '설치 ID를 준비하지 못했습니다.'
+plan=$("$binary" hook setup-plan --repo-root "$root" --installation-id "$installation") || \
+    fail '현재 설치에서 갱신 계획을 만들 수 없습니다. 기존 설정과 실행 기록을 보존한 상태로 오류를 확인해 주세요.'
+candidate=$(printf '%s\n' "$plan" | sed -n 's/.*"candidate_sha256":"\([0-9a-f]\{64\}\)".*/\1/p')
+[[ "$candidate" =~ ^[0-9a-f]{64}$ ]] || fail '설치기가 반환한 후보를 확인할 수 없습니다.'
+result=$("$binary" hook setup --repo-root "$root" --installation-id "$installation" --candidate-sha256 "$candidate") || \
+    fail '설치가 완료되지 않았습니다. 기존 자료를 삭제하거나 훅 설정을 임의로 끄지 말고 오류를 확인해 주세요.'
+status=$("$binary" hook status --repo-root "$root")
+[[ "$status" == *'"configured":true'* ]] || fail '설치 후 훅 상태를 확인하지 못했습니다.'
+printf 'Ody 설치와 훅 설정 검사가 완료되었습니다.\n'
+if [[ "$result" == *'"fresh_session_required":true'* ]]; then
+    printf 'Codex에서 이 폴더를 신뢰한 뒤 새 세션을 열어 주세요. 실제 훅 적재와 첫 응답은 그 세션에서 확인해야 합니다.\n'
+elif [[ "$result" == *'"status":"payload_updated"'* ]]; then
+    printf '업데이트한 실행파일은 다음 훅 호출부터 사용됩니다.\n'
+else
+    printf '기존 설치와 연결을 유지했습니다.\n'
+fi

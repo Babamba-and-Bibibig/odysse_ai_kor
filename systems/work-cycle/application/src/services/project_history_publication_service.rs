@@ -1,0 +1,189 @@
+//! Reconciles one immutable Stage 9 publication with durable project history.
+
+use std::fmt;
+
+use ody_domain::project_history::{
+    CanonicalAnchorV1, LifecycleEventKindV1, LifecycleEventV1, ProjectHistoryLifecycleError,
+    ProjectHistoryLifecycleV1, Stage9ArtifactSetV1, Stage9PublicationInputV1,
+};
+
+use crate::ports::project_history_store::{
+    LifecycleCommitReceipt, ProjectHistoryStore, ProjectHistoryStoreError,
+};
+
+/// Exact values frozen after canonical Stage 9 report close.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stage9PublicationCommitInputV1 {
+    captured_at: String,
+    runtime_session_id: String,
+    runtime_turn_id: String,
+    artifact_set: Stage9ArtifactSetV1,
+    report_close_anchor: CanonicalAnchorV1,
+    inputs: Vec<Stage9PublicationInputV1>,
+}
+
+impl Stage9PublicationCommitInputV1 {
+    /// Creates one publication commit input; the domain validates every frozen value.
+    #[must_use]
+    pub fn new(
+        captured_at: impl Into<String>,
+        runtime_session_id: impl Into<String>,
+        runtime_turn_id: impl Into<String>,
+        artifact_set: Stage9ArtifactSetV1,
+        report_close_anchor: CanonicalAnchorV1,
+        inputs: Vec<Stage9PublicationInputV1>,
+    ) -> Self {
+        Self {
+            captured_at: captured_at.into(),
+            runtime_session_id: runtime_session_id.into(),
+            runtime_turn_id: runtime_turn_id.into(),
+            artifact_set,
+            report_close_anchor,
+            inputs,
+        }
+    }
+}
+
+/// Coordinates exact Stage 9 publication append and replay over one project-history store.
+pub struct ProjectHistoryPublicationService {
+    store: Box<dyn ProjectHistoryStore>,
+}
+
+impl ProjectHistoryPublicationService {
+    /// Creates the publication reconciliation use case.
+    #[must_use]
+    pub fn new(store: impl ProjectHistoryStore + 'static) -> Self {
+        Self { store: Box::new(store) }
+    }
+
+    /// Appends or exactly replays one `Stage9ProjectionPublished` event.
+    ///
+    /// Existing publication identity and canonical report-close boundaries are checked before a
+    /// new append is attempted. Reusing either boundary with changed immutable bytes fails without
+    /// calling the lifecycle writer.
+    ///
+    /// # Errors
+    /// Returns an error for changed boundary fields, an illegal domain transition, or store
+    /// read/write/readback failure.
+    pub fn reconcile(
+        &self,
+        project_id: &str,
+        input: &Stage9PublicationCommitInputV1,
+    ) -> ProjectHistoryPublicationResult<LifecycleCommitReceipt> {
+        let lifecycle = self.store.read_lifecycle(project_id)?;
+        if let Some(event) = exact_existing_publication(&lifecycle, input)? {
+            return self.commit_and_verify(&event);
+        }
+        let event = build_publication(&lifecycle, input)?;
+        self.commit_and_verify(&event)
+    }
+
+    fn commit_and_verify(
+        &self,
+        event: &LifecycleEventV1,
+    ) -> ProjectHistoryPublicationResult<LifecycleCommitReceipt> {
+        let receipt = self.store.commit_lifecycle_event(event)?;
+        let exact_event = receipt.event().encode() == event.encode();
+        let event_is_present = receipt.lifecycle().events().iter().any(|stored| {
+            stored.event_id() == event.event_id() && stored.encode() == event.encode()
+        });
+        if !exact_event || !event_is_present {
+            return Err(ProjectHistoryPublicationError::ExactReadbackMismatch);
+        }
+        Ok(receipt)
+    }
+}
+
+fn exact_existing_publication(
+    lifecycle: &ProjectHistoryLifecycleV1,
+    input: &Stage9PublicationCommitInputV1,
+) -> ProjectHistoryPublicationResult<Option<LifecycleEventV1>> {
+    let mut before = ProjectHistoryLifecycleV1::from_first_admission(lifecycle.first_admission())?;
+    let mut publication_index = 0;
+    for stored in lifecycle.events() {
+        if stored.kind() == LifecycleEventKindV1::Stage9ProjectionPublished {
+            let snapshot = lifecycle
+                .stage9_snapshots()
+                .get(publication_index)
+                .ok_or(ProjectHistoryPublicationError::ExactReadbackMismatch)?;
+            publication_index += 1;
+            let same_publication_id = snapshot.inputs() == input.inputs.as_slice()
+                && snapshot.artifact_set().asset_version() == input.artifact_set.asset_version();
+            let same_report_close = snapshot.report_close_anchor() == &input.report_close_anchor;
+            if same_publication_id || same_report_close {
+                let exact = stored.captured_at() == input.captured_at.as_str()
+                    && stored.runtime_session_id() == input.runtime_session_id.as_str()
+                    && stored.runtime_turn_id() == input.runtime_turn_id.as_str()
+                    && snapshot.artifact_set() == &input.artifact_set
+                    && snapshot.report_close_anchor() == &input.report_close_anchor
+                    && snapshot.inputs() == input.inputs.as_slice();
+                return if exact {
+                    Ok(Some(stored.clone()))
+                } else {
+                    Err(ProjectHistoryPublicationError::ExistingBoundaryMismatch)
+                };
+            }
+        }
+        before = before.replay_stored(stored)?.into_lifecycle();
+    }
+    Ok(None)
+}
+
+fn build_publication(
+    lifecycle: &ProjectHistoryLifecycleV1,
+    input: &Stage9PublicationCommitInputV1,
+) -> Result<LifecycleEventV1, ProjectHistoryLifecycleError> {
+    lifecycle.publish_stage9(
+        &input.captured_at,
+        &input.runtime_session_id,
+        &input.runtime_turn_id,
+        input.artifact_set.clone(),
+        input.report_close_anchor.clone(),
+        input.inputs.clone(),
+    )
+}
+
+/// Failure to reconcile one Stage 9 project-history publication.
+#[derive(Debug)]
+pub enum ProjectHistoryPublicationError {
+    /// Strict lifecycle construction or replay failed.
+    Domain(ProjectHistoryLifecycleError),
+    /// Durable project-history access failed.
+    Store(ProjectHistoryStoreError),
+    /// An existing publication identity or report-close boundary has different immutable bytes.
+    ExistingBoundaryMismatch,
+    /// A store receipt did not preserve the exact event and replayed lifecycle bytes.
+    ExactReadbackMismatch,
+}
+
+impl From<ProjectHistoryLifecycleError> for ProjectHistoryPublicationError {
+    fn from(error: ProjectHistoryLifecycleError) -> Self {
+        Self::Domain(error)
+    }
+}
+
+impl From<ProjectHistoryStoreError> for ProjectHistoryPublicationError {
+    fn from(error: ProjectHistoryStoreError) -> Self {
+        Self::Store(error)
+    }
+}
+
+impl fmt::Display for ProjectHistoryPublicationError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Domain(error) => write!(formatter, "프로젝트 이력 게시 실패: {error}"),
+            Self::Store(error) => write!(formatter, "프로젝트 이력 저장소 실패: {error}"),
+            Self::ExistingBoundaryMismatch => formatter.write_str(
+                "기존 Stage 9 게시 경계가 정확히 제공된 입력과 다릅니다",
+            ),
+            Self::ExactReadbackMismatch => {
+                formatter.write_str("프로젝트 이력 게시의 정확한 재조회 불일치")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ProjectHistoryPublicationError {}
+
+/// Stage 9 project-history publication result.
+pub type ProjectHistoryPublicationResult<T> = Result<T, ProjectHistoryPublicationError>;

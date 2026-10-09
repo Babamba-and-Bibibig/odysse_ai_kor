@@ -1,0 +1,94 @@
+//! Provider-neutral typed contract for reporting the next official operation.
+
+use std::fmt;
+
+use crate::ports::canonical_evidence_store::CanonicalEvidenceStore;
+use crate::services::canonical_evidence_service::{
+    CanonicalCycleSnapshot, CanonicalEvidenceService,
+};
+
+pub use contract::{
+    DecisionAlternative, DelegationLaunchContract, ExpectedEffect, NextOperation,
+    NextOperationContract, NextOperationDisposition, NextOperationExecutionConstraint,
+    NextOperationExecutionRequirement,
+    OfficialBoundary, RequiredInput, RequiredInputOrigin,
+};
+
+mod contract;
+mod resolver;
+
+/// Read-only next-operation projection over one exact canonical snapshot.
+pub struct NextOperationService {
+    evidence: CanonicalEvidenceService,
+}
+
+impl NextOperationService {
+    /// Creates a read-only projector backed by the supplied canonical evidence store.
+    ///
+    /// The store is retained without being read until [`Self::inspect`] is called.
+    #[must_use]
+    pub fn new(store: impl CanonicalEvidenceStore + 'static) -> Self {
+        Self { evidence: CanonicalEvidenceService::new(store) }
+    }
+
+    /// Reads exactly one stable snapshot and projects its next typed operation.
+    pub fn inspect(
+        &self,
+        cycle_id: &str,
+    ) -> Result<NextOperationContract, NextOperationServiceError> {
+        let snapshot = self
+            .evidence
+            .read_cycle_snapshot(cycle_id)
+            .map_err(|error| NextOperationServiceError::Unavailable(error.to_string()))?;
+        Self::project_snapshot(cycle_id, &snapshot)
+    }
+
+    /// Projects one already-read canonical snapshot without consulting the store again.
+    ///
+    /// # Errors
+    /// Returns an unavailable result when the exact snapshot cannot produce a typed operation.
+    pub fn project_snapshot(
+        cycle_id: &str,
+        snapshot: &CanonicalCycleSnapshot,
+    ) -> Result<NextOperationContract, NextOperationServiceError> {
+        let mut contract = resolver::resolve(cycle_id, snapshot)?;
+        if contract.operation() == Some(NextOperation::FinalClose)
+            || matches!(snapshot.state().view(), ody_domain::canonical_cycle::CycleStateView::FinalClose)
+        {
+            contract.observed_timing = Some(snapshot.observed_timing());
+        }
+        contract.delegation_recovery = super::delegation_recovery_service::project_recovery_status(
+            snapshot.records(), snapshot.state())
+            .map_err(|error| NextOperationServiceError::Unavailable(error.to_string()))?;
+        contract.runtime_recovery_context = super::runtime_recovery_service::context(snapshot.records(), snapshot.state());
+        Ok(contract)
+    }
+}
+
+/// Stable shell for failures produced by the later projection service.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NextOperationServiceError {
+    /// No trustworthy contract can be projected from the supplied durable state.
+    Unavailable(String),
+}
+
+impl NextOperationServiceError {
+    /// Returns the provider-neutral failure detail.
+    #[must_use]
+    pub fn detail(&self) -> &str {
+        match self {
+            Self::Unavailable(detail) => detail,
+        }
+    }
+}
+
+impl fmt::Display for NextOperationServiceError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "다음 작업을 사용할 수 없습니다: {}", self.detail())
+    }
+}
+
+impl std::error::Error for NextOperationServiceError {}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,1460 @@
+//! Small repository-local setup, status, restore, and context adapter for Codex hooks.
+
+use std::error::Error;
+use std::fmt;
+use std::fs::{self, File, OpenOptions};
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
+
+use ody_application::services::canonical_evidence_service::CanonicalEvidenceService;
+use ody_application::services::control_boundary_service::ControlBoundaryService;
+use ody_domain::canonical_cycle::CycleStateView;
+use ody_evidence_db::CanonicalEvidenceStoreFactory;
+
+use crate::project_codex_hook_config::{
+    InstallationReceipt, MAX_EXECUTABLE_BYTES, digest, hook_snapshot, read_plain_file,
+};
+use crate::project_codex_hook_restore::{preflight_rollback, restore};
+use crate::project_codex_hook_store::{
+    ArtifactRelation, ConfigurationRelation, InstallationCandidate, activate_payload,
+    artifact_relation, configuration_relation, create_installation, install_saved, load_receipt,
+    plan_current_installation, plan_payload_activation, post_cleanup_base, write_receipt,
+};
+
+const PREPARED_ROOT_LOGICAL_AGENT_ID: &str = "orchestra";
+const MUTATION_LOCK_FILE_NAME: &str = ".codex-hooks-mutation.lock";
+static PROCESS_MUTATION_LOCK: Mutex<()> = Mutex::new(());
+
+struct ProjectHookMutationLock {
+    _process_guard: MutexGuard<'static, ()>,
+    path: PathBuf,
+}
+
+impl ProjectHookMutationLock {
+    fn acquire(repository_root: &Path) -> ProjectCodexHooksResult<Self> {
+        let process_guard =
+            PROCESS_MUTATION_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let path = repository_root.join(".xavi").join(MUTATION_LOCK_FILE_NAME);
+        let file = match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                return Err(invalid_state(
+                    "다른 훅 설정·재연결·비활성화·롤백 변경이 이미 진행 중입니다",
+                ));
+            }
+            Err(error) => return Err(unavailable(error)),
+        };
+        if let Err(error) = set_file_mode(&file, 0o600) {
+            let _ = fs::remove_file(&path);
+            return Err(error);
+        }
+        Ok(Self { _process_guard: process_guard, path })
+    }
+}
+
+impl Drop for ProjectHookMutationLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+/// Stable failure category for project-local hook configuration operations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProjectCodexHooksErrorKind {
+    /// A caller input or path is invalid.
+    InvalidInput,
+    /// Repository-local owned state is malformed.
+    InvalidState,
+    /// The user-owned hook configuration changed.
+    ConfigurationDrift,
+    /// An owned installation artifact changed.
+    ArtifactDrift,
+    /// The selected repository, cycle, or runtime session differs.
+    ContextMismatch,
+    /// A filesystem, JSON, randomness, or evidence-store operation failed.
+    Unavailable,
+    /// The receipt release write began but its exact final association could not be proven.
+    AssociationReleaseUnknown,
+}
+
+/// Error returned by project-local hook configuration operations.
+#[derive(Debug)]
+pub struct ProjectCodexHooksError {
+    kind: ProjectCodexHooksErrorKind,
+    detail: String,
+}
+
+impl ProjectCodexHooksError {
+    /// Returns the stable failure category.
+    #[must_use]
+    pub const fn kind(&self) -> ProjectCodexHooksErrorKind {
+        self.kind
+    }
+}
+
+impl fmt::Display for ProjectCodexHooksError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.detail)
+    }
+}
+
+impl Error for ProjectCodexHooksError {}
+
+/// Result returned by project-local hook configuration operations.
+pub type ProjectCodexHooksResult<T> = Result<T, ProjectCodexHooksError>;
+
+/// Complete input for one repository-local hook setup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectHookSetupInput {
+    /// Executable whose exact bytes are copied into the repository.
+    pub source_executable: PathBuf,
+    /// Random installation identity frozen by `setup-plan`.
+    pub installation_id: String,
+    /// Exact candidate digest frozen by `setup-plan`.
+    pub candidate_sha256: String,
+    /// Existing canonical database used only for explicit legacy repair.
+    pub legacy_repair_database_path: Option<PathBuf>,
+    /// Selected canonical cycle used only for explicit legacy repair.
+    pub legacy_repair_cycle_id: Option<String>,
+}
+
+/// Exact read-only setup candidate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectHookSetupPlan {
+    /// Frozen installation identity.
+    pub installation_id: String,
+    /// Digest of the complete candidate.
+    pub candidate_sha256: String,
+    /// Exact post-cleanup original hooks digest.
+    pub original_hooks_sha256: Option<String>,
+    /// Exact candidate hooks document digest.
+    pub installed_hooks_sha256: String,
+    /// Immutable stable-gate digest selected by this plan.
+    pub stable_gate_sha256: String,
+    /// Candidate executable digest.
+    pub executable_sha256: String,
+}
+
+/// Trust-only lifecycle association stored by an installed gate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProjectHookAssociation {
+    /// No lifecycle identity has been selected.
+    Unbound,
+    /// One deterministic first-marker identity is durably reserved.
+    Pending(String),
+    /// One lifecycle identity is active.
+    Bound(String),
+    /// One terminal lifecycle remains active while its deterministic successor is reserved.
+    TerminalPending {
+        /// Prior terminal lifecycle identity retained until successor preparation is verified.
+        active_cycle_id: String,
+        /// Deterministic successor identity that alone may resume preparation.
+        pending_cycle_id: String,
+    },
+}
+
+/// Observable setup result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProjectHookSetupDisposition {
+    /// A stable installation was created and configured.
+    Installed,
+    /// The exact installation was already active.
+    AlreadyConfigured,
+    /// The stable gate selected a new verified payload without changing hook commands.
+    PayloadUpdated,
+    /// A disabled installation was configured without removing its stable gate or old payloads.
+    ConfigurationUpdated,
+    /// A configured terminal installation was rebound to another cycle.
+    Rebound,
+}
+
+/// Receipt returned after setup succeeds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectHookSetupReceipt {
+    disposition: ProjectHookSetupDisposition,
+    installation_id: String,
+    active_cycle_id: Option<String>,
+    installed_hooks_sha256: String,
+    executable_sha256: String,
+    executable_path: PathBuf,
+    stable_gate_sha256: Option<String>,
+    stable_gate_path: Option<PathBuf>,
+}
+
+impl ProjectHookSetupReceipt {
+    /// Returns the setup disposition.
+    #[must_use]
+    pub const fn disposition(&self) -> ProjectHookSetupDisposition {
+        self.disposition
+    }
+
+    /// Returns the opaque installation identity.
+    #[must_use]
+    pub fn installation_id(&self) -> &str {
+        &self.installation_id
+    }
+
+    /// Returns the selected cycle identity.
+    #[must_use]
+    pub fn active_cycle_id(&self) -> Option<&str> {
+        self.active_cycle_id.as_deref()
+    }
+
+    /// Returns the installed hook document digest.
+    #[must_use]
+    pub fn installed_hooks_sha256(&self) -> &str {
+        &self.installed_hooks_sha256
+    }
+
+    /// Returns the copied executable digest.
+    #[must_use]
+    pub fn executable_sha256(&self) -> &str {
+        &self.executable_sha256
+    }
+
+    /// Returns the repository-local executable path.
+    #[must_use]
+    pub fn executable_path(&self) -> &Path {
+        &self.executable_path
+    }
+
+    /// Returns the immutable stable-gate digest.
+    #[must_use]
+    pub fn stable_gate_sha256(&self) -> Option<&str> {
+        self.stable_gate_sha256.as_deref()
+    }
+
+    /// Returns the repository-local immutable stable-gate path.
+    #[must_use]
+    pub fn stable_gate_path(&self) -> Option<&Path> {
+        self.stable_gate_path.as_deref()
+    }
+}
+
+/// Verified payload selected by the immutable stable hook gate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectHookDispatchTarget {
+    installation_id: String,
+    executable_path: PathBuf,
+}
+
+impl ProjectHookDispatchTarget {
+    /// Returns the stable installation identity passed to the selected payload.
+    #[must_use]
+    pub fn installation_id(&self) -> &str {
+        &self.installation_id
+    }
+
+    /// Returns the verified active payload path.
+    #[must_use]
+    pub fn executable_path(&self) -> &Path {
+        &self.executable_path
+    }
+}
+
+/// Read-only state of one installation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProjectHookState {
+    /// No receipt exists.
+    Disabled,
+    /// Configuration, executable, and cycle context are exact.
+    Configured,
+    /// Original configuration is restored while the receipt remains.
+    OriginalConfigurationWithReceipt,
+    /// Hook configuration differs from installed and original bytes.
+    ConfigurationDrifted,
+    /// The copied executable is missing.
+    ExecutableMissing,
+    /// The copied executable differs from its receipt.
+    ExecutableDrifted,
+    /// The selected canonical cycle context is invalid.
+    ContextInvalid,
+}
+
+/// Read-only state of the cycle currently named by the stable receipt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProjectHookBoundCycleState {
+    /// The bound canonical database has no source rows yet.
+    Prepared,
+    /// The bound cycle has durable nonterminal work.
+    Nonterminal,
+    /// The bound cycle has reached one terminal state.
+    Terminal,
+}
+
+/// Read-only status for one installation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectHookStatus {
+    state: ProjectHookState,
+    bound_cycle_state: Option<ProjectHookBoundCycleState>,
+    installation_id: Option<String>,
+    active_cycle_id: Option<String>,
+    pending_cycle_id: Option<String>,
+    installed_hooks_sha256: Option<String>,
+    stable_gate_sha256: Option<String>,
+    stable_gate_path: Option<PathBuf>,
+    executable_sha256: Option<String>,
+}
+
+/// Exclusive hook-mutation guard for repository maintenance that requires no associated cycle.
+///
+/// Holding this value prevents setup, rebind, release, disable, and rollback mutations until the
+/// maintenance operation finishes. It does not modify the stable hook configuration or receipt.
+pub struct ProjectHookMaintenanceGuard {
+    _mutation_lock: ProjectHookMutationLock,
+}
+
+impl ProjectHookStatus {
+    /// Returns the installation state.
+    #[must_use]
+    pub const fn state(&self) -> ProjectHookState {
+        self.state
+    }
+
+    /// Returns the durable state of the cycle named by the receipt.
+    #[must_use]
+    pub const fn bound_cycle_state(&self) -> Option<ProjectHookBoundCycleState> {
+        self.bound_cycle_state
+    }
+
+    /// Returns the installation identity when present.
+    #[must_use]
+    pub fn installation_id(&self) -> Option<&str> {
+        self.installation_id.as_deref()
+    }
+
+    /// Returns the active cycle when present.
+    #[must_use]
+    pub fn active_cycle_id(&self) -> Option<&str> {
+        self.active_cycle_id.as_deref()
+    }
+
+    /// Returns the durably reserved first-marker cycle when present.
+    #[must_use]
+    pub fn pending_cycle_id(&self) -> Option<&str> {
+        self.pending_cycle_id.as_deref()
+    }
+
+    /// Returns the installed hook digest when present.
+    #[must_use]
+    pub fn installed_hooks_sha256(&self) -> Option<&str> {
+        self.installed_hooks_sha256.as_deref()
+    }
+
+    /// Returns the immutable stable-gate digest when present.
+    #[must_use]
+    pub fn stable_gate_sha256(&self) -> Option<&str> {
+        self.stable_gate_sha256.as_deref()
+    }
+
+    /// Returns the immutable stable-gate path when present.
+    #[must_use]
+    pub fn stable_gate_path(&self) -> Option<&Path> {
+        self.stable_gate_path.as_deref()
+    }
+
+    /// Returns the executable digest when present.
+    #[must_use]
+    pub fn executable_sha256(&self) -> Option<&str> {
+        self.executable_sha256.as_deref()
+    }
+}
+
+/// Result of disable or rollback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProjectHookRestoreDisposition {
+    /// Original configuration was restored and owned artifacts were removed.
+    Restored,
+    /// Configuration was restored while rollback artifacts were retained.
+    ConfigurationRestoredArtifactsRetained,
+    /// No owned installation existed.
+    AlreadyDisabled,
+    /// Already-restored artifacts were removed.
+    CleanupCompleted,
+}
+
+/// Verified active context resolved from one installation receipt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedProjectHookContext {
+    repository_root: PathBuf,
+    project_root: Option<String>,
+    database_path: PathBuf,
+    cycle_id: String,
+    root_logical_agent_id: String,
+    runtime_session_id: Option<String>,
+}
+
+impl ResolvedProjectHookContext {
+    /// Returns the canonical Bootstrap root for compatibility with existing callers.
+    #[must_use]
+    pub fn repository_root(&self) -> &Path {
+        &self.repository_root
+    }
+
+    /// Returns the canonical Bootstrap root used for physical hook storage.
+    #[must_use]
+    pub fn bootstrap_root(&self) -> &Path {
+        &self.repository_root
+    }
+
+    /// Returns the durable project identity, or `None` for an unstarted prepared cycle.
+    #[must_use]
+    pub fn project_root(&self) -> Option<&str> {
+        self.project_root.as_deref()
+    }
+
+    /// Returns the exact canonical database path.
+    #[must_use]
+    pub fn database_path(&self) -> &Path {
+        &self.database_path
+    }
+
+    /// Returns the selected cycle identity.
+    #[must_use]
+    pub fn cycle_id(&self) -> &str {
+        &self.cycle_id
+    }
+
+    /// Returns the durable root logical-agent identity.
+    #[must_use]
+    pub fn root_logical_agent_id(&self) -> &str {
+        &self.root_logical_agent_id
+    }
+
+    /// Returns the latest durable runtime session, or `None` for an unstarted prepared cycle.
+    #[must_use]
+    pub fn runtime_session_id(&self) -> Option<&str> {
+        self.runtime_session_id.as_deref()
+    }
+
+    /// Returns whether the prepared cycle still awaits its first actual user-prompt identity.
+    #[must_use]
+    pub const fn is_prepared(&self) -> bool {
+        self.runtime_session_id.is_none()
+    }
+}
+
+/// Repository-scoped hook configuration adapter.
+#[derive(Debug, Clone)]
+pub struct ProjectCodexHookManager {
+    repository_root: PathBuf,
+}
+
+impl ProjectCodexHookManager {
+    /// Creates an adapter for one already-canonical plain repository root.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the selected root is unavailable, noncanonical, or unsafe.
+    pub fn new(repository_root: impl AsRef<Path>) -> ProjectCodexHooksResult<Self> {
+        let root = repository_root.as_ref();
+        require_absolute_clean_path(root)?;
+        require_plain_directory(root)?;
+        if fs::canonicalize(root).map_err(unavailable)? != root {
+            return Err(invalid("저장소 루트는 이미 정식 경로여야 합니다"));
+        }
+        require_plain_directory(&root.join(".xavi"))?;
+        Ok(Self { repository_root: root.to_path_buf() })
+    }
+
+    /// Freezes one exact setup candidate without filesystem mutation.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid installation identity, untrusted current installation, or
+    /// unavailable source executable.
+    pub fn setup_plan(
+        &self,
+        source_executable: &Path,
+        installation_id: &str,
+    ) -> ProjectCodexHooksResult<ProjectHookSetupPlan> {
+        require_hex("installation_id", installation_id)?;
+        let source = read_plain_file(source_executable, MAX_EXECUTABLE_BYTES)?;
+        let source_hash = digest(&source);
+        let candidate = if let Some(receipt) = load_receipt(&self.repository_root)? {
+            let resume = self.require_setup_receipt(&receipt)?;
+            let (original, codex_directory_created) =
+                post_cleanup_base(&self.repository_root, &receipt)?;
+            let candidate = plan_payload_activation(
+                &self.repository_root,
+                &receipt,
+                installation_id,
+                &source,
+                &source_hash,
+                original,
+                codex_directory_created,
+            )?;
+            if resume {
+                self.require_unfinished_candidate(&receipt, &candidate)?;
+            }
+            candidate
+        } else {
+            plan_current_installation(
+                &self.repository_root,
+                installation_id,
+                &source,
+                &source_hash,
+            )?
+        };
+        Ok(Self::setup_plan_receipt(&candidate))
+    }
+
+    /// Installs or repeats one exact stable configuration.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for candidate drift, invalid explicit repair authority, or an unavailable
+    /// filesystem.
+    pub fn setup(
+        &self,
+        input: &ProjectHookSetupInput,
+    ) -> ProjectCodexHooksResult<ProjectHookSetupReceipt> {
+        let _mutation_lock = ProjectHookMutationLock::acquire(&self.repository_root)?;
+        require_hex("installation_id", &input.installation_id)?;
+        require_hex("candidate_sha256", &input.candidate_sha256)?;
+        let legacy_repair = match (
+            input.legacy_repair_database_path.as_deref(),
+            input.legacy_repair_cycle_id.as_deref(),
+        ) {
+            (None, None) => None,
+            (Some(database), Some(cycle_id)) => {
+                Some(self.validate_cycle(database, cycle_id, false)?)
+            }
+            _ => {
+                return Err(invalid("기존 형식 복구 데이터베이스와 싸이클은 함께 제공해야 합니다"));
+            }
+        };
+        let source = read_plain_file(&input.source_executable, MAX_EXECUTABLE_BYTES)?;
+        let source_hash = digest(&source);
+        let Some(mut receipt) = load_receipt(&self.repository_root)? else {
+            let candidate = plan_current_installation(
+                &self.repository_root,
+                &input.installation_id,
+                &source,
+                &source_hash,
+            )?;
+            Self::require_candidate(&candidate, &input.candidate_sha256)?;
+            let receipt = create_installation(
+                &self.repository_root,
+                &candidate,
+                &source,
+                legacy_repair.as_ref().map(ResolvedProjectHookContext::cycle_id),
+            )?;
+            install_saved(&self.repository_root, &receipt)?;
+            return Ok(self.setup_receipt(ProjectHookSetupDisposition::Installed, &receipt));
+        };
+        let resume = self.require_setup_receipt(&receipt)?;
+        let (original, codex_directory_created) =
+            post_cleanup_base(&self.repository_root, &receipt)?;
+        let candidate = plan_payload_activation(
+            &self.repository_root,
+            &receipt,
+            &input.installation_id,
+            &source,
+            &source_hash,
+            original,
+            codex_directory_created,
+        )?;
+        Self::require_candidate(&candidate, &input.candidate_sha256)?;
+        if resume {
+            self.require_unfinished_candidate(&receipt, &candidate)?;
+            if legacy_repair.is_some() {
+                return Err(context_mismatch(
+                    "최초 설정 재개에서 싸이클 연결을 새로 도입할 수 없습니다",
+                ));
+            }
+            install_saved(&self.repository_root, &receipt)?;
+            return Ok(self.setup_receipt(ProjectHookSetupDisposition::Installed, &receipt));
+        }
+        let payload_changed = receipt.executable_sha256 != source_hash;
+        let reconfigure = receipt.disabled_by_codex_thread_sha256.is_some();
+        if !reconfigure && receipt.installed_hooks_sha256 != digest(&candidate.installed) {
+            return Err(configuration_drift(
+                "훅 설정 갱신에는 setup 전 hook disable이 필요합니다",
+            ));
+        }
+        let mut association_changed = false;
+        if let Some(context) = legacy_repair {
+            if receipt.pending_cycle_id.is_some() {
+                return Err(context_mismatch(
+                    "기존 형식 복구가 대기 중인 최초 표식 연결을 교체할 수 없습니다",
+                ));
+            }
+            match receipt.active_cycle_id.as_deref() {
+                Some(active) if active != context.cycle_id() => {
+                    return Err(context_mismatch(
+                        "기존 형식 복구가 기존 싸이클 연결을 교체할 수 없습니다",
+                    ));
+                }
+                Some(_) => {}
+                None => {
+                    receipt.active_cycle_id = Some(context.cycle_id().to_owned());
+                    association_changed = true;
+                }
+            }
+        }
+        if (payload_changed || reconfigure) && association_changed {
+            return Err(context_mismatch(
+                "실행 본문 갱신은 고정 수명주기 연결을 바꿀 수 없습니다",
+            ));
+        }
+        let disposition = if reconfigure {
+            receipt = activate_payload(&self.repository_root, &receipt, &candidate, &source)?;
+            ProjectHookSetupDisposition::ConfigurationUpdated
+        } else if payload_changed {
+            receipt = activate_payload(&self.repository_root, &receipt, &candidate, &source)?;
+            ProjectHookSetupDisposition::PayloadUpdated
+        } else if association_changed {
+            write_receipt(&self.repository_root, &receipt)?;
+            ProjectHookSetupDisposition::AlreadyConfigured
+        } else {
+            ProjectHookSetupDisposition::AlreadyConfigured
+        };
+        Ok(self.setup_receipt(disposition, &receipt))
+    }
+
+    /// Prepares and rebinds one terminal successor under the installation mutation lock.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when installation trust drifts, the predecessor is not terminal, another
+    /// successor is reserved, or successor preparation and validation fail.
+    pub fn rebind_terminal_cycle<F, E>(
+        &self,
+        installation_id: &str,
+        cycle_id: &str,
+        prepare_cycle: F,
+    ) -> ProjectCodexHooksResult<ProjectHookSetupReceipt>
+    where
+        F: FnOnce(&str) -> Result<PathBuf, E>,
+        E: fmt::Display,
+    {
+        require_identifier("cycle_id", cycle_id)?;
+        let _mutation_lock = ProjectHookMutationLock::acquire(&self.repository_root)?;
+        let mut receipt = self.trusted_receipt(installation_id)?;
+        match Self::association(&receipt) {
+            ProjectHookAssociation::Bound(active_cycle_id) if active_cycle_id == cycle_id => {
+                self.validate_cycle(&self.database_path(cycle_id), cycle_id, true)?;
+                return Ok(
+                    self.setup_receipt(ProjectHookSetupDisposition::AlreadyConfigured, &receipt)
+                );
+            }
+            ProjectHookAssociation::Bound(active_cycle_id) => {
+                if !self.cycle_is_terminal(&active_cycle_id)? {
+                    return Err(context_mismatch(
+                        "소유한 훅 설치는 미종료 싸이클에서 재연결할 수 없습니다",
+                    ));
+                }
+                receipt.pending_cycle_id = Some(cycle_id.to_owned());
+                write_receipt(&self.repository_root, &receipt)?;
+            }
+            ProjectHookAssociation::TerminalPending { active_cycle_id, pending_cycle_id } => {
+                if pending_cycle_id != cycle_id {
+                    return Err(context_mismatch(
+                        "종료 후속 예약이 다른 수명주기 식별 정보를 지정합니다",
+                    ));
+                }
+                if !self.cycle_is_terminal(&active_cycle_id)? {
+                    return Err(context_mismatch(
+                        "종료 후속 예약에 더 이상 종료된 이전 싸이클이 없습니다",
+                    ));
+                }
+            }
+            ProjectHookAssociation::Unbound | ProjectHookAssociation::Pending(_) => {
+                return Err(context_mismatch("종료 재연결에는 활성 종료 싸이클 하나가 필요합니다"));
+            }
+        }
+        let database_path = prepare_cycle(cycle_id).map_err(|error| {
+            unavailable(format!("종료 후속 준비 실패: {error}"))
+        })?;
+        let destination = self.validate_cycle(&database_path, cycle_id, false)?;
+        if !destination.is_prepared() {
+            return Err(context_mismatch("종료 재연결 대상 싸이클이 준비되어야 합니다"));
+        }
+        receipt = self.require_unchanged_trusted_receipt(installation_id, &receipt)?;
+        receipt.active_cycle_id = Some(cycle_id.to_owned());
+        receipt.pending_cycle_id = None;
+        write_receipt(&self.repository_root, &receipt)?;
+        Ok(self.setup_receipt(ProjectHookSetupDisposition::Rebound, &receipt))
+    }
+
+    /// Resolves installation trust and association without opening a cycle database.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the installation identity, configuration, executable, or receipt is
+    /// unavailable or no longer exact.
+    pub fn resolve_installed_association(
+        &self,
+        installation_id: &str,
+    ) -> ProjectCodexHooksResult<ProjectHookAssociation> {
+        let receipt = self.trusted_receipt(installation_id)?;
+        Ok(Self::association(&receipt))
+    }
+
+    /// Releases only the cycle association after its canonical terminal state is durable.
+    ///
+    /// The stable hook configuration, copied executable, installation identity, and their hashes
+    /// remain unchanged. The caller must separately prove its provider Stop and Project History
+    /// terminal binding before invoking this adapter boundary.
+    ///
+    /// # Errors
+    /// Returns an error for installation drift, a pending successor, a different bound cycle, or a
+    /// cycle that has not reached a canonical terminal state.
+    pub fn release_terminal_cycle(
+        &self,
+        installation_id: &str,
+        cycle_id: &str,
+    ) -> ProjectCodexHooksResult<()> {
+        require_identifier("cycle_id", cycle_id)?;
+        let _mutation_lock = ProjectHookMutationLock::acquire(&self.repository_root)?;
+        let mut receipt = self.trusted_receipt(installation_id)?;
+        match Self::association(&receipt) {
+            ProjectHookAssociation::Bound(active) if active == cycle_id => {
+                if !self.cycle_is_terminal(cycle_id)? {
+                    return Err(context_mismatch(
+                        "훅 연결 해제에는 종료된 정식 싸이클이 필요합니다",
+                    ));
+                }
+            }
+            ProjectHookAssociation::Unbound => {
+                if !self.cycle_is_terminal(cycle_id)? {
+                    return Err(context_mismatch(
+                        "멱등 훅 해제에는 지정된 종료 싸이클이 필요합니다",
+                    ));
+                }
+                return Ok(());
+            }
+            ProjectHookAssociation::Bound(_) => {
+                return Err(context_mismatch(
+                    "훅 연결 해제에서 다른 활성 싸이클을 선택했습니다",
+                ));
+            }
+            ProjectHookAssociation::Pending(_) | ProjectHookAssociation::TerminalPending { .. } => {
+                return Err(context_mismatch(
+                    "훅 연결 해제로 대기 중인 싸이클을 버릴 수 없습니다",
+                ));
+            }
+        }
+        let expected_installation = receipt.installation_id.clone();
+        let expected_hooks = receipt.installed_hooks_sha256.clone();
+        let expected_executable = receipt.executable_sha256.clone();
+        let expected_gate_path = receipt.stable_gate_relative_path.clone();
+        let expected_gate = receipt.stable_gate_sha256.clone();
+        receipt.active_cycle_id = None;
+        write_receipt(&self.repository_root, &receipt).map_err(|error| {
+            association_release_unknown(format!(
+                "훅 연결 해제 쓰기 결과를 알 수 없습니다: {error}"
+            ))
+        })?;
+        let readback = self.trusted_receipt(installation_id).map_err(|error| {
+            association_release_unknown(format!(
+                "훅 연결 해제 재조회 결과를 알 수 없습니다: {error}"
+            ))
+        })?;
+        if Self::association(&readback) != ProjectHookAssociation::Unbound
+            || readback.installation_id != expected_installation
+            || readback.installed_hooks_sha256 != expected_hooks
+            || readback.executable_sha256 != expected_executable
+            || readback.stable_gate_relative_path != expected_gate_path
+            || readback.stable_gate_sha256 != expected_gate
+        {
+            return Err(association_release_unknown(
+                "훅 연결 해제의 정확한 재조회가 다릅니다",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Reserves, prepares, and binds the first exact marker under one mutation lock.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when installation trust drifts, another lifecycle identity is already
+    /// reserved, or initial cycle preparation and validation fail.
+    pub fn bind_initial_cycle<F, E>(
+        &self,
+        installation_id: &str,
+        cycle_id: &str,
+        prepare_cycle: F,
+    ) -> ProjectCodexHooksResult<ProjectHookSetupReceipt>
+    where
+        F: FnOnce(&str) -> Result<PathBuf, E>,
+        E: fmt::Display,
+    {
+        require_identifier("cycle_id", cycle_id)?;
+        let _mutation_lock = ProjectHookMutationLock::acquire(&self.repository_root)?;
+        let mut receipt = self.trusted_receipt(installation_id)?;
+        match Self::association(&receipt) {
+            ProjectHookAssociation::Unbound => {
+                receipt.pending_cycle_id = Some(cycle_id.to_owned());
+                write_receipt(&self.repository_root, &receipt)?;
+            }
+            ProjectHookAssociation::Pending(pending) if pending == cycle_id => {}
+            ProjectHookAssociation::Bound(active) if active == cycle_id => {
+                self.validate_cycle(&self.database_path(cycle_id), cycle_id, true)?;
+                return Ok(
+                    self.setup_receipt(ProjectHookSetupDisposition::AlreadyConfigured, &receipt)
+                );
+            }
+            ProjectHookAssociation::Pending(_) | ProjectHookAssociation::Bound(_) => {
+                return Err(context_mismatch(
+                    "설치된 관문이 이미 다른 수명주기 식별 정보를 지정합니다",
+                ));
+            }
+            ProjectHookAssociation::TerminalPending { .. } => {
+                return Err(context_mismatch("설치된 관문에 예약된 종료 후속 싸이클 하나가 있습니다"));
+            }
+        }
+        let database_path = prepare_cycle(cycle_id)
+            .map_err(|error| unavailable(format!("최초 표식 준비 실패: {error}")))?;
+        let destination = self.validate_cycle(&database_path, cycle_id, false)?;
+        if !destination.is_prepared() {
+            return Err(context_mismatch("최초 표식 대상 싸이클이 준비되어야 합니다"));
+        }
+        receipt = self.require_unchanged_trusted_receipt(installation_id, &receipt)?;
+        receipt.pending_cycle_id = None;
+        receipt.active_cycle_id = Some(cycle_id.to_owned());
+        write_receipt(&self.repository_root, &receipt)?;
+        Ok(self.setup_receipt(ProjectHookSetupDisposition::AlreadyConfigured, &receipt))
+    }
+
+    /// Reads installation health without mutation.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when owned state is malformed or cannot be inspected.
+    pub fn status(&self) -> ProjectCodexHooksResult<ProjectHookStatus> {
+        let Some(receipt) = load_receipt(&self.repository_root)? else {
+            return Ok(ProjectHookStatus {
+                state: ProjectHookState::Disabled,
+                bound_cycle_state: None,
+                installation_id: None,
+                active_cycle_id: None,
+                pending_cycle_id: None,
+                installed_hooks_sha256: None,
+                stable_gate_sha256: None,
+                stable_gate_path: None,
+                executable_sha256: None,
+            });
+        };
+        let state = match configuration_relation(&self.repository_root, &receipt)? {
+            ConfigurationRelation::Original => ProjectHookState::OriginalConfigurationWithReceipt,
+            ConfigurationRelation::Drifted => ProjectHookState::ConfigurationDrifted,
+            ConfigurationRelation::Installed => {
+                match artifact_relation(&self.repository_root, &receipt)? {
+                    ArtifactRelation::Missing => ProjectHookState::ExecutableMissing,
+                    ArtifactRelation::Drifted => ProjectHookState::ExecutableDrifted,
+                    ArtifactRelation::Exact => match receipt.active_cycle_id.as_deref() {
+                        None => ProjectHookState::Configured,
+                        Some(cycle_id)
+                            if self
+                                .validate_cycle(&self.database_path(cycle_id), cycle_id, true)
+                                .is_ok() =>
+                        {
+                            ProjectHookState::Configured
+                        }
+                        Some(_) => ProjectHookState::ContextInvalid,
+                    },
+                }
+            }
+        };
+        let bound_cycle_state = receipt
+            .active_cycle_id
+            .as_deref()
+            .and_then(|cycle_id| self.bound_cycle_state(cycle_id).ok());
+        Ok(ProjectHookStatus {
+            state,
+            bound_cycle_state,
+            installation_id: Some(receipt.installation_id),
+            active_cycle_id: receipt.active_cycle_id,
+            pending_cycle_id: receipt.pending_cycle_id,
+            installed_hooks_sha256: Some(receipt.installed_hooks_sha256),
+            stable_gate_sha256: receipt.stable_gate_sha256,
+            stable_gate_path: receipt
+                .stable_gate_relative_path
+                .map(|path| self.repository_root.join(path)),
+            executable_sha256: Some(receipt.executable_sha256),
+        })
+    }
+
+    /// Locks hook mutation and proves that the configured installation has no cycle association.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when another hook mutation is in progress, installation trust is not
+    /// exact, or an active or pending cycle is still associated with the stable gate.
+    pub fn acquire_unbound_maintenance_guard(
+        &self,
+    ) -> ProjectCodexHooksResult<ProjectHookMaintenanceGuard> {
+        let mutation_lock = ProjectHookMutationLock::acquire(&self.repository_root)?;
+        let status = self.status()?;
+        if status.state() != ProjectHookState::Configured {
+            return Err(invalid_state(
+                "저장소 유지보수에는 정확히 구성된 훅 설치 하나가 필요합니다",
+            ));
+        }
+        if status.active_cycle_id().is_some() || status.pending_cycle_id().is_some() {
+            return Err(context_mismatch(
+                "저장소 유지보수에는 연결되지 않은 훅 설치가 필요합니다",
+            ));
+        }
+        Ok(ProjectHookMaintenanceGuard { _mutation_lock: mutation_lock })
+    }
+
+    /// Restores original hook bytes while retaining rollback artifacts.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when configuration or owned artifacts have drifted.
+    pub fn disable(
+        &self,
+        codex_thread_id: Option<&str>,
+    ) -> ProjectCodexHooksResult<ProjectHookRestoreDisposition> {
+        if let Some(codex_thread_id) = codex_thread_id {
+            require_text("codex_thread_id", codex_thread_id)?;
+        }
+        let _mutation_lock = ProjectHookMutationLock::acquire(&self.repository_root)?;
+        restore(&self.repository_root, false, codex_thread_id)
+    }
+
+    /// Restores original hook bytes and removes exact owned artifacts.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when exact restoration or owned cleanup cannot be proved.
+    pub fn rollback(
+        &self,
+        codex_thread_id: Option<&str>,
+    ) -> ProjectCodexHooksResult<ProjectHookRestoreDisposition> {
+        if let Some(codex_thread_id) = codex_thread_id {
+            require_text("codex_thread_id", codex_thread_id)?;
+        }
+        let _mutation_lock = ProjectHookMutationLock::acquire(&self.repository_root)?;
+        restore(&self.repository_root, true, codex_thread_id)
+    }
+
+    /// Validates exact rollback eligibility without mutating hook configuration or artifacts.
+    ///
+    /// The later [`Self::rollback`] call repeats the same validation while holding the mutation
+    /// lock so drift between this preflight and cleanup fails closed.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when fresh-session, configuration, or owned-artifact requirements fail.
+    pub fn preflight_rollback(&self, codex_thread_id: Option<&str>) -> ProjectCodexHooksResult<()> {
+        if let Some(codex_thread_id) = codex_thread_id {
+            require_text("codex_thread_id", codex_thread_id)?;
+        }
+        preflight_rollback(&self.repository_root, codex_thread_id)
+    }
+
+    /// Reports whether one cached managed command belongs to an exactly disabled installation.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for installation identity, configuration, or artifact drift.
+    pub fn cached_command_is_exactly_disabled(
+        &self,
+        installation_id: &str,
+    ) -> ProjectCodexHooksResult<bool> {
+        require_hex("installation_id", installation_id)?;
+        let Some(receipt) = load_receipt(&self.repository_root)? else {
+            return Ok(false);
+        };
+        if receipt.installation_id != installation_id {
+            return Err(context_mismatch("훅 설치 식별 정보가 다릅니다"));
+        }
+        match configuration_relation(&self.repository_root, &receipt)? {
+            ConfigurationRelation::Installed => return Ok(false),
+            ConfigurationRelation::Drifted => {
+                return Err(configuration_drift(
+                    "hooks.json이 설치된 바이트 및 원래 바이트와 다릅니다",
+                ));
+            }
+            ConfigurationRelation::Original => {}
+        }
+        if receipt.disabled_by_codex_thread_sha256.is_none() {
+            return Ok(false);
+        }
+        if artifact_relation(&self.repository_root, &receipt)? != ArtifactRelation::Exact {
+            return Err(artifact_drift(
+                "캐시된 명령 폐기에는 정확히 비활성화된 훅 실행 파일이 필요합니다",
+            ));
+        }
+        Ok(true)
+    }
+
+    /// Resolves the active payload selected by the immutable stable gate.
+    ///
+    /// This accepts both the installed configuration and its exact disabled form so a cached gate
+    /// can still reach the payload's retirement no-op before explicit rollback removes all state.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the receipt, hook configuration, stable gate, or active payload drifts.
+    pub fn resolve_dispatch_target(&self) -> ProjectCodexHooksResult<ProjectHookDispatchTarget> {
+        let receipt = load_receipt(&self.repository_root)?
+            .ok_or_else(|| invalid_state("프로젝트 로컬 훅 수신 확인서를 사용할 수 없습니다"))?;
+        if receipt.stable_gate_relative_path.is_none() || receipt.stable_gate_sha256.is_none() {
+            return Err(invalid_state(
+                "설치된 훅 수신 확인서가 불변 고정 관문을 식별하지 않습니다",
+            ));
+        }
+        if configuration_relation(&self.repository_root, &receipt)?
+            == ConfigurationRelation::Drifted
+        {
+            return Err(configuration_drift(
+                "hooks.json이 설치된 바이트 및 원래 바이트 모두와 다릅니다",
+            ));
+        }
+        if artifact_relation(&self.repository_root, &receipt)? != ArtifactRelation::Exact {
+            return Err(artifact_drift("고정 훅 관문 또는 활성 실행 본문이 다릅니다"));
+        }
+        Ok(ProjectHookDispatchTarget {
+            installation_id: receipt.installation_id,
+            executable_path: self.repository_root.join(receipt.executable_relative_path),
+        })
+    }
+
+    /// Resolves the active durable context for one exact runtime session.
+    ///
+    /// A durably blocked cycle may also resolve for a later session so the project hook adapter can
+    /// become a state-neutral no-op instead of trapping unrelated work behind stale session
+    /// authority.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for installation, configuration, cycle, or session mismatch.
+    pub fn resolve_active_context(
+        &self,
+        installation_id: &str,
+        observed_runtime_session_id: &str,
+    ) -> ProjectCodexHooksResult<ResolvedProjectHookContext> {
+        require_text("observed_runtime_session_id", observed_runtime_session_id)?;
+        let context = self.resolve_installed_context(installation_id)?;
+        if let Some(runtime_session_id) = &context.runtime_session_id {
+            if runtime_session_id != observed_runtime_session_id
+                && !self.cycle_is_blocked(&context.cycle_id)?
+            {
+                return Err(context_mismatch(
+                    "훅 실행 세션이 저장된 권한과 다릅니다",
+                ));
+            }
+        }
+        Ok(context)
+    }
+
+    /// Resolves the exact configured cycle without treating an unrelated runtime session as
+    /// formal authority.
+    ///
+    /// Selective hook composition uses this read-only view before deciding whether an event
+    /// belongs to a marked formal turn.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for installation, configuration, artifact, or cycle drift.
+    pub fn resolve_installed_context(
+        &self,
+        installation_id: &str,
+    ) -> ProjectCodexHooksResult<ResolvedProjectHookContext> {
+        let receipt = self.trusted_receipt(installation_id)?;
+        let cycle_id = receipt
+            .active_cycle_id
+            .as_deref()
+            .ok_or_else(|| context_mismatch("설치된 관문에 활성 싸이클 연결이 없습니다"))?;
+        let context = self.validate_cycle(&self.database_path(cycle_id), cycle_id, true)?;
+        Ok(context)
+    }
+
+    fn trusted_receipt(
+        &self,
+        installation_id: &str,
+    ) -> ProjectCodexHooksResult<InstallationReceipt> {
+        require_hex("installation_id", installation_id)?;
+        let receipt = load_receipt(&self.repository_root)?
+            .ok_or_else(|| invalid_state("프로젝트 로컬 훅 수신 확인서를 사용할 수 없습니다"))?;
+        if receipt.installation_id != installation_id {
+            return Err(context_mismatch("훅 설치 식별 정보가 다릅니다"));
+        }
+        self.require_installed_receipt(&receipt)?;
+        Ok(receipt)
+    }
+
+    fn require_installed_receipt(
+        &self,
+        receipt: &InstallationReceipt,
+    ) -> ProjectCodexHooksResult<()> {
+        if configuration_relation(&self.repository_root, receipt)?
+            != ConfigurationRelation::Installed
+        {
+            return Err(configuration_drift("정확히 설치된 훅 설정이 필요합니다"));
+        }
+        if artifact_relation(&self.repository_root, receipt)? != ArtifactRelation::Exact {
+            return Err(artifact_drift("정확히 설치된 실행 파일이 필요합니다"));
+        }
+        if receipt.disabled_by_codex_thread_sha256.is_some() {
+            return Err(invalid_state("설치된 훅 수신 확인서가 비활성화로 표시됐습니다"));
+        }
+        Ok(())
+    }
+
+    // Only setup may finish an unbound, exact persisted installation. Association admission
+    // still requires Installed and cannot acquire authority from an unfinished receipt.
+    fn require_setup_receipt(
+        &self,
+        receipt: &InstallationReceipt,
+    ) -> ProjectCodexHooksResult<bool> {
+        if configuration_relation(&self.repository_root, receipt)?
+            == ConfigurationRelation::Original
+        {
+            if artifact_relation(&self.repository_root, receipt)? != ArtifactRelation::Exact {
+                return Err(artifact_drift("정확히 저장된 훅 실행 파일이 필요합니다"));
+            }
+            let resume = receipt.disabled_by_codex_thread_sha256.is_none();
+            if resume && (receipt.active_cycle_id.is_some() || receipt.pending_cycle_id.is_some()) {
+                return Err(context_mismatch(
+                    "미완료 최초 설정에는 싸이클 연결이 없어야 합니다",
+                ));
+            }
+            Ok(resume)
+        } else {
+            self.require_installed_receipt(receipt)?;
+            Ok(false)
+        }
+    }
+
+    fn require_unfinished_candidate(
+        &self,
+        receipt: &InstallationReceipt,
+        candidate: &InstallationCandidate,
+    ) -> ProjectCodexHooksResult<()> {
+        if candidate.executable_sha256 != receipt.executable_sha256
+            || digest(&candidate.installed) != receipt.installed_hooks_sha256
+            || hook_snapshot(&self.repository_root)? != candidate.original
+        {
+            return Err(configuration_drift(
+                "미완료 설정에는 동일한 실행 파일·저장 설정·원래 훅이 필요합니다",
+            ));
+        }
+        Ok(())
+    }
+
+    fn require_unchanged_trusted_receipt(
+        &self,
+        installation_id: &str,
+        expected: &InstallationReceipt,
+    ) -> ProjectCodexHooksResult<InstallationReceipt> {
+        let actual = self.trusted_receipt(installation_id)?;
+        if &actual != expected {
+            return Err(context_mismatch(
+                "싸이클 준비 중 훅 설치 신뢰 근거가 변경됐습니다",
+            ));
+        }
+        Ok(actual)
+    }
+
+    fn require_candidate(
+        candidate: &InstallationCandidate,
+        expected_sha256: &str,
+    ) -> ProjectCodexHooksResult<()> {
+        if candidate.candidate_sha256 != expected_sha256 {
+            return Err(configuration_drift("설정 후보가 확정된 setup-plan과 다릅니다"));
+        }
+        Ok(())
+    }
+
+    fn association(receipt: &InstallationReceipt) -> ProjectHookAssociation {
+        match (&receipt.active_cycle_id, &receipt.pending_cycle_id) {
+            (Some(cycle_id), None) => ProjectHookAssociation::Bound(cycle_id.clone()),
+            (None, Some(cycle_id)) => ProjectHookAssociation::Pending(cycle_id.clone()),
+            (None, None) => ProjectHookAssociation::Unbound,
+            (Some(active_cycle_id), Some(pending_cycle_id)) => {
+                ProjectHookAssociation::TerminalPending {
+                    active_cycle_id: active_cycle_id.clone(),
+                    pending_cycle_id: pending_cycle_id.clone(),
+                }
+            }
+        }
+    }
+
+    fn setup_plan_receipt(candidate: &InstallationCandidate) -> ProjectHookSetupPlan {
+        ProjectHookSetupPlan {
+            installation_id: candidate.installation_id.clone(),
+            candidate_sha256: candidate.candidate_sha256.clone(),
+            original_hooks_sha256: candidate.original.digest(),
+            installed_hooks_sha256: digest(&candidate.installed),
+            stable_gate_sha256: candidate.stable_gate_sha256.clone(),
+            executable_sha256: candidate.executable_sha256.clone(),
+        }
+    }
+
+    fn setup_receipt(
+        &self,
+        disposition: ProjectHookSetupDisposition,
+        receipt: &InstallationReceipt,
+    ) -> ProjectHookSetupReceipt {
+        ProjectHookSetupReceipt {
+            disposition,
+            installation_id: receipt.installation_id.clone(),
+            active_cycle_id: receipt.active_cycle_id.clone(),
+            installed_hooks_sha256: receipt.installed_hooks_sha256.clone(),
+            executable_sha256: receipt.executable_sha256.clone(),
+            executable_path: self.repository_root.join(&receipt.executable_relative_path),
+            stable_gate_sha256: receipt.stable_gate_sha256.clone(),
+            stable_gate_path: receipt
+                .stable_gate_relative_path
+                .as_ref()
+                .map(|path| self.repository_root.join(path)),
+        }
+    }
+
+    fn cycle_is_terminal(&self, cycle_id: &str) -> ProjectCodexHooksResult<bool> {
+        require_identifier("cycle_id", cycle_id)?;
+        let database = self.database_path(cycle_id);
+        require_plain_regular_file(&database)?;
+        CanonicalEvidenceService::new(
+            CanonicalEvidenceStoreFactory
+                .open_read_only(&database)
+                .map_err(|error| unavailable(error.to_string()))?,
+        )
+        .replay_cycle(cycle_id)
+        .map(ody_domain::canonical_cycle::CycleState::is_terminal)
+        .map_err(|error| unavailable(error.to_string()))
+    }
+
+    fn bound_cycle_state(
+        &self,
+        cycle_id: &str,
+    ) -> ProjectCodexHooksResult<ProjectHookBoundCycleState> {
+        require_identifier("cycle_id", cycle_id)?;
+        let database = self.database_path(cycle_id);
+        require_plain_regular_file(&database)?;
+        let evidence = CanonicalEvidenceService::new(
+            CanonicalEvidenceStoreFactory
+                .open_read_only(database)
+                .map_err(|error| unavailable(error.to_string()))?,
+        );
+        let snapshot = evidence
+            .read_cycle_snapshot(cycle_id)
+            .map_err(|error| unavailable(error.to_string()))?;
+        if snapshot.records().is_empty() {
+            return Ok(ProjectHookBoundCycleState::Prepared);
+        }
+        Ok(if snapshot.state().is_terminal() {
+            ProjectHookBoundCycleState::Terminal
+        } else {
+            ProjectHookBoundCycleState::Nonterminal
+        })
+    }
+
+    fn cycle_is_blocked(&self, cycle_id: &str) -> ProjectCodexHooksResult<bool> {
+        require_identifier("cycle_id", cycle_id)?;
+        CanonicalEvidenceService::new(
+            CanonicalEvidenceStoreFactory
+                .open_read_only(self.database_path(cycle_id))
+                .map_err(|error| unavailable(error.to_string()))?,
+        )
+        .replay_cycle(cycle_id)
+        .map(|state| matches!(state.view(), CycleStateView::Blocked(_)))
+        .map_err(|error| unavailable(error.to_string()))
+    }
+
+    fn validate_cycle(
+        &self,
+        database_path: &Path,
+        cycle_id: &str,
+        allow_terminal: bool,
+    ) -> ProjectCodexHooksResult<ResolvedProjectHookContext> {
+        require_identifier("cycle_id", cycle_id)?;
+        let expected = self.database_path(cycle_id);
+        require_plain_regular_file(&expected)?;
+        let supplied = fs::canonicalize(database_path).map_err(unavailable)?;
+        let expected = fs::canonicalize(expected).map_err(unavailable)?;
+        if supplied != expected || !expected.starts_with(&self.repository_root) {
+            return Err(context_mismatch(
+                "정식 데이터베이스가 선택된 저장소·싸이클과 다릅니다",
+            ));
+        }
+        let evidence = CanonicalEvidenceService::new(
+            CanonicalEvidenceStoreFactory
+                .open_read_only(&expected)
+                .map_err(|error| unavailable(error.to_string()))?,
+        );
+        let snapshot = evidence
+            .read_cycle_snapshot(cycle_id)
+            .map_err(|error| unavailable(error.to_string()))?;
+        if snapshot.records().is_empty() {
+            return Ok(ResolvedProjectHookContext {
+                repository_root: self.repository_root.clone(),
+                project_root: None,
+                database_path: expected,
+                cycle_id: cycle_id.to_owned(),
+                root_logical_agent_id: PREPARED_ROOT_LOGICAL_AGENT_ID.to_owned(),
+                runtime_session_id: None,
+            });
+        }
+        if !allow_terminal && snapshot.state().is_terminal() {
+            return Err(context_mismatch("종료된 싸이클에는 훅을 설정할 수 없습니다"));
+        }
+        let authority =
+            ControlBoundaryService::recovery_authority_from_snapshot(snapshot.records())
+                .map_err(|error| unavailable(error.to_string()))?;
+        Ok(ResolvedProjectHookContext {
+            repository_root: self.repository_root.clone(),
+            project_root: Some(authority.repository_root().to_owned()),
+            database_path: expected,
+            cycle_id: cycle_id.to_owned(),
+            root_logical_agent_id: authority.root_logical_agent_id().to_owned(),
+            runtime_session_id: Some(authority.runtime_session_id().to_owned()),
+        })
+    }
+
+    fn database_path(&self, cycle_id: &str) -> PathBuf {
+        self.repository_root.join(".xavi/cycles").join(cycle_id).join("canonical.sqlite3")
+    }
+}
+
+pub(crate) fn require_identifier(field: &'static str, value: &str) -> ProjectCodexHooksResult<()> {
+    require_text(field, value)?;
+    if !value.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+    {
+        return Err(invalid(format!("{field}에 지원하지 않는 문자가 있습니다")));
+    }
+    Ok(())
+}
+
+pub(crate) fn require_hex(field: &'static str, value: &str) -> ProjectCodexHooksResult<()> {
+    if value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(invalid_state(format!("{field}는 SHA-256 16진수 값 하나여야 합니다")));
+    }
+    Ok(())
+}
+
+fn require_text(field: &'static str, value: &str) -> ProjectCodexHooksResult<()> {
+    if value.trim().is_empty() || value.contains('\0') {
+        return Err(invalid(format!("{field}는 비어 있지 않은 텍스트여야 합니다")));
+    }
+    Ok(())
+}
+
+fn require_absolute_clean_path(path: &Path) -> ProjectCodexHooksResult<()> {
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|component| matches!(component, Component::ParentDir | Component::CurDir))
+    {
+        return Err(invalid("경로는 절대 경로이며 불필요한 경로 요소가 없어야 합니다"));
+    }
+    Ok(())
+}
+
+fn require_plain_directory(path: &Path) -> ProjectCodexHooksResult<()> {
+    let metadata = fs::symlink_metadata(path).map_err(unavailable)?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err(invalid(format!("경로는 일반 디렉터리 하나여야 합니다: {}", path.display())));
+    }
+    Ok(())
+}
+
+fn require_plain_regular_file(path: &Path) -> ProjectCodexHooksResult<()> {
+    let metadata = fs::symlink_metadata(path).map_err(unavailable)?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err(invalid(format!("경로는 일반 파일 하나여야 합니다: {}", path.display())));
+    }
+    Ok(())
+}
+
+pub(crate) fn path_text<'a>(
+    path: &'a Path,
+    field: &'static str,
+) -> ProjectCodexHooksResult<&'a str> {
+    path.to_str().ok_or_else(|| invalid(format!("{field} 경로가 UTF-8이 아닙니다")))
+}
+
+#[cfg(unix)]
+#[allow(clippy::unnecessary_wraps)]
+pub(crate) fn permission_mode(metadata: &fs::Metadata) -> Option<u32> {
+    use std::os::unix::fs::MetadataExt as _;
+    Some(metadata.mode() & 0o777)
+}
+
+#[cfg(not(unix))]
+pub(crate) fn permission_mode(_metadata: &fs::Metadata) -> Option<u32> {
+    None
+}
+
+#[cfg(unix)]
+pub(crate) fn is_private_executable(metadata: &fs::Metadata) -> bool {
+    permission_mode(metadata) == Some(0o700)
+}
+
+#[cfg(not(unix))]
+pub(crate) fn is_private_executable(_metadata: &fs::Metadata) -> bool {
+    true
+}
+
+#[cfg(unix)]
+pub(crate) fn set_mode(path: &Path, mode: u32) -> ProjectCodexHooksResult<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).map_err(unavailable)
+}
+
+#[cfg(not(unix))]
+pub(crate) fn set_mode(_path: &Path, _mode: u32) -> ProjectCodexHooksResult<()> {
+    Ok(())
+}
+
+#[cfg(unix)]
+pub(crate) fn set_file_mode(file: &File, mode: u32) -> ProjectCodexHooksResult<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    file.set_permissions(fs::Permissions::from_mode(mode)).map_err(unavailable)
+}
+
+#[cfg(not(unix))]
+pub(crate) fn set_file_mode(_file: &File, _mode: u32) -> ProjectCodexHooksResult<()> {
+    Ok(())
+}
+
+pub(crate) fn invalid(detail: impl Into<String>) -> ProjectCodexHooksError {
+    ProjectCodexHooksError { kind: ProjectCodexHooksErrorKind::InvalidInput, detail: detail.into() }
+}
+
+pub(crate) fn invalid_state(detail: impl Into<String>) -> ProjectCodexHooksError {
+    ProjectCodexHooksError { kind: ProjectCodexHooksErrorKind::InvalidState, detail: detail.into() }
+}
+
+pub(crate) fn configuration_drift(detail: impl Into<String>) -> ProjectCodexHooksError {
+    ProjectCodexHooksError {
+        kind: ProjectCodexHooksErrorKind::ConfigurationDrift,
+        detail: detail.into(),
+    }
+}
+
+pub(crate) fn artifact_drift(detail: impl Into<String>) -> ProjectCodexHooksError {
+    ProjectCodexHooksError {
+        kind: ProjectCodexHooksErrorKind::ArtifactDrift,
+        detail: detail.into(),
+    }
+}
+
+fn context_mismatch(detail: impl Into<String>) -> ProjectCodexHooksError {
+    ProjectCodexHooksError {
+        kind: ProjectCodexHooksErrorKind::ContextMismatch,
+        detail: detail.into(),
+    }
+}
+
+fn association_release_unknown(detail: impl Into<String>) -> ProjectCodexHooksError {
+    ProjectCodexHooksError {
+        kind: ProjectCodexHooksErrorKind::AssociationReleaseUnknown,
+        detail: detail.into(),
+    }
+}
+
+pub(crate) fn unavailable(detail: impl fmt::Display) -> ProjectCodexHooksError {
+    ProjectCodexHooksError {
+        kind: ProjectCodexHooksErrorKind::Unavailable,
+        detail: detail.to_string(),
+    }
+}

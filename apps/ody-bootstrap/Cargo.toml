@@ -1,0 +1,27 @@
+[package]
+name = "ody-bootstrap"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license-file.workspace = true
+
+[[bin]]
+name = "ody"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+fs2 = "0.4.3"
+serde_json = "1.0"
+ody-application = { path = "../../systems/work-cycle/application" }
+ody-domain = { path = "../../systems/work-cycle/domain" }
+ody-evidence-db = { path = "../../systems/evidence-db" }
+ody-project-system = { path = "../../systems/project-system" }
+ody-report-frontend = { path = "../../systems/report-frontend" }
+ody-report-runtime = { path = "../../systems/report-frontend/runtime" }
+
+[dev-dependencies]
+rusqlite = { version = "0.32.1", features = ["bundled"] }

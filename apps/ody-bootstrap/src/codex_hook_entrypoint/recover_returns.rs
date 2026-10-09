@@ -1,0 +1,891 @@
+//! Reprocessing occurs only at real recovery, PostCompact and root Stop boundaries.
+
+use super::*;
+mod interruption;
+type InterruptionObserver = dyn Fn(&str, &str, &str) -> EntryResult<Option<Vec<u8>>>;
+use serde_json::json;
+use ody_application::services::delegated_lifecycle_service::return_ingestion::CompletedReturnOutcome;
+use ody_application::services::{
+    raw_evidence_read_service::RawEvidenceReadService,
+    raw_evidence_write_service::RawEvidenceWriteService, runtime_recovery_service,
+};
+use ody_domain::canonical_recovery::runtime::{
+    ReturnEvidenceKind, RuntimeRecoveryEvent, RuntimeRecoveryEvidence,
+};
+use ody_domain::raw_evidence::{RawEvidenceInput, RawEvidenceRecord};
+use ody_evidence_db::development_trace::{
+    sqlite_raw_evidence_reader::SqliteRawEvidenceReader,
+    sqlite_raw_evidence_writer::SqliteRawEvidenceWriter,
+};
+use ody_project_system::codex_return_source::{
+    ReturnSourceRequest, SelectedCompletion, SelectedReturnSource,
+};
+
+pub(super) fn run(
+    database: &Path,
+    root: &RootContext<'_>,
+    inspect_native: bool,
+) -> EntryResult<String> {
+    let sessions = codex_sessions_root()?;
+    run_with_observer(
+        database,
+        root,
+        inspect_native,
+        &sessions,
+        Some(&|agent, parent, turn| {
+            ody_project_system::codex_app_server::read_interrupted_turn(agent, parent, turn)
+        }),
+    )
+}
+
+pub(super) fn codex_sessions_root() -> EntryResult<PathBuf> {
+    let codex_root = std::env::var_os("CODEX_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".codex")))
+        .ok_or("원래 Codex 세션 디렉터리를 확인할 수 없습니다")?;
+    Ok(codex_root.join("sessions"))
+}
+
+#[cfg(test)]
+pub(super) fn run_with_sessions(
+    database: &Path,
+    root: &RootContext<'_>,
+    inspect_native: bool,
+    sessions: &Path,
+) -> EntryResult<String> {
+    run_with_observer(database, root, inspect_native, sessions, None)
+}
+
+pub(super) fn run_with_observer(
+    database: &Path,
+    root: &RootContext<'_>,
+    inspect_native: bool,
+    sessions: &Path,
+    observer: Option<&InterruptionObserver>,
+) -> EntryResult<String> {
+    // Terminal outcomes are frozen. Late returns remain in raw evidence and
+    // cannot be adopted into an attempt that no longer exists.
+    if open_evidence_read_only(database)?.replay_cycle(root.cycle_id)?.is_terminal() {
+        return Ok(String::new());
+    }
+    let rows = trace_rows(root)?;
+    let mut notices = Vec::new();
+    if recover_retained_post(database, root, &rows)? {
+        notices.push("보관된 원래 Post를 연결했습니다; 담당 작업은 재실행하지 않았습니다".into());
+    }
+    let records = open_evidence_read_only(database)?.read_cycle(root.cycle_id)?;
+    // The first canonical proof remains authoritative even if all external and raw sources disappear.
+    for row in &records {
+        let Some(data) = runtime_recovery_service::decode(row)? else { continue };
+        let result = match &data.event {
+            RuntimeRecoveryEvent::ReturnProof(proof) => {
+                let already_received = records.iter().any(|r| {
+                    (r.source().kind() == CanonicalSourceKind::AgentReturn || ody_application::services::delegated_lifecycle_service::followup::is_return(r))
+                        && r.source().runtime().runtime_agent_id().value() == Some(proof.child_agent_id.as_str())
+                        && r.source().runtime().runtime_turn_ref().value() == Some(proof.child_turn_id.as_str())
+                });
+                open_delegated(database)?
+                    .incorporate_completed_return(row.source().clone(), data.clone())
+                    .map(|_| {
+                        (!already_received).then(|| {
+                            format!(
+                                "저장된 완료 증거에서 반환을 편입했습니다: {}",
+                                row.source().record_id()
+                            )
+                        })
+                    })
+            }
+            RuntimeRecoveryEvent::ExecutionEndProof(_) => open_delegated(database)?
+                .bind_completed_execution(row.source().record_id(), root.cycle_id)
+                .map(|_| None),
+            RuntimeRecoveryEvent::RootReview(_)
+            | RuntimeRecoveryEvent::NonExecutionProof(_)
+            | RuntimeRecoveryEvent::InterruptedTurn(_) => {
+                continue;
+            }
+        };
+        match result {
+            Ok(Some(notice)) => notices.push(notice),
+            Ok(None) => {}
+            Err(error) => notices
+                .push(format!("저장된 완료 증거 복구 실패: {}: {error}", row.source().record_id())),
+        }
+    }
+    for row in rows.iter().filter(|r| {
+        matches!(
+            r.kind_raw.as_str(),
+            "CompletedNativeReturn" | "NativeExecutionCompleted" | "NativeCreationRejected"
+        )
+    }) {
+        let result = recover_retained(database, root, sessions, row);
+        match result {
+            Ok(Some(notice)) => notices.push(notice),
+            Ok(None) => {}
+            Err(error) => {
+                notices.push(format!("보관된 완료 원문 복구 실패: {}: {error}", row.event_id))
+            }
+        }
+    }
+    let records = open_evidence_read_only(database)?.read_cycle(root.cycle_id)?;
+    let mut candidates = Vec::<(String, Option<CodexHookInput>)>::new();
+    for row in rows.iter().filter(|r| r.kind_raw == "SubagentStopReceipt") {
+        if row.content_hash.as_deref()
+            != Some(Sha256Digest::of_payload(row.body.as_bytes()).to_string().as_str())
+        {
+            return Err("retained Stop has no exact original body hash".into());
+        }
+        let input = CodexHookInput::parse(row.body.as_bytes())?;
+        let stop = input.subagent_stop().ok_or("retained Stop has another event type")?;
+        let actor = stop.observation();
+        if records.iter().any(|r| {
+            (r.source().kind() == CanonicalSourceKind::AgentReturn
+                || ody_application::services::delegated_lifecycle_service::followup::is_return(r))
+                && r.source().runtime().runtime_agent_id().value() == Some(actor.agent_id())
+                && r.source().runtime().runtime_turn_ref().value() == Some(actor.turn_id())
+        }) {
+            continue;
+        }
+        if let Some(target) = retained_returns::identify(&input, &records)? {
+            let id = target.reservation.injection_record_id().to_owned();
+            candidates.retain(|(_, previous)| {
+                previous.as_ref().and_then(CodexHookInput::subagent_stop).is_none_or(|previous| {
+                    previous.observation().agent_id() != actor.agent_id()
+                        || previous.observation().turn_id() != actor.turn_id()
+                })
+            });
+            candidates.push((id, Some(input)));
+        }
+    }
+    if inspect_native {
+        let state = open_evidence_read_only(database)?.replay_cycle(root.cycle_id)?;
+        if DelegatedAttempt::from_active(state).is_ok() {
+            let view = DelegatedLifecycleService::project_snapshot(&records, state)?;
+            let pending = match &view {
+                DurableDelegatedLifecycleView::DispatchPreObserved(p) => {
+                    Some(p.reservation().injection_record_id())
+                }
+                DurableDelegatedLifecycleView::DispatchPostObserved(p) => {
+                    Some(p.reservation().injection_record_id())
+                }
+                DurableDelegatedLifecycleView::RuntimeBound(b) => {
+                    Some(b.reservation().injection_record_id())
+                }
+                DurableDelegatedLifecycleView::FollowupPending(p)
+                    if p.pre().is_some() || p.interruption_id().is_some() =>
+                {
+                    Some(p.bound().reservation().injection_record_id())
+                }
+                _ => None,
+            };
+            if let Some(id) = pending
+                && !candidates.iter().any(|(existing, _)| existing == id)
+            {
+                candidates.push((id.to_owned(), None));
+            }
+        }
+    }
+    for (injection_id, input) in candidates {
+        match recover_one(database, root, sessions, &injection_id, input.as_ref(), None, observer) {
+            Ok(Some(notice)) => notices.push(notice),
+            Ok(None) => notices.push(format!("반환 수신 대기: {injection_id}; 원래 실행의 완료 또는 선택된 원문이 아직 확인되지 않습니다")),
+            Err(error) => notices.push(format!("반환 원문 복구 실패: {injection_id}: {error}")),
+        }
+    }
+    Ok(notices.join("\n"))
+}
+
+fn recover_retained_post(
+    database: &Path,
+    root: &RootContext<'_>,
+    rows: &[RawEvidenceRecord],
+) -> EntryResult<bool> {
+    let (records, state) = read_cycle_snapshot(database, root.cycle_id)?;
+    if DelegatedAttempt::from_active(state).is_err() {
+        return Ok(false);
+    }
+    let view = DelegatedLifecycleService::project_snapshot(&records, state)?;
+    let pending = match &view {
+        DurableDelegatedLifecycleView::DispatchPostObserved(pending) => Some(pending),
+        DurableDelegatedLifecycleView::RuntimeBound(bound) => Some(bound.pending_dispatch()),
+        _ => None,
+    };
+    if let Some(pending) = pending {
+        // A previous delivery may have committed Post before binding/return failed.
+        // Canonical Post and early Stop are sufficient even if raw trace is gone.
+        reconcile_delegated_event(database, root, |_, _| {
+            complete_early_stop_return_after_post(database, root, pending.post_record_id())
+        })?;
+        return Ok(false);
+    }
+    let observed = match &view {
+        DurableDelegatedLifecycleView::DispatchPreObserved(pre) => pre,
+        DurableDelegatedLifecycleView::RuntimeStartedAwaitingPost(start) => {
+            start.observed_dispatch()
+        }
+        DurableDelegatedLifecycleView::EarlyStopReceivedAwaitingPost(stop) => {
+            stop.observed_dispatch()
+        }
+        _ => return Ok(false),
+    };
+    let expected = observed.boundary().correlation();
+    let mut selected: Option<CodexHookInput> = None;
+    for row in rows.iter().filter(|row| {
+        row.kind_raw == "PostToolUse" && row.role_name.as_deref() == Some("Orchestra")
+    }) {
+        if row.content_hash.as_deref()
+            != Some(Sha256Digest::of_payload(row.body.as_bytes()).to_string().as_str())
+        {
+            return Err("retained Post has no exact stored body hash".into());
+        }
+        let input = CodexHookInput::read_stored(row.body.as_bytes())?;
+        let Some(post) = input.delegated_dispatch_result() else { continue };
+        if post.session_id() != expected.runtime_session_id()
+            || post.turn_id() != expected.parent_runtime_turn_id()
+            || post.tool_name() != expected.tool_name()
+            || post.tool_use_id() != expected.tool_use_id()
+        {
+            continue;
+        }
+        let logical_task_name = post_logical_task_name(post, observed.reservation().injection())?;
+        let correlation = DelegatedDispatchCorrelation::new(
+            expected.dispatch_id(),
+            post.session_id(),
+            post.turn_id(),
+            post.tool_name(),
+            post.tool_use_id(),
+            logical_task_name,
+            post.opaque_tool_input_hash(),
+        )?;
+        if &correlation != expected {
+            return Err("retained Post differs from its selected Pre correlation".into());
+        }
+        if let Some(previous) = &selected {
+            if !input.matches_stored(&previous.storage_bytes()?)? {
+                return Err("multiple retained Posts match the selected spawn".into());
+            }
+        } else {
+            selected = Some(input);
+        }
+    }
+    if let Some(input) = selected {
+        route_delegated_post(&input, database, root)?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+fn recover_retained(
+    database: &Path,
+    root: &RootContext<'_>,
+    sessions: &Path,
+    row: &RawEvidenceRecord,
+) -> EntryResult<Option<String>> {
+    let records = open_evidence_read_only(database)?.read_cycle(root.cycle_id)?;
+    for stored in &records {
+        let Some(data) = runtime_recovery_service::decode(stored)? else { continue };
+        let original = match data.event {
+            RuntimeRecoveryEvent::ReturnProof(_) => {
+                ody_domain::canonical_recovery::runtime::CompletedReturnSource::decode(
+                    stored.source().payload(),
+                )?
+                .original_evidence
+            }
+            RuntimeRecoveryEvent::ExecutionEndProof(_)
+            | RuntimeRecoveryEvent::NonExecutionProof(_) => stored.source().payload().to_vec(),
+            RuntimeRecoveryEvent::RootReview(_) | RuntimeRecoveryEvent::InterruptedTurn(_) => {
+                continue;
+            }
+        };
+        if original == row.body.as_bytes()
+            || ody_project_system::codex_return_source::filtered_evidence_payload(&original)?
+                == ody_project_system::codex_return_source::filtered_evidence_payload(
+                    row.body.as_bytes(),
+                )?
+        {
+            return Ok(None);
+        }
+    }
+    if row.content_hash.as_deref()
+        != Some(Sha256Digest::of_payload(row.body.as_bytes()).to_string().as_str())
+    {
+        return Err("retained completion has no exact original body hash".into());
+    }
+    let metadata: serde_json::Value = serde_json::from_str(&row.metadata_json_raw)?;
+    let injection_id =
+        metadata["injection_id"].as_str().ok_or("retained completion lacks instruction")?;
+    let injection = records
+        .iter()
+        .find(|r| r.source().record_id() == injection_id)
+        .ok_or("retained completion instruction is absent")?
+        .source();
+    let pre = records
+        .iter()
+        .find(|r| {
+            matches!(r.action(), Some(PersistedCycleAction::DelegatedDispatch(a))
+        if a.boundary().phase() == DelegatedDispatchPhase::PreToolUse)
+                && r.source()
+                    .related_source_record_ids()
+                    .first()
+                    .is_some_and(|id| id == injection_id)
+        })
+        .ok_or("retained completion has no original Pre")?
+        .source();
+    if row.kind_raw == "NativeCreationRejected" {
+        let (proof, evidence) =
+            ody_project_system::codex_return_source::select_creation_rejection(
+                sessions,
+                injection,
+                pre,
+                Some(row.body.as_bytes()),
+            )?
+            .ok_or("retained creation rejection does not prove non-execution")?;
+        return retain_non_execution(database, root, proof, evidence).map(Some);
+    }
+    let post = records
+        .iter()
+        .find(|r| {
+            matches!(r.action(), Some(PersistedCycleAction::DelegatedDispatch(a))
+        if a.boundary().phase() == DelegatedDispatchPhase::PostToolUse)
+                && r.source().related_source_record_ids() == [pre.record_id()]
+        })
+        .ok_or("retained completion has no original Post")?
+        .source();
+    use ody_application::services::delegated_lifecycle_service::followup;
+    let mut followups = Vec::new();
+    for record in &records {
+        if !followup::decode(record)?.is_some_and(|d| {
+            matches!(
+                d.event,
+                ody_domain::canonical_delegation::followup::DelegatedFollowupEvent::Pre { .. }
+            )
+        }) {
+            continue;
+        }
+        let input = CodexHookInput::read_stored(record.source().payload())?;
+        let tool = input.tool_activity().ok_or("retained followup has no actual call")?;
+        if let Some(pending) = followup::for_call(
+            &records,
+            input.runtime_session_id(),
+            input.runtime_turn_id().ok_or("followup lacks original root turn")?,
+            tool.call_id,
+        )? && pending.bound().reservation().injection_record_id() == injection_id
+        {
+            followups.push(pending);
+        }
+    }
+    let mut selected = Vec::new();
+    for followup in std::iter::once(None).chain(followups.iter().map(Some)) {
+        if let Ok(completion) = ody_project_system::codex_return_source::select_retained(
+            &ReturnSourceRequest {
+                sessions_root: sessions,
+                injection_source: injection,
+                pre,
+                post,
+                observed_agent_id: metadata["agent_id"].as_str(),
+                observed_turn_id: metadata["turn_id"].as_str(),
+                observed_agent_type: None,
+                followup_pre: followup.and_then(|f| f.pre()),
+                followup_post: followup.and_then(|f| f.post()),
+            },
+            row.body.as_bytes(),
+        ) {
+            selected.push(completion);
+        }
+    }
+    if selected.len() != 1 {
+        return Err("retained completion cannot identify one exact original execution".into());
+    }
+    recover_one(database, root, sessions, injection_id, None, selected.pop(), None)
+}
+
+fn recover_one(
+    database: &Path,
+    root: &RootContext<'_>,
+    sessions: &Path,
+    injection_id: &str,
+    retained: Option<&CodexHookInput>,
+    completed: Option<SelectedCompletion>,
+    observer: Option<&InterruptionObserver>,
+) -> EntryResult<Option<String>> {
+    let records = open_evidence_read_only(database)?.read_cycle(root.cycle_id)?;
+    let injection_source = records
+        .iter()
+        .find(|r| r.source().record_id() == injection_id)
+        .ok_or("original instruction is missing")?
+        .source();
+    let pre = records.iter().find(|r| matches!(r.action(), Some(PersistedCycleAction::DelegatedDispatch(a)) if a.boundary().phase() == DelegatedDispatchPhase::PreToolUse)
+        && r.source().related_source_record_ids().first().is_some_and(|id| id == injection_id)).ok_or("original selected Pre is missing")?.source();
+    let Some(post) = records.iter().find(|r| matches!(r.action(), Some(PersistedCycleAction::DelegatedDispatch(a)) if a.boundary().phase() == DelegatedDispatchPhase::PostToolUse)
+        && r.source().related_source_record_ids() == [pre.record_id()]) else {
+        if let Some(stored) = records.iter().find(|row| runtime_recovery_service::decode(row).ok().flatten()
+            .is_some_and(|d| matches!(d.event, RuntimeRecoveryEvent::NonExecutionProof(p) if p.pre_id == pre.record_id()))) {
+            return Ok(Some(format!("실행 전 생성 거부 증거가 저장돼 있습니다. 재시도에는 root 검토가 필요합니다: {}", stored.source().record_id())));
+        }
+        return match ody_project_system::codex_return_source::select_creation_rejection(sessions, injection_source, pre, None)? {
+            Some((proof, evidence)) => retain_non_execution(database, root, proof, evidence).map(Some),
+            None => Ok(None),
+        };
+    };
+    let stop = retained.and_then(CodexHookInput::subagent_stop);
+    let observed = stop.map(|s| s.observation());
+    let state = open_evidence_read_only(database)?.replay_cycle(root.cycle_id)?;
+    let pending_followup = if let Some(input) = retained {
+        retained_returns::identify(input, &records)?.and_then(|target| target.followup)
+    } else if let DurableDelegatedLifecycleView::FollowupPending(pending) =
+        DelegatedLifecycleService::project_snapshot(&records, state)?
+    {
+        if pending.pre().is_none() && pending.interrupted_pre_id().is_some() {
+            Some(
+                ody_application::services::delegated_lifecycle_service::followup::observed(
+                    &records,
+                )?
+                .into_iter()
+                .find(|p| p.pre().map(|pre| pre.record_id()) == pending.interrupted_pre_id())
+                .ok_or("interruption lost its actual earlier followup call")?,
+            )
+        } else {
+            Some(pending)
+        }
+    } else {
+        None
+    };
+    let selected = if let Some(completed) = completed {
+        completed
+    } else {
+        let (selected, unfinished) =
+            ody_project_system::codex_return_source::select_with_pending(&ReturnSourceRequest {
+                sessions_root: sessions,
+                injection_source,
+                pre,
+                post: post.source(),
+                observed_agent_id: observed.map(|a| a.agent_id()),
+                observed_turn_id: observed.map(|a| a.turn_id()),
+                observed_agent_type: observed.map(|a| a.agent_type()),
+                followup_pre: pending_followup.as_ref().and_then(|p| p.pre()),
+                followup_post: pending_followup.as_ref().and_then(|p| p.post()),
+            })?;
+        let Some(selected) = selected else {
+            if let (Some(observer), Some((agent, turn))) = (observer, unfinished) {
+                let view = DelegatedLifecycleService::project_snapshot(&records, state)?;
+                let bound = match &view {
+                    DurableDelegatedLifecycleView::RuntimeBound(bound) => Some(bound),
+                    DurableDelegatedLifecycleView::FollowupPending(p) if p.pre().is_some() => {
+                        Some(p.bound())
+                    }
+                    _ => None,
+                };
+                if let Some(bound) = bound.filter(|b| b.runtime_agent_id() == agent)
+                    && let Some(evidence) = observer(&agent, bound.runtime_session_id(), &turn)?
+                {
+                    let id = interruption::retain(
+                        database,
+                        root,
+                        &records,
+                        bound,
+                        pending_followup
+                            .as_ref()
+                            .and_then(|p| p.pre())
+                            .map(|p| p.record_id().to_owned()),
+                        &turn,
+                        evidence,
+                    )?;
+                    return Ok(Some(format!(
+                        "담당 turn 중단을 기록했습니다: {id}; 도구 효과는 미확정입니다. 원래 부모 세션에서 기존 효과와 남은 지시를 Continue로 검토하면 같은 담당을 재접속할 수 있습니다"
+                    )));
+                }
+            }
+            return Ok(None);
+        };
+        selected
+    };
+    let mut selected = match selected {
+        SelectedCompletion::Return(selected) => selected,
+        SelectedCompletion::WithoutReturn(proof, evidence) => {
+            let issue = proof.source_issue.clone();
+            let id = retain_execution_end(database, root, &records, proof, evidence)?;
+            return Ok(Some(format!(
+                "원래 실행의 종료 증거를 보관했습니다: {id}; 반환 복구 불가: {issue}; 기존 효과와 남은 작업에 대한 root 검토가 필요합니다"
+            )));
+        }
+    };
+    if selected.proof.agent_type == ProvenanceRef::Unavailable {
+        use ody_application::services::delegated_lifecycle_service::return_ingestion::{
+            ReturnObservation, identify,
+        };
+        if let Some(target) = identify(
+            &records,
+            &ReturnObservation {
+                parent_session: &selected.proof.parent_session_id,
+                child_turn: &selected.proof.child_turn_id,
+                agent_id: &selected.proof.child_agent_id,
+                agent_type: None,
+                final_payload: &selected.source.final_payload,
+            },
+        )? && let Some(agent_type) = target.observed_agent_type
+        {
+            selected.proof.agent_type = ProvenanceRef::known("original 에이전트 유형", agent_type)?;
+        }
+    }
+    if let Some(input) = retained {
+        selected.proof.kind = ReturnEvidenceKind::RetainedHook;
+        let mut combined = input.raw().to_vec();
+        combined.push(b'\n');
+        combined.extend_from_slice(&selected.source.original_evidence);
+        selected.source.original_evidence = combined;
+    }
+    Ok(Some(match incorporate(database, root, &records, selected)? {
+        CompletedReturnOutcome::Received(id) => {
+            format!("원래 완료 반환을 canonical에 편입했습니다: {id}")
+        }
+        CompletedReturnOutcome::HistoricalProof(id) => {
+            format!("이전 attempt의 완료 증거를 보관했습니다: {id}")
+        }
+    }))
+}
+
+fn incorporate(
+    database: &Path,
+    root: &RootContext<'_>,
+    records: &[StoredCanonicalSource],
+    mut selected: SelectedReturnSource,
+) -> EntryResult<CompletedReturnOutcome> {
+    let injection_source = records
+        .iter()
+        .find(|r| r.source().record_id() == selected.proof.injection_id)
+        .ok_or("selected instruction missing")?
+        .source();
+    let injection = CompleteDelegatedInjection::decode(injection_source.payload())?;
+    let semantic = selected.proof.semantic_hash();
+    let event_id = format!(
+        "{}-codex-completed-return-{semantic}-{}",
+        root.cycle_id,
+        Sha256Digest::of_payload(&selected.source.original_evidence)
+    );
+    let path = Path::new(root.bootstrap_root).join(".xavi/development_trace.sqlite3");
+    let writer = RawEvidenceWriteService::new(SqliteRawEvidenceWriter::open(&path)?);
+    let old = RawEvidenceReadService::new(SqliteRawEvidenceReader::open_read_only(&path)?)
+        .show_cycle_event(root.cycle_id, &event_id)?;
+    let received_at = old.as_ref().map_or_else(captured_at, |r| r.created_at.clone());
+    let original_evidence = selected.source.original_evidence.clone();
+    selected.source.original_evidence =
+        ody_project_system::codex_return_source::filtered_evidence_payload(&original_evidence)?;
+    let retained_body = if old.as_ref().is_some_and(|row| row.body.as_bytes() == original_evidence)
+    {
+        &original_evidence
+    } else {
+        &selected.source.original_evidence
+    };
+    writer.record(&RawEvidenceInput {
+        event_id: event_id.clone(), cycle_id: root.cycle_id.to_owned(), user_turn_id: Some(selected.proof.child_turn_id.clone()),
+        kind: "CompletedNativeReturn".to_owned(), role_name: format!("{:?}", injection.target_role()),
+        summary: "원래 완료 실행에서 선택한 최종 반환 증거".to_owned(),
+        body: std::str::from_utf8(retained_body)?.to_owned(),
+        metadata_json: json!({"injection_id":selected.proof.injection_id,"pre_id":selected.proof.pre_id,
+            "post_id":selected.proof.post_id,"agent_id":selected.proof.child_agent_id,
+            "turn_id":selected.proof.child_turn_id,"return_hash":selected.proof.final_hash.to_string()}).to_string(),
+        received_at: received_at.clone(),
+    })?;
+    let head = records.last().ok_or("return recovery has no canonical head")?;
+    let payload = selected.source.encode();
+    let data = RuntimeRecoveryEvidence {
+        head_id: head.source().record_id().to_owned(),
+        head_hash: head.source().envelope_hash(),
+        source_hash: Sha256Digest::of_payload(&payload),
+        event: RuntimeRecoveryEvent::ReturnProof(selected.proof.clone()),
+    };
+    let id = format!("{}-runtime-return-proof-{semantic}", root.cycle_id);
+    let authority = RecoveryAuthority::new(
+        root.project_root,
+        &selected.proof.parent_session_id,
+        injection.expected_logical_parent_id(),
+    )?;
+    let source = CanonicalSourceEnvelope::new(
+        CanonicalSourceInput {
+            record_id: id.clone(),
+            cycle_id: root.cycle_id.to_owned(),
+            source_ref: id,
+            stage: injection.attempt().stage(),
+            role: injection.target_role(),
+            kind: CanonicalSourceKind::RuntimeBoundary,
+            captured_at: received_at,
+            runtime: delegated_runtime(
+                &authority,
+                &selected.proof.child_turn_id,
+                injection.logical_agent_id(),
+                &selected.proof.child_agent_id,
+            )?,
+            related_source_record_ids: runtime_recovery_service::related_ids(&data),
+        },
+        payload,
+    )?;
+    match open_delegated(database)?.incorporate_completed_return(source, data) {
+        Ok(outcome) => Ok(outcome),
+        Err(error) => {
+            if let Err(retain_error) = retained_returns::record_failure(
+                root,
+                &event_id,
+                head.source().record_id(),
+                injection.target_role(),
+                &error.to_string(),
+            ) {
+                return Err(
+                    format!("{error}; 편입 실패 관측 저장도 실패했습니다: {retain_error}").into()
+                );
+            }
+            Err(error.into())
+        }
+    }
+}
+
+fn retain_non_execution(
+    database: &Path,
+    root: &RootContext<'_>,
+    proof: ody_domain::canonical_recovery::runtime::RuntimeNonExecutionProof,
+    evidence: Vec<u8>,
+) -> EntryResult<String> {
+    let records = open_evidence_read_only(database)?.read_cycle(root.cycle_id)?;
+    let hash = Sha256Digest::of_payload(&evidence);
+    let id = format!("{}-runtime-non-execution-{hash}", root.cycle_id);
+    let notice =
+        format!("실행 전 생성 거부 증거를 저장했습니다. 재시도에는 root 검토가 필요합니다: {id}");
+    if records.iter().any(|r| r.source().record_id() == id) {
+        return Ok(notice);
+    }
+    let injection_source = records
+        .iter()
+        .find(|r| r.source().record_id() == proof.injection_id)
+        .ok_or("creation rejection instruction is absent")?
+        .source();
+    let injection = CompleteDelegatedInjection::decode(injection_source.payload())?;
+    let trace = Path::new(root.bootstrap_root).join(".xavi/development_trace.sqlite3");
+    let writer = RawEvidenceWriteService::new(SqliteRawEvidenceWriter::open(&trace)?);
+    let event_id = format!("{}-codex-creation-rejected-{hash}", root.cycle_id);
+    let old = RawEvidenceReadService::new(SqliteRawEvidenceReader::open_read_only(&trace)?)
+        .show_cycle_event(root.cycle_id, &event_id)?;
+    let received_at = old.as_ref().map_or_else(captured_at, |r| r.created_at.clone());
+    let stored_evidence =
+        ody_project_system::codex_return_source::filtered_evidence_payload(&evidence)?;
+    let retained_body = if old.as_ref().is_some_and(|row| row.body.as_bytes() == evidence) {
+        &evidence
+    } else {
+        &stored_evidence
+    };
+    writer.record(&RawEvidenceInput {
+        event_id: event_id.clone(),
+        cycle_id: root.cycle_id.to_owned(),
+        user_turn_id: Some(proof.parent_turn_id.clone()),
+        kind: "NativeCreationRejected".to_owned(),
+        role_name: "Orchestra".to_owned(),
+        summary: "원래 생성 호출의 실행 전 거부 증거".to_owned(),
+        body: std::str::from_utf8(retained_body)?.to_owned(),
+        metadata_json: json!({"injection_id":proof.injection_id,"pre_id":proof.pre_id}).to_string(),
+        received_at: received_at.clone(),
+    })?;
+    let head = records.last().ok_or("rejection lacks canonical head")?;
+    let authority = RecoveryAuthority::new(
+        root.project_root,
+        &proof.parent_session_id,
+        injection.expected_logical_parent_id(),
+    )?;
+    let runtime = root_boundary_provenance(&authority, &proof.parent_turn_id)?;
+    let data = RuntimeRecoveryEvidence {
+        head_id: head.source().record_id().to_owned(),
+        head_hash: head.source().envelope_hash(),
+        source_hash: Sha256Digest::of_payload(&stored_evidence),
+        event: RuntimeRecoveryEvent::NonExecutionProof(proof),
+    };
+    let source = CanonicalSourceEnvelope::new(
+        CanonicalSourceInput {
+            record_id: id.clone(),
+            cycle_id: root.cycle_id.to_owned(),
+            source_ref: id,
+            stage: injection.attempt().stage(),
+            role: CanonicalRole::Orchestra,
+            kind: CanonicalSourceKind::RuntimeBoundary,
+            captured_at: received_at,
+            runtime,
+            related_source_record_ids: runtime_recovery_service::related_ids(&data),
+        },
+        stored_evidence,
+    )?;
+    let service = runtime_recovery_service::RuntimeRecoveryService::new(
+        ody_evidence_db::CanonicalEvidenceStoreFactory.open_existing(database)?,
+    );
+    let state = open_evidence_read_only(database)?.replay_cycle(root.cycle_id)?;
+    if let Err(error) = service.append(state, records.len() as u64, source, data) {
+        retained_returns::record_failure(
+            root,
+            &event_id,
+            head.source().record_id(),
+            CanonicalRole::Orchestra,
+            &error.to_string(),
+        )?;
+        return Err(error);
+    }
+    Ok(notice)
+}
+
+fn retain_execution_end(
+    database: &Path,
+    root: &RootContext<'_>,
+    records: &[StoredCanonicalSource],
+    proof: ody_domain::canonical_recovery::runtime::RuntimeExecutionEndProof,
+    evidence: Vec<u8>,
+) -> EntryResult<String> {
+    let hash = Sha256Digest::of_payload(&evidence);
+    let id = format!("{}-runtime-execution-end-{hash}", root.cycle_id);
+    if records.iter().any(|r| r.source().record_id() == id) {
+        open_delegated(database)?.bind_completed_execution(&id, root.cycle_id)?;
+        return Ok(id);
+    }
+    let injection = CompleteDelegatedInjection::decode(
+        records
+            .iter()
+            .find(|r| r.source().record_id() == proof.injection_id)
+            .ok_or("execution proof has no original instruction")?
+            .source()
+            .payload(),
+    )?;
+    let receipt_id = format!("{}-codex-execution-end-{hash}", root.cycle_id);
+    let path = Path::new(root.bootstrap_root).join(".xavi/development_trace.sqlite3");
+    let writer = RawEvidenceWriteService::new(SqliteRawEvidenceWriter::open(&path)?);
+    let original = RawEvidenceReadService::new(SqliteRawEvidenceReader::open_read_only(&path)?)
+        .show_cycle_event(root.cycle_id, &receipt_id)?;
+    let received_at = original.as_ref().map_or_else(captured_at, |row| row.created_at.clone());
+    let stored_evidence =
+        ody_project_system::codex_return_source::filtered_evidence_payload(&evidence)?;
+    let retained_body = if original.as_ref().is_some_and(|row| row.body.as_bytes() == evidence) {
+        &evidence
+    } else {
+        &stored_evidence
+    };
+    writer
+        .record(&RawEvidenceInput { event_id: receipt_id.clone(), cycle_id: root.cycle_id.to_owned(),
+            user_turn_id: Some(proof.child_turn_id.clone()), kind: "NativeExecutionCompleted".to_owned(),
+            role_name: format!("{:?}", injection.target_role()), summary: "반환 회수 불가인 원래 실행의 실제 종료".to_owned(),
+            body: std::str::from_utf8(retained_body)?.to_owned(), metadata_json: json!({"injection_id":proof.injection_id,
+                "agent_id":proof.child_session_id,"turn_id":proof.child_turn_id,"source_issue":proof.source_issue}).to_string(), received_at: received_at.clone() })?;
+    let head = records.last().ok_or("execution proof lacks canonical head")?;
+    let authority = RecoveryAuthority::new(
+        root.project_root,
+        &proof.parent_session_id,
+        injection.expected_logical_parent_id(),
+    )?;
+    let runtime = delegated_runtime(
+        &authority,
+        &proof.child_turn_id,
+        injection.logical_agent_id(),
+        &proof.child_session_id,
+    )?;
+    let data = RuntimeRecoveryEvidence {
+        head_id: head.source().record_id().to_owned(),
+        head_hash: head.source().envelope_hash(),
+        source_hash: Sha256Digest::of_payload(&stored_evidence),
+        event: RuntimeRecoveryEvent::ExecutionEndProof(proof),
+    };
+    let source = CanonicalSourceEnvelope::new(
+        CanonicalSourceInput {
+            record_id: id.clone(),
+            cycle_id: root.cycle_id.to_owned(),
+            source_ref: id.clone(),
+            stage: injection.attempt().stage(),
+            role: injection.target_role(),
+            kind: CanonicalSourceKind::RuntimeBoundary,
+            captured_at: received_at,
+            runtime,
+            related_source_record_ids: runtime_recovery_service::related_ids(&data),
+        },
+        stored_evidence,
+    )?;
+    let state = open_evidence_read_only(database)?.replay_cycle(root.cycle_id)?;
+    let service = runtime_recovery_service::RuntimeRecoveryService::new(
+        ody_evidence_db::CanonicalEvidenceStoreFactory.open_existing(database)?,
+    );
+    if let Err(error) = service.append(state, records.len() as u64, source, data) {
+        retained_returns::record_failure(
+            root,
+            &receipt_id,
+            head.source().record_id(),
+            injection.target_role(),
+            &error.to_string(),
+        )?;
+        return Err(error);
+    }
+    if let Err(error) = open_delegated(database)?.bind_completed_execution(&id, root.cycle_id) {
+        retained_returns::record_failure(
+            root,
+            &receipt_id,
+            head.source().record_id(),
+            injection.target_role(),
+            &error.to_string(),
+        )?;
+        return Err(error.into());
+    }
+    Ok(id)
+}
+
+pub(super) fn trace_rows(root: &RootContext<'_>) -> EntryResult<Vec<RawEvidenceRecord>> {
+    let path = Path::new(root.bootstrap_root).join(".xavi/development_trace.sqlite3");
+    if !path.try_exists()? {
+        return Ok(Vec::new());
+    }
+    Ok(RawEvidenceReadService::new(SqliteRawEvidenceReader::open_read_only(path)?)
+        .list_cycle(root.cycle_id)?)
+}
+
+pub(super) fn prepare_recovery(database: &Path, root: &RootContext<'_>) -> EntryResult<String> {
+    use ody_domain::canonical_control::CompactContinuity;
+    let control = open_control_read_only(database)?;
+    let authority = control.recovery_authority(root.cycle_id)?;
+    if control.recover(root.cycle_id, &authority)?.compact_continuity()
+        == CompactContinuity::Pending
+    {
+        let rows = trace_rows(root)?;
+        let records = open_evidence_read_only(database)?.read_cycle(root.cycle_id)?;
+        let pre = records
+            .iter()
+            .rev()
+            .find(|r| {
+                matches!(r.action(), Some(PersistedCycleAction::Control(a))
+            if a.kind() == PersistedControlKind::PreCompact)
+            })
+            .ok_or("pending compact lacks its original Pre")?;
+        let mut selected = Vec::new();
+        for row in rows.iter().filter(|r| r.kind_raw == "PostCompact") {
+            let input = CodexHookInput::parse(row.body.as_bytes())?;
+            let canonical_id = format!(
+                "{}-codex-post-compact-{}",
+                root.cycle_id,
+                Sha256Digest::of_payload(input.raw())
+            );
+            if records.iter().any(|r| r.source().record_id() == canonical_id) {
+                continue;
+            }
+            if input.runtime_session_id()
+                == pre.source().runtime().runtime_session_ref().value().unwrap_or("")
+                && input.runtime_turn_id() == pre.source().runtime().runtime_turn_ref().value()
+                && matches!(input.classify(), HookRoute::Compact(CompactPhase::Post))
+                && row.content_hash.as_deref()
+                    == Some(Sha256Digest::of_payload(input.raw()).to_string().as_str())
+                && !selected
+                    .iter()
+                    .any(|(old, _): &(CodexHookInput, String)| old.raw() == input.raw())
+            {
+                selected.push((input, row.created_at.clone()));
+            }
+        }
+        let [(post, received_at)] = selected.as_slice() else {
+            return Err("복구 전 PostCompact 원문이 없거나 모호합니다. 실제 기존 PostCompact 연속 증거가 필요합니다".into());
+        };
+        let context = active_cycle_context(database, root.cycle_id)?;
+        route_compact(post, context.as_ref(), received_at, &open_control(database)?)?;
+    }
+    let records = open_evidence_read_only(database)?.read_cycle(root.cycle_id)?;
+    ody_application::services::control_boundary_service::validate_runtime_recovery_controls(
+        &records,
+    )
+    .map_err(|error| {
+        format!("복구 전에 미해결 compact·권한·중단 경계를 처리해야 합니다: {error}")
+    })?;
+    run(database, root, true)
+}
