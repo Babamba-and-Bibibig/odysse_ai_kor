@@ -545,6 +545,10 @@ fn verification_browser(text: &str) -> bool {
         "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
         "/usr/bin/safaridriver",
         "/System/Cryptexes/App/usr/bin/safaridriver",
+        "/usr/bin/google-chrome",
+        "/usr/bin/google-chrome-stable",
+        "/usr/bin/chromium",
+        "/usr/bin/chromium-browser",
     ].iter().any(|installed| {
         let path = Path::new(installed);
         if Path::new(text).file_name() != path.file_name() {
@@ -713,7 +717,10 @@ mod tests {
             assert!(invoke(project_command(&command), false, WorkspaceMode::WorkCycle).is_some());
         }
         let mut browsers = vec![chrome.to_owned(), safari.to_owned(), "/usr/bin/safaridriver".to_owned(),
-            "safaridriver".to_owned(), "Google Chrome".to_owned()];
+            "safaridriver".to_owned(), "Google Chrome".to_owned(),
+            "/usr/bin/google-chrome".to_owned(), "/usr/bin/google-chrome-stable".to_owned(),
+            "/usr/bin/chromium".to_owned(), "/usr/bin/chromium-browser".to_owned(),
+            "google-chrome".to_owned(), "chromium".to_owned()];
         if let Ok(path) = std::fs::canonicalize(safari) {
             browsers.push(path.to_string_lossy().into_owned());
         }
@@ -732,6 +739,9 @@ mod tests {
             format!("'{chrome}' > /outside/browser.log"),
             format!("'{chrome}' < /outside/input"),
             format!("'{chrome}' > '{}/.xavi/validation/cycle/stage8-attempt9/runtime/log'", root.display()),
+            "chromium --user-data-dir=/outside/profile".to_owned(),
+            "cat /usr/bin/chromium".to_owned(),
+            "cp README.md /usr/bin/chromium".to_owned(),
             "/Applications/Other.app/Contents/MacOS/Other --version".to_owned(),
             "/System/other-tool --version".to_owned(),
             "../systems/tool --version".to_owned(),

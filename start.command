@@ -21,19 +21,29 @@ for marker in Cargo.toml Cargo.lock starter.md 'WORKFLOW.md' \
     apps/ody-bootstrap/Cargo.toml systems/project-system/Cargo.toml; do
     plain_file "$root/$marker" || fail "시스템 소스 파일이 없거나 올바르지 않습니다: $marker"
 done
-binary="$root/target/release/ody"
-plain_directory "$root/target" && plain_directory "$root/target/release" && \
-    plain_file "$binary" && [ -x "$binary" ] || \
-    fail '이 저장소에서 cargo build --release -p ody-bootstrap을 직접 실행한 뒤 다시 시작해 주세요.'
-for utility in git sed od tr; do
+for utility in git cargo rustc python3 shasum cc sed od tr; do
     command -v "$utility" >/dev/null || fail "필수 명령을 설치해 주세요: $utility"
 done
+if [ "$(uname -s)" = Linux ]; then
+    command -v sha256sum >/dev/null || fail '필수 명령을 설치해 주세요: sha256sum'
+fi
 git --version >/dev/null || fail 'Git 설치를 먼저 완료해 주세요.'
 if ! command -v codex >/dev/null; then
     [ -f /Applications/Codex.app/Contents/Info.plist ] || \
         [ -f "$HOME/Applications/Codex.app/Contents/Info.plist" ] || \
         fail 'Codex 앱 또는 CLI를 먼저 설치해 주세요: https://developers.openai.com/codex/'
 fi
+
+prepare_directory "$root/target"
+prepare_directory "$root/target/release"
+binary="$root/target/release/ody"
+if [ -e "$binary" ] || [ -L "$binary" ]; then
+    plain_file "$binary" || fail "일반 파일이 아닌 경로입니다: $binary"
+fi
+printf '이 PC에서 Ody 소스를 빌드합니다. 첫 실행은 의존성 다운로드가 필요할 수 있습니다.\n'
+cargo build --release --locked --manifest-path "$root/Cargo.toml" --target-dir "$root/target" || \
+    fail '빌드에 실패했습니다. Rust 1.88 이상과 C 컴파일러 설치를 확인해 주세요. 기존 설치 설정은 변경하지 않았습니다.'
+plain_file "$binary" && [ -x "$binary" ] || fail '빌드한 실행파일을 확인할 수 없습니다.'
 
 # A source download gets its own repository instead of borrowing a surrounding one.
 if [ ! -e "$root/.git" ] && [ ! -L "$root/.git" ]; then

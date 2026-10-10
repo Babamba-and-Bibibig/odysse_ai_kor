@@ -791,6 +791,33 @@ fn require_supported_report_data_provenance(
 struct HttpRequest<'a> {
     method: &'a str,
     target: &'a str,
+    host: &'a str,
+    origin: Option<&'a str>,
+}
+
+fn loopback_authority(value: &str, default_port: u16) -> Option<(&str, u16)> {
+    let (host, port) = match value.split_once(':') {
+        Some((host, port)) if !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit()) => {
+            (host, port.parse::<u16>().ok()?)
+        }
+        Some(_) => return None,
+        None => (value, default_port),
+    };
+    (host == "127.0.0.1" || host.eq_ignore_ascii_case("localhost")).then_some((host, port))
+}
+
+fn allowed_report_origin(request: &HttpRequest<'_>, local_port: u16) -> bool {
+    // Native clients may omit the port. Browser origins must match the served authority.
+    let Some((host, port)) = loopback_authority(request.host, local_port) else { return false; };
+    if port != local_port { return false; }
+    match request.origin {
+        None => true,
+        Some(origin) => origin.strip_prefix("http://")
+            .and_then(|value| loopback_authority(value, 80))
+            .is_some_and(|(origin_host, origin_port)| {
+                host.eq_ignore_ascii_case(origin_host) && port == origin_port
+            }),
+    }
 }
 
 fn serve_persistent_connection(
@@ -832,6 +859,10 @@ fn serve_persistent_connection(
             return write_error_response(stream, 400, "Bad Request", false, None, deadline);
         }
     };
+
+    if !allowed_report_origin(&request, stream.local_addr()?.port()) {
+        return write_error_response(stream, 403, "Forbidden", request.method == "HEAD", None, deadline);
+    }
 
     let stop_target = format!("{STOP_ROUTE_PREFIX}{instance_id}");
     if request.target == stop_target.as_str() {
@@ -1290,6 +1321,8 @@ fn parse_http_request(header: &[u8]) -> Result<HttpRequest<'_>, HttpRequestError
     }
 
     let mut content_length = None;
+    let mut host = None;
+    let mut origin = None;
     for line in lines {
         if line.is_empty() {
             break;
@@ -1308,6 +1341,16 @@ fn parse_http_request(header: &[u8]) -> Result<HttpRequest<'_>, HttpRequestError
         if name.eq_ignore_ascii_case("transfer-encoding") {
             return Err(HttpRequestError::Malformed);
         }
+        if name.eq_ignore_ascii_case("host") {
+            if host.replace(value).is_some() || value.is_empty() {
+                return Err(HttpRequestError::Malformed);
+            }
+        }
+        if name.eq_ignore_ascii_case("origin") {
+            if origin.replace(value).is_some() || value.is_empty() {
+                return Err(HttpRequestError::Malformed);
+            }
+        }
         if name.eq_ignore_ascii_case("content-length") {
             if content_length.is_some() {
                 return Err(HttpRequestError::Malformed);
@@ -1318,7 +1361,7 @@ fn parse_http_request(header: &[u8]) -> Result<HttpRequest<'_>, HttpRequestError
     if content_length.unwrap_or_default() > MAX_REQUEST_BODY_BYTES {
         return Err(HttpRequestError::BodyTooLarge);
     }
-    Ok(HttpRequest { method, target })
+    Ok(HttpRequest { method, target, host: host.ok_or(HttpRequestError::Malformed)?, origin })
 }
 
 fn is_http_token_byte(byte: u8) -> bool {
@@ -1678,6 +1721,10 @@ mod tests {
     }
 
     fn request(address: SocketAddrV4, method: &str, target: &str) -> TestHttpResponse {
+        request_with_headers(address, method, target, &format!("Host: 127.0.0.1:{}\r\n", address.port()))
+    }
+
+    fn request_with_headers(address: SocketAddrV4, method: &str, target: &str, headers: &str) -> TestHttpResponse {
         let socket = std::net::SocketAddr::V4(address);
         let mut stream = TcpStream::connect_timeout(&socket, Duration::from_secs(2))
             .expect("test client must connect to the bound loopback listener");
@@ -1689,8 +1736,7 @@ mod tests {
             .expect("test write timeout must be configured");
         write!(
             stream,
-            "{method} {target} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-            address.port()
+            "{method} {target} HTTP/1.1\r\n{headers}Content-Length: 0\r\nConnection: close\r\n\r\n"
         )
         .expect("test request must be written");
         stream.shutdown(std::net::Shutdown::Write).expect("test request write side must close");
@@ -1725,6 +1771,10 @@ mod tests {
             if let Ok(mut stream) = TcpStream::connect_timeout(&self.address.into(), Duration::from_secs(1)) {
                 let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
                 let _ = write!(stream, "POST /api/stop/{} HTTP/1.1\r\nHost: localhost\r\n\r\n", self.instance_id);
+                // Keep the client alive until the stop response is sent; early close can reset TCP on Linux.
+                let _ = stream.shutdown(std::net::Shutdown::Write);
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
+                let _ = stream.read_to_end(&mut Vec::new());
             }
             if let Some(worker) = self.worker.take() { let _ = worker.join(); }
         }
@@ -1804,6 +1854,64 @@ mod tests {
             script_sha256: Sha256Digest::of_payload(FIXED_APP_JS),
             layout: ProjectReportPublicationLayout::DataOnly,
         }
+    }
+
+    #[test]
+    fn case6_report_http_rejects_foreign_authority_before_evidence_read_or_stop() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let observed = Arc::clone(&calls);
+        let server = PersistentProjectReportServer::bind(INSTANCE_ID, 0,
+            fixed_executable_sha256(), fixed_frontend(), |_| Ok(None))
+            .unwrap().with_report_evidence_loader(move |_, _, _| {
+                observed.fetch_add(1, Ordering::SeqCst);
+                Ok(Some(b"{\"text\":\"private audit fixture\"}".to_vec()))
+            });
+        let address = server.local_addr().unwrap();
+        let completion = spawn_server(server);
+        let local = format!("127.0.0.1:{}", address.port());
+        for (headers, status) in [
+            ("Host: attacker.invalid\r\n".to_owned(), "403 Forbidden"),
+            ("Host: localhost.attacker.invalid\r\n".to_owned(), "403 Forbidden"),
+            (format!("Host: {local}\r\nOrigin: https://attacker.invalid\r\n"), "403 Forbidden"),
+            (format!("Host: {local}\r\nOrigin: null\r\n"), "403 Forbidden"),
+            (format!("Host: {local}\r\nOrigin: http://127.0.0.1:0\r\n"), "403 Forbidden"),
+            ("Host: 127.0.0.1:0\r\n".to_owned(), "403 Forbidden"),
+            (String::new(), "400 Bad Request"),
+            (format!("Host: {local}\r\nhost: {local}\r\n"), "400 Bad Request"),
+            (format!("Host: {local}\r\nOrigin: http://{local}\r\norigin: http://{local}\r\n"), "400 Bad Request"),
+        ] {
+            let response = request_with_headers(address, "GET", "/api/evidence/current/cycle-one/23.json", &headers);
+            assert_eq!(response.status, format!("HTTP/1.1 {status}"), "headers: {headers}");
+            assert!(!String::from_utf8_lossy(&response.body).contains("private audit fixture"));
+            let stop = request_with_headers(address, "POST", &format!("/api/stop/{INSTANCE_ID}"), &headers);
+            assert_eq!(stop.status, format!("HTTP/1.1 {status}"));
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        let allowed = request(address, "GET", "/api/evidence/current/cycle-one/23.json");
+        assert_eq!(allowed.status, "HTTP/1.1 200 OK");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        stop_server(address, INSTANCE_ID, completion);
+    }
+
+    #[test]
+    fn case6_report_http_accepts_local_browser_and_native_authorities() {
+        let server = PersistentProjectReportServer::bind(INSTANCE_ID, 0,
+            fixed_executable_sha256(), fixed_frontend(), |_| Ok(None))
+            .unwrap().with_report_evidence_loader(|_, _, _| Ok(Some(b"local evidence".to_vec())));
+        let address = server.local_addr().unwrap();
+        let completion = spawn_server(server);
+        for host in [format!("127.0.0.1:{}", address.port()), format!("localhost:{}", address.port()), "localhost".to_owned()] {
+            let response = request_with_headers(address, "GET", "/api/evidence/current/cycle-one/23.json", &format!("Host: {host}\r\n"));
+            assert_eq!(response.body, b"local evidence");
+        }
+        for host in [format!("127.0.0.1:{}", address.port()), format!("LOCALHOST:{}", address.port())] {
+            let headers = format!("Host: {host}\r\nOrigin: http://{host}\r\n");
+            let get = request_with_headers(address, "GET", "/api/evidence/current/cycle-one/23.json", &headers);
+            let head = request_with_headers(address, "HEAD", "/api/evidence/current/cycle-one/23.json", &headers);
+            assert_eq!(get.status, "HTTP/1.1 200 OK");
+            assert_head_parity(&get, &head);
+        }
+        stop_server(address, INSTANCE_ID, completion);
     }
 
     #[test]

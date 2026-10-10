@@ -6,24 +6,63 @@ Ody는 Codex 개발 과제의 계획, 역할별 작업, 검수, 검사, 근거�
 
 ## 필요한 환경
 
-- macOS, Git, Rust 1.85 이상의 Rust/Cargo, 근거 처리용 Python 3.
+- macOS 또는 Linux, Git, Rust 1.88 이상의 Rust/Cargo, C 컴파일러, Bash, Python 3, `shasum`.
 - [WORKFLOW.md](WORKFLOW.md)에 명시한 훅 이벤트와 기본 다중 에이전트 도구를 지원하는 Codex의 신뢰된 작업 폴더. Rust 빌드 성공만으로 다른 Codex 호스트의 지원 여부가 확인되는 것은 아닙니다.
 - 역할 지침에 설정된 모델의 사용 권한. 배포 지침의 기본값은 `gpt-6.1-sol`, 추론 수준 `high`입니다. 사용할 수 없으면 다른 모델로 몰래 대체하지 말고 설정을 명시적으로 정하세요.
 
-최초 소스 배포판의 대상은 macOS 사용 흐름입니다. Windows 지원, 서명된 실행파일과 다른 호스트에서의 실전 검증을 주장하지 않습니다. 실행파일은 사용자가 직접 빌드하며, 실행파일 다운로드나 자동 설치는 제공하지 않습니다.
+소스만 배포합니다. `start.command`가 사용자 PC에서 빌드하며, 컴파일된 실행파일·Rust 도구체인·DB·개발자 설정은 포함하지 않습니다. Unix 파일·프로세스 기능을 사용하므로 Windows 네이티브 실행은 현재 지원하지 않습니다. WSL은 Linux 환경이지만 전체 Codex 작업 흐름을 실전 검증하지는 않았습니다.
+
+Rust 1.88로 macOS ARM64와 Debian 12 ARM64의 실행파일 빌드를 확인했습니다. 두 언어판 모두 Linux의 보고서 HTTP·브라우저 인수/권한·훅 명령 집중 검사를 통과했습니다. 다른 CPU 아키텍처, 실제 데스크톱 브라우저 표시와 새 사용자 Codex 호스트의 전체 작업싸이클은 아직 검증하지 않았습니다.
+
+### Linux 최초 준비
+
+Debian/Ubuntu에서는 기본 도구를 한 번 설치합니다.
+
+```sh
+sudo apt update
+sudo apt install -y build-essential pkg-config git curl ca-certificates python3 ripgrep libdigest-sha-perl
+```
+
+Rust가 없다면 [공식 Rust 설치기](https://rust-lang.org/tools/install/)를 사용하고 새 터미널을 열거나 환경을 적용합니다.
+
+```sh
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+. "$HOME/.cargo/env"
+```
+
+필요하면 [Codex CLI](https://developers.openai.com/codex/cli)를 설치하고 로그인합니다. Ody의 빌드·보고서 제공에는 별도 웹 서버·Node.js·브라우저 설치가 필요하지 않습니다. 다른 Linux 배포판은 같은 기능의 패키지를 설치하면 됩니다. macOS에서는 Apple 명령줄 개발 도구(`xcode-select --install`)를 설치하고 위 필수 명령을 준비합니다.
 
 ## 빌드와 설치
 
 앞으로 Ody 작업 폴더로 사용할 위치에 이 저장소를 복제한 뒤 실행합니다.
 
 ```sh
-cargo build --release -p ody-bootstrap
 bash start.command
 ```
 
-설치기는 이 폴더의 `target/release/ody`를 사용하고, 필요한 경우 빈 독립 `project/` Git 저장소를 준비한 뒤 Ody 훅을 설치합니다. 사용자 환경의 `.xavi/`·`.codex/` 상태는 설치 과정에서 생성되며 배포자가 제공하지 않습니다. 설치기가 새 세션을 안내하면 그대로 따르고, Codex에서 이 폴더를 신뢰한 뒤 `starter.md 읽어`라고 요청하세요.
+이 명령은 필수 도구를 확인하고 잠긴 의존성으로 `target/release/ody`를 빌드한 뒤, 필요한 경우 빈 독립 `project/` Git 저장소와 Ody 훅을 준비합니다. 빌드 실패 시 설치 설정을 바꾸기 전에 멈춥니다. 사용자 환경의 `.xavi/`·`.codex/` 상태는 설치 과정에서 생성되며 배포자가 제공하지 않습니다. Codex에서 이 폴더를 신뢰하고 [공식 훅 안내](https://learn.chatgpt.com/docs/hooks)에 따라 `/hooks`에서 설치된 훅을 검토하세요. 새 세션 안내를 따른 뒤 `starter.md 읽어`라고 요청하세요. 설치 성공만으로 호스트의 훅·하위 에이전트 도구 적재가 검증되는 것은 아닙니다.
+
+설치 없이 빌드만 하려면 `cargo build --release --locked -p ody-bootstrap`을 사용합니다.
 
 파일이 들어 있지만 자체 Git 저장소가 없는 `project/`는 자동으로 인계받지 않습니다. 자료를 보존한 채 저장소를 준비하세요. 다른 사용자의 `.xavi/`, `.codex/`, 설치 영수증이나 DB를 이 폴더에 복사하지 마세요.
+
+### HTML 보고서 열기
+
+작업싸이클에서 보고서를 발행하면 최종 응답에 로컬 주소가 나옵니다. 이 주소를 브라우저에서 열면 되며 추가 웹 서버 설정은 필요하지 않습니다. 화면 없는 환경에서도 다음 명령으로 서버를 시작하고 `project_report_url` 주소를 받을 수 있습니다.
+
+```sh
+./target/release/ody report start --repo-root .
+```
+
+데스크톱에서는 `./target/release/ody report open --repo-root .`로 Chrome/Chromium의 시크릿 창을 열 수 있습니다. Linux는 `/usr/bin/google-chrome`, `/usr/bin/google-chrome-stable`, `/usr/bin/chromium`, `/usr/bin/chromium-browser`의 표준 설치 위치를 찾습니다. 해당 브라우저가 없으면 기존 브라우저에서 주소를 직접 여세요. 새 브라우저 설치는 선택 사항입니다. macOS는 Google Chrome의 표준 앱 경로를 사용합니다. 보고서는 작업싸이클에서 생성하며 위 명령이 빈 작업 폴더에 보고서를 만들어 주지는 않습니다.
+
+원격 Linux라면 양쪽에서 같은 빈 포트를 사용합니다. Linux 서버에서 실행하세요.
+
+```sh
+./target/release/ody report start --repo-root . --port 43123
+```
+
+자신의 PC에서 `ssh -N -L 127.0.0.1:43123:127.0.0.1:43123 user@server`를 실행한 뒤 반환된 `http://127.0.0.1:43123/index.html` 주소를 엽니다. `user@server`는 실제 SSH 접속 대상으로 바꾸세요. 서버가 이미 다른 포트에서 실행 중이면 반환 주소의 포트를 터널 양쪽에 사용합니다. 보고서 서버는 루프백에만 열리며 같은 포트를 써야 Host·Origin 검증도 통과합니다. 사용을 마치면 `./target/release/ody report stop --repo-root .`로 중지합니다.
 
 ## 작업 시작
 
@@ -39,7 +78,7 @@ bash start.command
 
 ## 업데이트와 로컬 자료
 
-같은 언어판을 계속 사용하세요. 소스를 갱신하기 전에 자신의 변경과 로컬 자료를 보존합니다. 갱신한 소스를 빌드한 뒤 `bash start.command`를 다시 실행하면 지원되는 경우 기존 설치 신원을 유지합니다. 업데이트를 이유로 DB를 삭제하거나 로컬 설정·이력을 덮어쓰지 마세요. 기존 설치 위에서 언어판을 교체하거나 저장된 근거를 번역하지 마세요.
+같은 언어판을 계속 사용하세요. 소스를 갱신하기 전에 자신의 변경과 로컬 자료를 보존합니다. `bash start.command`를 다시 실행하면 갱신한 소스를 빌드하고 지원되는 경우 기존 설치 신원을 유지합니다. 업데이트를 이유로 DB를 삭제하거나 로컬 설정·이력을 덮어쓰지 마세요. 기존 설치 위에서 언어판을 교체하거나 저장된 근거를 번역하지 마세요.
 
 `distribution/source-manifest.json`은 엔진 원본과 생성 파일을 식별합니다. 독립 유지보수에는 [구조](ody_doc/00_base_code_structrue.md), [보호 동작](ody_doc/05_read_before_path_that.md), [현재 한계](ody_doc/03_defects_and_cases.md)를 참고하세요.
 

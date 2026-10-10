@@ -26,7 +26,13 @@ pub(crate) use trust::operational_token_reader;
 
 type CliResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
 
-const PRIVATE_CHROME_PATH: &str = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+#[cfg(target_os = "linux")]
+const PRIVATE_CHROME_PATHS: &[&str] = &[
+    "/usr/bin/google-chrome", "/usr/bin/google-chrome-stable",
+    "/usr/bin/chromium", "/usr/bin/chromium-browser",
+];
+#[cfg(not(target_os = "linux"))]
+const PRIVATE_CHROME_PATHS: &[&str] = &["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"];
 
 /// Readback-verified pending Stage 9 publication and its exact frozen inputs.
 pub(crate) struct ProjectReportDelivery {
@@ -215,11 +221,31 @@ struct ChromePrivateBrowserLauncher;
 
 impl PrivateBrowserLauncher for ChromePrivateBrowserLauncher {
     fn launch_private(&self, url: &str) -> Result<(), String> {
-        Command::new(PRIVATE_CHROME_PATH)
-            .args(["--incognito", "--new-window", url])
+        let executable = PRIVATE_CHROME_PATHS.iter().copied()
+            .find(|path| Path::new(path).is_file()).unwrap_or(PRIVATE_CHROME_PATHS[0]);
+        private_browser_command(executable, url)
             .spawn()
             .map(|_| ())
-            .map_err(|error| format!("독립 Chrome 실행 실패: {error}"))
+            .map_err(|error| format!("독립 Chrome/Chromium 실행 실패: {error}"))
+    }
+}
+
+fn private_browser_command(executable: &str, url: &str) -> Command {
+    let mut command = Command::new(executable);
+    command.args(["--incognito", "--new-window", url]);
+    command
+}
+
+#[cfg(test)]
+mod browser_tests {
+    #[test]
+    fn case6_private_browser_preserves_private_mode_and_literal_url() {
+        let url = "http://127.0.0.1:43123/index.html?literal=$not_a_shell_command";
+        for executable in super::PRIVATE_CHROME_PATHS {
+            let command = super::private_browser_command(executable, url);
+            assert_eq!(command.get_program(), *executable);
+            assert_eq!(command.get_args().collect::<Vec<_>>(), ["--incognito", "--new-window", url]);
+        }
     }
 }
 

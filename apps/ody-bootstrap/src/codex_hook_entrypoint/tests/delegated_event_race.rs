@@ -1,4 +1,4 @@
-use super::super as hook;
+use crate::codex_hook_entrypoint as hook;
 use super::*;
 use serde_json::{Value, json};
 use ody_application::services::canonical_evidence_service::CanonicalEvidenceServiceError;

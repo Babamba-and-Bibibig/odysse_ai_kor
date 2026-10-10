@@ -684,10 +684,10 @@ fn managed_command_forwards_stable_gate_argv_and_stop_digest_failure_is_not_cont
     fs::write(installed.stable_gate_path().unwrap(), b"tampered").unwrap();
     let mismatch = run_managed_command(&stop_command);
     assert_eq!(mismatch.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&mismatch.stderr).contains("digest mismatch"));
+    assert_eq!(String::from_utf8_lossy(&mismatch.stderr).trim_end(), "Xavi 고정 훅 관문 해시가 일치하지 않습니다");
     let non_stop_mismatch = run_managed_command(&pre_tool_command);
     assert_eq!(non_stop_mismatch.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&non_stop_mismatch.stderr).contains("digest mismatch"));
+    assert_eq!(String::from_utf8_lossy(&non_stop_mismatch.stderr).trim_end(), "Xavi 고정 훅 관문 해시가 일치하지 않습니다");
 }
 
 #[cfg(unix)]
