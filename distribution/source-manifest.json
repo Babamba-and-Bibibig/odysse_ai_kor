@@ -76,13 +76,13 @@
     "apps/ody-bootstrap/tests/distribution_report.rs": "5a7ca0375faf92fceaa6863204b0d34ad950a30f7d0790bd76d52ce84e2c4bad",
     "apps/xavi-bootstrap/Cargo.toml": "5663ef98f48192a302f8da7bcd405826dc9763e5af40d7dc4de6fe4b4793d1be",
     "ender.md": "9a7e89593e7b3ba135420273cd4918e06a1ba2ff98e94b2fb017ea1794b73778",
-    "ody_doc/00_base_code_structrue.md": "9bec9c59ae1a2e9a99e727b113de8ad8513acfc7b4ab251d81ce348c1e79efbf",
-    "ody_doc/01_full_implementation_plan.md": "c44be15f7554cdb3a5172f250247d3414063c403b559097010bd19717dfb8f7d",
+    "ody_doc/00_base_code_structrue.md": "84458d908ba1cb749896ed4952cddf41d9890da08b4efebdd49dd71278d1d3c6",
+    "ody_doc/01_full_implementation_plan.md": "5130ebdfa4affe0652c50dd84ab00cc1bdf64a7a6131b3d2b9b7cf3be0e77bf0",
     "ody_doc/02_recent_changes.md": "bf9f56d66e2f75a5594f549b0752dfdcf6fe6b67aba4f43f87d8f127532a4807",
     "ody_doc/03_case_history.md": "d1ff59244f8792727efaf2f504cb41231f6f0904597a002828317c847c4edac9",
     "ody_doc/03_defects_and_cases.md": "78960dfed0c599c019524bd902c72b29517fb97c6ec02fb2e302ea3d0953809f",
     "ody_doc/04_next_session_work.md": "8f265522d7cd16a9bdb0617e6b24a03d9b5493cc8210d06ea7754b03a2922bec",
-    "ody_doc/05_read_before_path_that.md": "d491991e16541d070289627e3fa5a43ead184a1e7140dc39c06b8baf7ebda23a",
+    "ody_doc/05_read_before_path_that.md": "b801380ef9c5553e8b5b667ea5cf73fa1bf618c298063cdf461a8a85e7735d3a",
     "ody_doc/sub_agent/code/starter.md": "647f93139592be71a1f7c64e8d3bbbdacd16e5c796f6964e91ced1d483305a15",
     "ody_doc/sub_agent/correction/starter.md": "f52acd391953f3a0ad183f16b0fea818e3d9baf2b9a0c9f634464d5b7793a689",
     "ody_doc/sub_agent/orchestra/starter.md": "974cbf052cbee5f2b213e2f7e4d9e8204197e29b36a7e9dc432fea1bb6939e79",
@@ -549,6 +549,8 @@
     "systems/work-cycle/domain/tests/project_history_projection.rs": "9853eff43df301924732a0d15d5bbec07a9391914f8afa15db8a4c149b2c033c",
     "시작.command": "4b7d0f6d69c7f50fc2d0bf4bc199137d6ba24e25bcc83d6947eca40c0c07597c"
   },
-  "source_review_sha256": "c18f06008b2368cf1da3837464883ef2d5ca1b01febe52d71a0ea199378c7590",
+  "source_kind": "reviewed-snapshot",
+  "source_review_sha256": "78ffd2b2c838b34daa2175def27732fd1f94c0e0b1cf66fcbc6eebe51d41157a",
+  "source_snapshot_sha256": "fa9ff2aab2644c2f8bf39c37285a8885de85e7eaa5c507763be2b34dddcc65a3",
   "version": "0.1.0"
 }
