@@ -3,6 +3,16 @@
 .env
 .env.*
 /.codex/
+/.agents/
+/skills/*
+!/skills/README.md
+!/skills/link.py
+!/skills/ody_skills/
+/skills/ody_skills/*
+!/skills/ody_skills/SKILL.md
+!/skills/mcp/
+/skills/mcp/*
+!/skills/mcp/README.md
 /.xavi/
 /project/
 /test_projects/

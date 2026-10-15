@@ -156,8 +156,7 @@ pub(super) fn is_declared_evidence_parent(
     declared_files: &[String],
     target: &str,
 ) -> Result<bool, String> {
-    let supplied = Path::new(target);
-    let candidate = if supplied.is_absolute() { supplied.to_path_buf() } else { cwd.join(supplied) };
+    let Some(candidate) = declared_candidate(cwd, root, target) else { return Ok(false) };
     let Some(file) = declared_files.iter().find(|file| {
         root.join(file).parent() == Some(candidate.as_path())
     }) else { return Ok(false) };
@@ -173,10 +172,8 @@ fn declared_evidence_path(
     declared_files: &[String],
     target: &str,
 ) -> Option<std::path::PathBuf> {
-    if target.trim() != target || target.contains('\0') { return None; }
-    let supplied = Path::new(target);
-    let candidate =
-        if supplied.is_absolute() { supplied.to_path_buf() } else { cwd.join(supplied) };
+    if target.trim() != target { return None; }
+    let candidate = declared_candidate(cwd, root, target)?;
     let relative = candidate.strip_prefix(root).ok()?;
     if !declared_files.iter().any(|file| relative.to_str() == Some(file.as_str())) {
         return None;
@@ -191,8 +188,7 @@ pub(super) fn is_declared_runtime_path(
     declared_directories: &[String],
     target: &str,
 ) -> Result<bool, String> {
-    let supplied = Path::new(target);
-    let candidate = if supplied.is_absolute() { supplied.to_path_buf() } else { cwd.join(supplied) };
+    let Some(candidate) = declared_candidate(cwd, root, target) else { return Ok(false) };
     if !declared_directories.iter().any(|directory| candidate.starts_with(root.join(directory))) {
         return Ok(false);
     }
@@ -200,6 +196,32 @@ pub(super) fn is_declared_runtime_path(
         return Err(target.to_owned());
     }
     Ok(true)
+}
+
+/// Resolve only a relative path's leading cwd traversal. Do not canonicalize the
+/// declared suffix: links, internal parent aliases and missing-parent detours must
+/// still fail the exact declaration and plain-file checks below.
+fn declared_candidate(cwd: &Path, root: &Path, target: &str) -> Option<PathBuf> {
+    // Parent/runtime directory names may end in spaces; preserve their exact bytes.
+    // The evidence-file contract applies its own trim check at the caller.
+    if target.is_empty() || target.contains('\0') { return None; }
+    let supplied = Path::new(target);
+    if supplied.is_absolute() { return Some(supplied.to_path_buf()); }
+    let mut suffix = supplied.components();
+    let mut base = cwd.to_path_buf();
+    loop {
+        match suffix.clone().next() {
+            Some(std::path::Component::CurDir) => { suffix.next(); }
+            Some(std::path::Component::ParentDir) => {
+                plain_declared_path(root, &base, true)?;
+                if base == root || !base.is_dir() { return None; }
+                base.pop();
+                suffix.next();
+            }
+            _ => break,
+        }
+    }
+    Some(base.join(suffix.as_path()))
 }
 
 fn plain_declared_path(root: &Path, candidate: &Path, allow_directory: bool) -> Option<PathBuf> {
@@ -535,6 +557,26 @@ mod tests {
     }
 
     #[test]
+    fn case17_double_quoted_words_match_shell_argument_bytes() {
+        for (command, expected, literal) in [
+            (r#""starter\.md""#, r"starter\.md", true),
+            (r#""dir\/file""#, r"dir\/file", true),
+            (r#""$.tool_name""#, "$.tool_name", true),
+            (r#""\$NAME""#, "$NAME", true),
+            (r#""quote\"value""#, "quote\"value", true),
+            (r#""slash\\value""#, r"slash\value", true),
+            ("\"first\\\nsecond\"", "firstsecond", true),
+            (r#""$NAME""#, "$NAME", false),
+            (r#""$(command)""#, "$(command)", false),
+        ] {
+            let tokens = tokenize(command);
+            let [Token::Word(word)] = tokens.as_slice() else { panic!("{command}: {tokens:?}") };
+            assert_eq!(word.value, expected, "{command}");
+            assert_eq!(word.literal, literal, "{command}");
+        }
+    }
+
+    #[test]
     fn case15_effect_paths_use_observed_cwd_and_the_generated_cd_prefix() {
         let directory = std::env::temp_dir().join(format!("ody-case15-cwd-{}", std::process::id()));
         std::fs::create_dir_all(directory.join("project")).unwrap();
@@ -648,6 +690,105 @@ mod tests {
             classify(&event("command", mixed_patch), root, root),
             known(ProductEffect::DirectWrite)
         );
+    }
+
+    #[test]
+    fn case16_declared_directory_spaces_keep_existing_authority() {
+        use ody_application::services::control_boundary_service::{
+            verification_evidence_files, verification_runtime_directories,
+        };
+        use crate::codex_hook::workspace_scope::{self, WorkspaceMode};
+        let directory = std::env::temp_dir().join(format!("ody-case16-spaces-{}-{}",
+            std::process::id(), std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir_all(directory.join("project")).unwrap();
+        let root = std::fs::canonicalize(&directory).unwrap();
+        let project = root.join("project");
+        let prefix = ".xavi/validation/cycle/stage8-attempt8";
+        let work = json!({
+            "verification_evidence_files":["execution /raw.stdout"],
+            "runtime_paths":{"TMPDIR":format!("{}/{prefix}/tmp/ scratch ", root.display())},
+        }).to_string();
+        let files = verification_evidence_files(&work, "cycle", 8).unwrap();
+        let runtime = verification_runtime_directories(&work, root.to_str().unwrap(), "cycle", 8);
+        assert_eq!(files, [format!("{prefix}/execution /raw.stdout")]);
+        assert_eq!(runtime, [format!("{prefix}/tmp/ scratch ")]);
+        let mut failures = Vec::new();
+        for suffix in ["execution ", "tmp/ scratch "] {
+            for relative in [false, true] {
+                let target = if relative { format!("../{prefix}/{suffix}") }
+                    else { format!("{}/{prefix}/{suffix}", root.display()) };
+                for delegate in [false, true] {
+                    let input = CodexHookInput::parse(serde_json::to_vec(&json!({
+                        "session_id":"s", "turn_id":"t", "hook_event_name":"PreToolUse",
+                        "tool_name":"Bash", "tool_use_id":"spaces", "cwd":project,
+                        "tool_input":{"command":format!("mkdir -p '{target}'")},
+                    })).unwrap()).unwrap();
+                    let accepted = workspace_scope::pre(&input, &root, &project,
+                        WorkspaceMode::WorkCycle, &files, &[], &runtime, delegate).is_none();
+                    if accepted != delegate {
+                        failures.push(format!("delegate={delegate}, target={target:?}"));
+                    }
+                }
+            }
+        }
+        let file = format!("../{}", files[0]);
+        assert!(is_new_declared_evidence_path(&project, &root, &files, &file));
+        assert!(!is_new_declared_evidence_path(&project, &root, &files, &format!("{file} ")));
+        assert!(!is_declared_evidence_parent(&project, &root, &files,
+            &format!("../{prefix}/execution")).unwrap());
+        assert!(!is_declared_runtime_path(&project, &root, &runtime,
+            &format!("../{prefix}/tmp/ scratch")).unwrap());
+        std::fs::remove_dir_all(directory).unwrap();
+        assert!(failures.is_empty(), "{} mismatches: {failures:?}", failures.len());
+    }
+
+    #[test]
+    fn case16_relative_evidence_paths_preserve_plain_path_and_history_boundaries() {
+        let directory = std::env::temp_dir().join(format!("ody-case16-paths-{}-{}",
+            std::process::id(), std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir_all(directory.join("project/nested")).unwrap();
+        let root = std::fs::canonicalize(&directory).unwrap();
+        let project = root.join("project");
+        let files = vec![".xavi/validation/cycle/stage8-attempt8/out/new.json".to_owned()];
+        let history = vec![".xavi/validation/cycle/stage8-attempt7/out/old.json".to_owned()];
+        let runtime = vec![".xavi/validation/cycle/stage8-attempt8/tmp".to_owned()];
+        std::fs::create_dir_all(root.join(&history[0]).parent().unwrap()).unwrap();
+        std::fs::write(root.join(&history[0]), "retained FAIL").unwrap();
+        for (cwd, prefix) in [(&project, "../"), (&project.join("nested"), "../../")] {
+            assert!(is_declared_evidence_read(cwd, &root, &history, &format!("{prefix}{}", history[0])));
+            assert!(!is_declared_evidence_read(cwd, &root, &files, &format!("{prefix}{}", history[0])));
+            assert!(is_new_declared_evidence_path(cwd, &root, &files, &format!("{prefix}{}", files[0])));
+            assert!(is_declared_evidence_parent(cwd, &root, &files,
+                &format!("{prefix}{}", Path::new(&files[0]).parent().unwrap().display())).unwrap());
+            assert!(is_declared_runtime_path(cwd, &root, &runtime,
+                &format!("{prefix}{}/scratch", runtime[0])).unwrap());
+            assert!(!is_new_declared_evidence_path(cwd, &root, &history, &format!("{prefix}{}", history[0])));
+        }
+        for target in [format!("../{}", files[0].replace("attempt8", "attempt9")),
+            format!("../{}", files[0].replace("out/new", "out/../out/new")),
+            format!("missing/../../{}", files[0])] {
+            assert!(!is_new_declared_evidence_path(&project, &root, &files, &target), "{target}");
+        }
+        assert!(!is_new_declared_evidence_path(&project.join("missing"), &root, &files,
+            &format!("../../{}", files[0])));
+        assert!(!is_new_declared_evidence_path(&root, &root, &files,
+            &format!("../{}/{}", root.file_name().unwrap().to_str().unwrap(), files[0])));
+        #[cfg(unix)] {
+            std::fs::create_dir_all(root.join(&runtime[0]).parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(&project, root.join(&runtime[0])).unwrap();
+            assert!(is_declared_runtime_path(&project, &root, &runtime,
+                &format!("../{}/new", runtime[0])).is_err());
+            std::os::unix::fs::symlink(&project, project.join("linked")).unwrap();
+            assert!(!is_new_declared_evidence_path(&project.join("linked"), &root, &files,
+                &format!("../../{}", files[0])));
+            std::os::unix::fs::symlink(&project, root.join(&files[0]).parent().unwrap()).unwrap();
+            assert!(is_declared_evidence_parent(&project, &root, &files,
+                "../.xavi/validation/cycle/stage8-attempt8/out").is_err());
+        }
+        assert_eq!(std::fs::read_to_string(root.join(&history[0])).unwrap(), "retained FAIL");
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
@@ -803,11 +944,19 @@ pub(super) fn tokenize(command: &str) -> Vec<Token> {
                 quote = None;
                 continue;
             }
-            if q == '"' && matches!(character, '$' | '`') {
+            // A quoted JSON path such as $.tool_name has no shell expansion.
+            // Keep variables, arithmetic/command substitution and backticks dynamic.
+            if q == '"' && (character == '`'
+                || character == '$' && chars.peek() != Some(&'.')) {
                 literal = false;
             }
             if character == '\\' && q == '"' {
                 if let Some(next) = chars.next() {
+                    // In double quotes, a backslash before ordinary characters is
+                    // part of the actual argument, including path and SQL bytes.
+                    if !matches!(next, '$' | '`' | '"' | '\\' | '\n') {
+                        word.push('\\');
+                    }
                     if next != '\n' {
                         word.push(next);
                     }

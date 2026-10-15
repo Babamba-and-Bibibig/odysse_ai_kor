@@ -125,7 +125,7 @@ fn case7_interruption_requires_exact_parent_and_latest_inactive_turn() {
         value["thread"]["status"]["type"] = json!(status);
         assert!(select(&value).unwrap().is_none());
     }
-    for status in ["inProgress", "completed", "failed"] {
+    for status in ["inProgress", "completed"] {
         let mut value = observed.clone();
         value["thread"]["turns"][0]["status"] = json!(status);
         assert!(select(&value).unwrap().is_none());
@@ -152,6 +152,19 @@ fn case7_interruption_requires_exact_parent_and_latest_inactive_turn() {
         .unwrap()
         .push(observed["thread"]["turns"][0].clone());
     assert!(select(&repeated).is_err());
+
+    for status in ["systemError", "notLoaded", "idle"] {
+        let mut failed = observed.clone();
+        failed["thread"]["status"]["type"] = json!(status);
+        failed["thread"]["turns"][0]["status"] = json!("failed");
+        failed["thread"]["turns"][0]["error"] = json!({"message":"Selected model is at capacity.","codexErrorInfo":"serverOverloaded"});
+        let evidence: Value = serde_json::from_slice(&select(&failed).unwrap().unwrap()).unwrap();
+        assert_eq!(evidence["turn"]["status"], "failed");
+        assert_eq!(evidence["turn"]["error"], failed["thread"]["turns"][0]["error"]);
+        assert!(evidence["turn"].get("items").is_none());
+        failed["thread"]["status"]["type"] = json!("active");
+        assert!(select(&failed).unwrap().is_none());
+    }
 }
 
 #[test]
@@ -163,7 +176,7 @@ fn case7_current_host_interruption_read_only() {
     let observation =
         read_interrupted_turn(&child, &parent, &turn).unwrap().expect("actual interrupted child");
     let evidence: Value = serde_json::from_slice(&observation).unwrap();
-    assert_eq!(evidence["turn"]["status"], "interrupted");
+    assert!(matches!(evidence["turn"]["status"].as_str(), Some("interrupted" | "failed")));
     println!(
         "actual read-only observation: {} / {}",
         evidence["thread"]["status"]["type"], evidence["turn"]["status"]

@@ -103,7 +103,7 @@ mod termination;
 #[cfg(test)]
 mod tests;
 mod user_continuation;
-use terminal::{StopReleaseAuthority, route_stop_boundary, route_stop_boundary_with_outcome};
+use terminal::{StopReleaseAuthority, route_stop_boundary};
 use termination::route_cycle_end_request;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -222,6 +222,13 @@ fn case4_bash_pre_guard_for_arguments(arguments: &[String], executable: &str) ->
         | BashCommandTarget::PublicReadOnly
         | BashCommandTarget::OtherOdy => Case4BashPreGuard::IrrelevantBash,
     }
+}
+
+fn project_prefixed_mutation_notice(command: &str, prefix: &str, executable: &str) -> Option<String> {
+    let arguments = parse_single_shell_command(command.strip_prefix(prefix)?).ok()?;
+    (bash_command_target(&arguments, executable) == BashCommandTarget::PublicMutation).then(|| {
+        "Ody 공식 제어 제출 형식이 맞지 않습니다: project_shell_command_prefix는 프로젝트 프로그램 명령용입니다. 제공된 executable·argv를 각 인수별로 quote한 단독 명령으로 제출하세요. cd·redirect·환경 대입을 붙이지 마세요. 이번 제출은 실행·저장되지 않았으며 다른 정상 활동의 권한은 바뀌지 않습니다. 직접 DB 쓰기 금지는 유지됩니다.".to_owned()
+    })
 }
 
 fn case4_bash_post_is_relevant(input: &CodexHookInput) -> EntryResult<Option<bool>> {
@@ -2272,6 +2279,33 @@ fn handle_project_response(
         }
         // Only exact Ody control commands retain their existing protected admission path.
         // Ordinary file/command work is scoped before the Unbound early return as well.
+        let project_prefix = crate::delegated_prompt_file::project_shell_prefix(bootstrap_root);
+        if let Some(bash) = input.bash_pre_tool()
+            && let Some(reason) = project_prefixed_mutation_notice(
+                bash.command(), &project_prefix,
+                path_text(&current_hook_executable()?, "설치된 실행 파일")?,
+            )
+        {
+            return Ok(CodexHookResponse::DenyPreTool { reason });
+        }
+        let code_command = input.bash_pre_tool().and_then(|bash| {
+            let prefixed_read = bash.command().strip_prefix(&project_prefix);
+            let arguments = parse_single_shell_command(prefixed_read.unwrap_or(bash.command())).ok()?;
+            let executable = current_hook_executable().ok()?;
+            (arguments.first().map(String::as_str) == executable.to_str()
+                && crate::code_evidence_entrypoint::is_command(&arguments)
+                // The generated cwd prefix must not hide a formal read from the
+                // actor/cycle checks below. Capture/seal keep their exact argv contract.
+                && (prefixed_read.is_none() || arguments.get(2).is_some_and(|value| value == "read")))
+                .then_some(arguments)
+        });
+        if code_command.as_ref().is_some_and(|arguments|
+            crate::code_evidence_entrypoint::is_mutation(arguments))
+            && !matches!(&association, ProjectHookAssociation::Bound(_)) {
+            return Ok(CodexHookResponse::DenyPreTool {
+                reason: "코드 capture/seal은 현재 Stage 5/7 담당만 사용할 수 있습니다".into(),
+            });
+        }
         let memory_command = input.bash_pre_tool().and_then(|bash| {
             let arguments = parse_single_shell_command(bash.command()).ok()?;
             let executable = current_hook_executable().ok()?;
@@ -2288,18 +2322,24 @@ fn handle_project_response(
             }
         }
         let ody_control = input.bash_pre_tool().is_some_and(|bash| {
-            parse_single_shell_command(bash.command()).ok().is_some_and(|arguments| {
+            // The supplied project prefix is also valid for read-only DB inspection.
+            // Mutations retain the exact single-command admission contract.
+            let prefixed_read = bash.command().strip_prefix(&project_prefix);
+            parse_single_shell_command(prefixed_read.unwrap_or(bash.command())).ok().is_some_and(|arguments| {
                 current_hook_executable().ok().and_then(|path| path.to_str().map(str::to_owned))
                     .is_some_and(|executable| {
-                        matches!(bash_command_target(&arguments, &executable),
-                            BashCommandTarget::PublicReadOnly | BashCommandTarget::PublicMutation)
+                        bash_command_target(&arguments, &executable) == BashCommandTarget::PublicReadOnly
+                            || prefixed_read.is_none()
+                                && bash_command_target(&arguments, &executable) == BashCommandTarget::PublicMutation
                             || arguments.first() == Some(&executable)
-                                && matches!(arguments.get(1).map(String::as_str).zip(arguments.get(2).map(String::as_str)),
-                                    Some(("trace", "list" | "show") | ("hook", "status")
-                                        | ("report", "start" | "status" | "stop" | "open")))
+                                && match arguments.get(1).map(String::as_str).zip(arguments.get(2).map(String::as_str)) {
+                                    Some(("trace", "list" | "show")) => true,
+                                    Some(("hook", "status") | ("report", "start" | "status" | "stop" | "open")) => prefixed_read.is_none(),
+                                    _ => false,
+                                }
                     })
             })
-        }) || memory_command.is_some();
+        }) || memory_command.is_some() || code_command.is_some();
         let scope_denial = if !ody_control || matches!(&association, ProjectHookAssociation::Unbound)
             && input.observed_runtime_agent_id().is_some()
         {
@@ -2399,6 +2439,7 @@ fn handle_project_response(
                     && (matches!(&bash_pre_guard, Case4BashPreGuard::BoundMutation)
                         || known_product_effect
                         || memory_command.is_some()
+                        || code_command.is_some()
                         || input.delegated_dispatch().is_some()
                         || input.tool_activity().is_some_and(|tool| {
                             use ody_project_system::codex_hook::activity::ToolActivityKind;
@@ -2487,6 +2528,22 @@ fn handle_project_response(
                         || followup::targets_formal_worker(input, &records))
                 {
                     return followup::pre(input, context.database_path(), &bound_root);
+                }
+                if let Some(arguments) = &code_command {
+                    let delegate = product_effect::current_child(input, records, state)?;
+                    let injection_id = delegate.as_ref().and_then(|view| view.injection()).and_then(|injection|
+                        records.iter().find(|record| record.source().kind() == CanonicalSourceKind::InjectionBundle
+                            && record.source().payload() == injection.encode())).map(|record| record.source().record_id());
+                    let mutation = crate::code_evidence_entrypoint::is_mutation(arguments);
+                    let reader = root_formal_turn_status_in_records(input, records) == RootFormalTurnStatus::Current
+                        || delegate.is_some();
+                    let allowed = reader && (!mutation || delegate.as_ref().and_then(|view|view.injection())
+                        .is_some_and(|injection| injection.stage_code_change_contract_version()
+                            == Some(ody_domain::project_report::StageCodeChangeVersion::V3)))
+                        && crate::code_evidence_entrypoint::matches_scope(arguments, bootstrap_root, injection_id, context.cycle_id());
+                    return Ok(if allowed { CodexHookResponse::Continue } else { CodexHookResponse::DenyPreTool {
+                        reason: "코드 근거에는 현재 실행 주체, 정확한 지시 주입과 작업공간이 필요합니다".into(),
+                    }});
                 }
                 if let Some(arguments) = &memory_command {
                     // FinalClose freezes the canonical turn. Working notes still belong to
@@ -2777,18 +2834,25 @@ fn handle_project_response(
         if exact_stage4_timeout_correction_route(&input, context.database_path(), &root)? {
             return route_stage4_timeout_correction(&input, context.database_path(), &root);
         }
+        if let Some(response) = recover_returns::after_wait_notification(
+            input, context.database_path(), &root,
+            recover_returns::codex_sessions_root,
+        )? {
+            return Ok(response);
+        }
         if input.stop().is_some() {
-            let recovered = recover_returns::run(context.database_path(), &root, false)
-                .unwrap_or_else(|error| format!("반환 원문 복구 검사 실패: {error}"));
-            let outcome = route_stop_boundary_with_outcome(
+            let recovered = recover_returns::inspect(context.database_path(), &root, true)
+                .unwrap_or_else(|error| recover_returns::RecoveryInspection {
+                    notice: format!("반환 원문 복구 검사 실패: {error}"), failed: true,
+                });
+            let outcome = terminal::route_stop_after_recovery(
                 &input,
                 context.database_path(),
-                Some(context.cycle_id()),
-                Some(&root),
+                &root,
+                recovered,
             )?;
             let release_authority = outcome.release_authority();
             let response = outcome.into_response();
-            let response = if recovered.is_empty() { response } else { response.with_notice(recovered) };
             if let Err(error) = release_terminal_cycle_after_stop(
                 &manager,
                 installation_id,
@@ -2965,7 +3029,7 @@ fn active_session_notice(args: &[String]) -> EntryResult<CodexHookResponse> {
     let (cycle, pending) = match manager.resolve_installed_association(installation)? {
         ProjectHookAssociation::Unbound => {
             return Ok(CodexHookResponse::Continue.with_notice(
-                "일반모드(Ody 유지보수)입니다. 현재 연결된 작업싸이클이 없습니다. 현재 루트의 project/를 제외한 Ody 영역만 읽고 수정할 수 있습니다.",
+                "일반모드(Ody 유지보수)입니다. 현재 연결된 작업싸이클이 없습니다. Ody 영역을 읽고 수정할 수 있으며 project/는 읽기만 허용합니다. 프로젝트의 쓰기·실행·검사·빌드·설치는 허용하지 않습니다.",
             ));
         }
         ProjectHookAssociation::Pending(cycle) => {

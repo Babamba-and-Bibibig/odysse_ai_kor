@@ -171,6 +171,13 @@ pub(super) fn pre_with_observer(
             return Err("후속 재생이 원래 호출 입력을 변경했습니다".into());
         }
         let pending = pending(&records, state)?;
+        if pending.pre().is_none()
+            && ody_application::services::runtime_recovery_service::current_execution_end(
+                &records, state,
+            )?.is_some()
+        {
+            return Err("중단됐던 실행이 완료됐습니다. 새 호출 전에 실제 완료 근거를 검토하세요".into());
+        }
         if !pending.owner_is_current(&records) {
             return Err("현재 루트 턴이 이 계속 진행을 다시 검토해야 합니다".into());
         }

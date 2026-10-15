@@ -66,6 +66,78 @@ pub(super) fn route_stop_boundary(
     Ok(route_stop_boundary_with_outcome(input, database, cycle_id, root)?.into_response())
 }
 
+pub(super) fn route_stop_after_recovery(
+    input: &CodexHookInput,
+    database: &Path,
+    root: &RootContext<'_>,
+    recovery: super::recover_returns::RecoveryInspection,
+) -> EntryResult<StopBoundaryOutcome> {
+    let mut outcome = route_stop_boundary_with_outcome(input, database, Some(root.cycle_id), Some(root))?;
+    let mut notice = recovery.notice;
+    if recovery.failed
+        && matches!(outcome.response.control_response(), CodexHookResponse::Block { .. })
+        && reviewed_recovery_has_no_execution(input, database, root).unwrap_or(false)
+    {
+        outcome = StopBoundaryOutcome::new(CodexHookResponse::Continue, None);
+        notice = format!(
+            "Ody의 정식 복구 검토 뒤 원래 실행 근거 회수도 실패했고 현재 허용된 실행이 없습니다. 막힌 단계·오류·보존한 작업·남은 일을 알리고 사용자 선택을 기다리세요. 새 근거 없는 재시도·같은 설명 반복을 멈추고, 사용자가 작업_종료)로 미완료 종료한 뒤 유지보수에서 오류를 수정하고 남은 작업을 새 싸이클로 진행하도록 안내하세요. 현재 응답 종료는 싸이클 종료·모드 전환·재실행 권한이 아닙니다.\n{notice}"
+        );
+    }
+    if !notice.is_empty() {
+        outcome.response = outcome.response.with_notice(notice);
+    }
+    Ok(outcome)
+}
+
+fn reviewed_recovery_has_no_execution(
+    input: &CodexHookInput,
+    database: &Path,
+    root: &RootContext<'_>,
+) -> EntryResult<bool> {
+    use ody_application::services::delegated_lifecycle_service::{DelegatedLifecycleService, DurableDelegatedLifecycleView};
+    use ody_application::services::next_operation_service::NextOperationDisposition;
+    use ody_application::services::runtime_recovery_service;
+    use ody_domain::canonical_recovery::runtime::RuntimeRecoveryEvent;
+    let control = open_control_read_only(database)?;
+    let authority = control.recovery_authority(root.cycle_id)?;
+    validate_root_authority(root, &authority)?;
+    if input.observed_runtime_agent_id().is_some()
+        || input.runtime_session_id() != authority.runtime_session_id()
+        || !matches!(control.recover(root.cycle_id, &authority)?.decide_stop(), Ok(StopDecision::WorkRemaining { .. }))
+    { return Ok(false); }
+    let contract = NextOperationService::new(CanonicalEvidenceStoreFactory.open_read_only(database)?)
+        .inspect(root.cycle_id)?;
+    if contract.operation().is_some()
+        || !matches!(contract.disposition(), NextOperationDisposition::AwaitExternalBoundary | NextOperationDisposition::Blocked)
+    { return Ok(false); }
+    let snapshot = CanonicalEvidenceService::new(CanonicalEvidenceStoreFactory.open_read_only(database)?)
+        .read_cycle_snapshot(root.cycle_id)?;
+    let records = snapshot.records();
+    if records.last().is_none_or(|row| row.order().get() != contract.snapshot_head_order()
+        || row.source().envelope_hash() != contract.snapshot_head_hash())
+    { return Ok(false); }
+    let view = DelegatedLifecycleService::project_snapshot(records, snapshot.state())?;
+    let (injection_id, pre_id) = match &view {
+        DurableDelegatedLifecycleView::RuntimeBound(bound) =>
+            (bound.reservation().injection_record_id(), bound.pending_dispatch().pre_record_id()),
+        DurableDelegatedLifecycleView::FollowupPending(pending) => match pending.pre() {
+            Some(pre) => (pending.bound().reservation().injection_record_id(), pre.record_id()),
+            None => return Ok(false),
+        },
+        _ => return Ok(false),
+    };
+    let owner = runtime_recovery_service::current_owner(records)?;
+    let Some(pre_position) = records.iter().position(|row| row.source().record_id() == pre_id)
+    else { return Ok(false); };
+    Ok(records[pre_position + 1..].iter().any(|row| {
+        runtime_recovery_service::decode(row).ok().flatten().is_some_and(|data| {
+            matches!(data.event, RuntimeRecoveryEvent::RootReview(review)
+                if review.injection_id.as_deref() == Some(injection_id)
+                    && review.authority_id == owner.source().record_id())
+        })
+    }))
+}
+
 pub(super) fn route_stop_boundary_with_outcome(
     input: &CodexHookInput,
     database: &Path,

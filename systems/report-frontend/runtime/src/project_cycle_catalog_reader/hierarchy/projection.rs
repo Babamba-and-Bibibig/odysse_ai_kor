@@ -4,8 +4,7 @@ use std::num::NonZeroU64;
 use ody_application::ports::canonical_evidence_store::StoredCanonicalSource;
 use ody_application::services::delegated_lifecycle_service::followup as delegated_followup;
 use ody_application::services::stage_report_evidence_decoder::{
-    decode_stage_review_finding_set_v1, decode_stage5_code_change_set_for_contract,
-    decode_stage7_code_change_set_for_contract, decode_stage7_work_input_v1,
+    decode_stage_review_finding_set_v1,
 };
 use ody_domain::canonical_cycle::{
     CanonicalStage, CycleState, CycleStateView, JudgmentKind, NextDecision, StageAttempt,
@@ -1462,17 +1461,11 @@ fn typed_owner_evidence(
         ..TypedOwnerEvidence::default()
     };
     match stage {
-        ReportableStageV1::Stage5 if injection.declares_stage_code_change_set_contract() => {
+        ReportableStageV1::Stage5 | ReportableStageV1::Stage7 if injection.declares_stage_code_change_set_contract() => {
             typed.code_change_set = retain_decoded_typed_evidence(
-                decode_stage5_code_change_set_for_contract(
-                    Some(return_record.source().payload()),
-                    &injection.delegated_return_correlation_line(),
-                    source_reference,
-                    injection.stage_code_change_contract_version().expect("검증된 코드 변경 지시"),
-                ),
-                disposition,
-                "Stage 5 code-change",
-            )?;
+                ody_application::services::code_change_evidence::decode_return(
+                    &injection, full_lineage, return_record.source().payload(), source_reference),
+                disposition, "저장된 코드 변경")?;
         }
         ReportableStageV1::Stage6 if injection.declares_stage_review_finding_set_contract() => {
             typed.review_finding_set = retain_decoded_typed_evidence(
@@ -1483,21 +1476,6 @@ fn typed_owner_evidence(
                 ),
                 disposition,
                 "Stage 6 review",
-            )?;
-        }
-        ReportableStageV1::Stage7 if injection.declares_stage_code_change_set_contract() => {
-            typed.code_change_set = retain_decoded_typed_evidence(
-                decode_stage7_work_input_v1(injection.stage_work_input()).and_then(|work_input| {
-                    decode_stage7_code_change_set_for_contract(
-                        Some(return_record.source().payload()),
-                        &injection.delegated_return_correlation_line(),
-                        source_reference,
-                        work_input.correction_source(),
-                        injection.stage_code_change_contract_version().expect("검증된 코드 변경 지시"),
-                    )
-                }),
-                disposition,
-                "Stage 7 code-change",
             )?;
         }
         _ => {}

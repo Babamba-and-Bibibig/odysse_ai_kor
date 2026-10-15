@@ -143,7 +143,7 @@ pub(super) fn pre(
     Ok(Some(CodexHookResponse::DenyPreTool { reason: notice.clone() }.with_notice(notice)))
 }
 
-fn current_child(
+pub(super) fn current_child(
     input: &CodexHookInput,
     records: &[StoredCanonicalSource],
     state: CycleState,

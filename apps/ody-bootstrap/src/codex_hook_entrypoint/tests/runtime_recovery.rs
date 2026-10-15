@@ -59,6 +59,89 @@ fn write_jsonl(path: &Path, values: &[Value]) {
 }
 
 #[test]
+fn case17_wait_notification_recovers_original_capacity_proof_without_stop_or_retry() {
+    let directory = TestDirectory::new();
+    let fixture = seed_stage4_recovery_fixture(&directory.0, Stage4RecoveryPhase::DispatchPostObserved, None);
+    let (sessions, child, _) = native_fixture(&fixture, Stage4RecoveryPhase::DispatchPostObserved);
+    let mut lines: Vec<Value> = fs::read_to_string(&child).unwrap().lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|line| line["payload"]["type"] != "message").collect();
+    lines.last_mut().unwrap()["payload"]["error"] = json!({
+        "message":"Selected model is at capacity. Please try a different model.",
+        "codex_error_info":"server_overloaded",
+    });
+    write_jsonl(&child, &lines);
+    let (before, state) = c18_snapshot(&fixture.canonical);
+    let root = c18_root(&fixture);
+    let mut raw = json!({"session_id":"session-old", "turn_id":"turn-stage4-owner",
+        "hook_event_name":"PostToolUse", "tool_name":"collaborationwait_agent",
+        "tool_use_id":"case17-wait", "tool_input":{"timeout_ms":180000},
+        "tool_response":json!({"message":"Wait completed.","timed_out":false}).to_string()});
+    for (field, replacement) in [
+        ("hook_event_name", json!("PreToolUse")),
+        ("tool_name", json!("unrelated_tool")),
+        ("agent_id", json!(CHILD)),
+        ("tool_response", json!({"message":"Wait timed out.","timed_out":true})),
+        ("tool_response", json!({"message":"Wait interrupted by new input.","timed_out":false})),
+        ("tool_response", json!("Agent errored: capacity")),
+    ] {
+        let mut ignored = raw.clone(); ignored[field] = replacement;
+        let input = CodexHookInput::parse(serde_json::to_vec(&ignored).unwrap()).unwrap();
+        assert!(super::super::recover_returns::after_wait_notification(&input, &fixture.canonical,
+            &root, || panic!("a timeout, input interruption or unrelated tool must not poll native state"))
+            .unwrap().is_none());
+    }
+    let notify = |raw: &Value| {
+        let input = CodexHookInput::parse(serde_json::to_vec(raw).unwrap()).unwrap();
+        super::super::recover_returns::after_wait_notification(&input, &fixture.canonical, &root,
+            || Ok(sessions.clone())).unwrap()
+    };
+    let response = notify(&raw).unwrap();
+    assert!(matches!(response, CodexHookResponse::AddPostToolContext { ref context }
+        if context.contains("RuntimeRecovery") && context.contains("종료 증거")), "{response:?}");
+    let (observed, after) = c18_snapshot(&fixture.canonical);
+    assert_eq!(after, state);
+    assert_eq!(&observed[..before.len()], before.as_slice());
+    assert_eq!(observed.len(), before.len() + 2);
+    let proof = ody_application::services::runtime_recovery_service::decode(&observed[before.len()])
+        .unwrap().unwrap();
+    assert!(matches!(proof.event, ody_domain::canonical_recovery::runtime::RuntimeRecoveryEvent::ExecutionEndProof(_)));
+    assert!(String::from_utf8_lossy(observed[before.len()].source().payload()).contains("server_overloaded"));
+    raw["tool_response"] = json!({"message":"Wait completed.","timed_out":false});
+    notify(&raw);
+    assert_eq!(c18_snapshot(&fixture.canonical).0, observed);
+}
+
+#[test]
+fn case17_progress_notification_preserves_the_running_execution() {
+    let directory = TestDirectory::new();
+    let phase = Stage4RecoveryPhase::DispatchPostObserved;
+    let fixture = seed_stage4_recovery_fixture(&directory.0, phase, None);
+    let (sessions, child, _) = native_fixture(&fixture, phase);
+    let root = c18_root(&fixture);
+    let start = CodexHookInput::parse(c18_subagent_raw(phase, "SubagentStart", None)).unwrap();
+    super::super::route_subagent_start(&start, &fixture.canonical, &root).unwrap();
+    let mut lines: Vec<Value> = fs::read_to_string(&child).unwrap().lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap()).collect();
+    lines.pop(); // A message is available, but its turn has not completed.
+    write_jsonl(&child, &lines);
+    let before = c18_snapshot(&fixture.canonical);
+    assert!(matches!(DelegatedLifecycleService::project_snapshot(&before.0, before.1).unwrap(),
+        ody_application::services::delegated_lifecycle_service::DurableDelegatedLifecycleView::RuntimeBound(_)));
+    let input = CodexHookInput::parse(serde_json::to_vec(&json!({
+        "session_id":"session-old", "turn_id":"turn-stage4-owner",
+        "hook_event_name":"PostToolUse", "tool_name":"collaborationwait_agent",
+        "tool_use_id":"case17-progress", "tool_input":{"timeout_ms":180000},
+        "tool_response":{"message":"Wait completed.","timed_out":false},
+    })).unwrap()).unwrap();
+    let response = super::super::recover_returns::after_wait_notification(
+        &input, &fixture.canonical, &root, || Ok(sessions)).unwrap().unwrap();
+    assert!(matches!(response, CodexHookResponse::AddPostToolContext { ref context }
+        if context.contains("수신 대기") && !context.contains("복구 실패")), "{response:?}");
+    assert_eq!(c18_snapshot(&fixture.canonical), before);
+}
+
+#[test]
 fn case15_native_completed_return_preserves_bytes_and_original_token_identity() {
     let directory = TestDirectory::new();
     let fixture =
@@ -799,6 +882,11 @@ fn case15_actual_completion_without_final_requires_root_review_before_retry() {
         DelegatedLifecycleService::project_snapshot(&observed, same).unwrap(),
         DurableDelegatedLifecycleView::RuntimeBound(_)
     ));
+    let next = NextOperationService::new(CanonicalEvidenceStoreFactory.open_read_only(&fixture.canonical).unwrap())
+        .inspect("cycle-1").unwrap();
+    assert_eq!(next.operation(), Some(NextOperation::RuntimeRecovery));
+    assert_eq!(next.runtime_recovery_context().unwrap().execution_end_proof_id.as_deref(),
+        Some(observed[before.len()].source().record_id()));
     super::super::recover_returns::run_with_sessions(
         &fixture.canonical,
         &c18_root(&fixture),
@@ -1444,8 +1532,9 @@ fn case15_inspect_original_native_source_from_environment() {
         PathBuf::from(std::env::var_os("ODY_CASE15_NATIVE_SESSIONS").expect("explicit sessions"));
     let id = std::env::var("ODY_CASE15_NATIVE_INJECTION").expect("explicit instruction");
     let cycle = std::env::var("ODY_CASE15_NATIVE_CYCLE").expect("explicit cycle");
-    let expected_hash =
-        std::env::var("ODY_CASE15_NATIVE_FINAL_HASH").expect("expected original final hash");
+    let expected_hash = std::env::var("ODY_CASE15_NATIVE_FINAL_HASH").ok();
+    let followup_pre_id = std::env::var("ODY_CASE15_NATIVE_FOLLOWUP_PRE").ok();
+    let followup_post_id = std::env::var("ODY_CASE15_NATIVE_FOLLOWUP_POST").ok();
     let bytes = fs::read(&database).unwrap();
     let read = || {
         let service = CanonicalEvidenceService::new(
@@ -1491,17 +1580,29 @@ fn case15_inspect_original_native_source_from_environment() {
             observed_agent_id: None,
             observed_turn_id: None,
             observed_agent_type: None,
-            followup_pre: None,
-            followup_post: None,
+            followup_pre: followup_pre_id.as_ref().map(|id| records.iter().find(|r| r.source().record_id() == id).unwrap().source()),
+            followup_post: followup_post_id.as_ref().map(|id| records.iter().find(|r| r.source().record_id() == id).unwrap().source()),
         },
     )
     .unwrap()
     .unwrap();
+    if std::env::var("ODY_CASE15_NATIVE_KIND").ok().as_deref() == Some("execution-end") {
+        let ody_project_system::codex_return_source::SelectedCompletion::WithoutReturn(proof, evidence) = selected
+        else { panic!("failed execution was promoted to a result") };
+        assert_eq!(Some(proof.child_turn_id.clone()), std::env::var("ODY_CASE15_NATIVE_TURN").ok());
+        assert_eq!(proof.followup_pre_id, followup_pre_id);
+        assert!(proof.source_issue.contains("server_overloaded"));
+        assert_eq!(fs::read(&database).unwrap(), bytes);
+        assert_eq!(read(), (records, state));
+        println!("read-only actual failure: child {}, turn {}, completion {}, evidence bytes {}, issue {}",
+            proof.child_session_id, proof.child_turn_id, proof.completed_at, evidence.len(), proof.source_issue);
+        return;
+    }
     let ody_project_system::codex_return_source::SelectedCompletion::Return(selected) = selected
     else {
         panic!("original final unavailable")
     };
-    assert_eq!(selected.proof.final_hash.to_string(), expected_hash);
+    assert_eq!(selected.proof.final_hash.to_string(), expected_hash.expect("expected original final hash"));
     assert_eq!(
         selected.proof.agent_type,
         ody_domain::canonical_evidence::ProvenanceRef::Unavailable

@@ -1,6 +1,7 @@
 //! Composition root for project identity, trace inspection, and canonical-cycle commands.
 
 mod canonical_cycle_entrypoint;
+mod code_evidence_entrypoint;
 mod codex_hook_entrypoint;
 mod cycle_create_entrypoint;
 mod cycle_summary;
@@ -55,6 +56,9 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     }
     if args.first().is_some_and(|value| value == "cycle") {
         return canonical_cycle_entrypoint::run(&args[1..]);
+    }
+    if args.first().is_some_and(|value| value == "code-evidence") {
+        return code_evidence_entrypoint::run(&args[1..]);
     }
     if args.first().is_some_and(|value| value == "memory") {
         return short_term_memory_entrypoint::run(&args[1..]);
@@ -175,6 +179,10 @@ fn print_help() {
          \n  report start --repo-root <BootstrapRoot> [--port <n>]\
          \n  report status|stop --repo-root <BootstrapRoot>\
          \n  report open --repo-root <BootstrapRoot> [--port <n>]\
+         \n  report supplement-code --repo-root <BootstrapRoot> --cycle-id <id> --source-record-id <id> --input-file <verified-before-after.json>\
+         \n  code-evidence context --repo-root <BootstrapRoot>\
+         \n  code-evidence capture|seal --repo-root <BootstrapRoot> --injection-record-id <id> --input-json <paths-or-meanings>\
+         \n  code-evidence read --repo-root <BootstrapRoot> --record-id <id> [--path <ProjectRoot-relative-file>] [--cycle-id <id>]\
          \n  hook setup-plan --repo-root <path> --installation-id <64hex>\
          \n  hook setup --repo-root <path> --installation-id <64hex> --candidate-sha256 <64hex> [--restart-pointer <db#cycle>]\
          \n  hook status --repo-root <path>\
@@ -186,7 +194,7 @@ fn print_help() {
          \n  cycle prompt --db <path> --cycle-id <id> --snapshot-head-order <n>\
          \n    --snapshot-head-hash <64hex> --dispatch-id <id> --injection-record-id <id>\
          \n    --prompt-sha256 <64hex> --prompt-byte-length <n> [--repo-root <BootstrapRoot>] [--format reference|fields]\
-         \n    fields는 검증된 지시 필드를 JSON으로 출력합니다. 기본 형식은 --repo-root가 있으면 파일 참조를, 없으면 정확한 바이트를 출력합니다.\
+         \n    fields는 검증된 지시 필드를 JSON으로 출력합니다. 기본 출력은 --repo-root가 있으면 파일 참조이고, 없으면 정확한 바이트입니다.\
          \n  trace list --cycle-id <id> [--db <path>]\
          \n  trace show --cycle-id <id> --event-id <id> [--db <path>]"
     );

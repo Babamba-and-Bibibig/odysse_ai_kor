@@ -18,7 +18,8 @@ prepare_directory() {
 [ ! -L "${BASH_SOURCE[0]}" ] || fail '바로가기 대신 설치할 폴더의 start.command를 실행해 주세요.'
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 for marker in Cargo.toml Cargo.lock starter.md 'WORKFLOW.md' \
-    apps/ody-bootstrap/Cargo.toml systems/project-system/Cargo.toml; do
+    apps/ody-bootstrap/Cargo.toml systems/project-system/Cargo.toml \
+    skills/link.py skills/ody_skills/SKILL.md; do
     plain_file "$root/$marker" || fail "시스템 소스 파일이 없거나 올바르지 않습니다: $marker"
 done
 for utility in git cargo rustc python3 shasum cc sed od tr; do
@@ -44,6 +45,9 @@ printf '이 PC에서 Ody 소스를 빌드합니다. 첫 실행은 의존성 다�
 cargo build --release --locked --manifest-path "$root/Cargo.toml" --target-dir "$root/target" || \
     fail '빌드에 실패했습니다. Rust 1.88 이상과 C 컴파일러 설치를 확인해 주세요. 기존 설치 설정은 변경하지 않았습니다.'
 plain_file "$binary" && [ -x "$binary" ] || fail '빌드한 실행파일을 확인할 수 없습니다.'
+
+# Register standard Codex skills without rewriting user skills or MCP configuration.
+python3 "$root/skills/link.py" || fail 'Codex 스킬 연결을 준비하지 못했습니다. 기존 항목을 보존한 상태로 오류를 확인해 주세요.'
 
 # A source download gets its own repository instead of borrowing a surrounding one.
 if [ ! -e "$root/.git" ] && [ ! -L "$root/.git" ]; then

@@ -56,6 +56,7 @@ pub(super) fn load(
         "reference": reference, "text": text, "payload_hex": payload_hex, "prompt": prompt,
         "filtered": filtered != payload, "content_sha256": Sha256Digest::of_payload(&filtered).to_string(),
         "artifacts": artifacts,
+        "code_diff_supplement": super::code_supplement::load(root, &record),
     }))?))
 }
 

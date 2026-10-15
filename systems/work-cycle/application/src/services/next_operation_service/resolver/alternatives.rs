@@ -3,7 +3,7 @@ use ody_domain::canonical_cycle::{
 };
 use ody_domain::canonical_delegation::ResultReceivedUnjudged;
 
-use crate::services::delegated_lifecycle_service::validate_typed_judgment_mutation;
+use crate::services::delegated_lifecycle_service::validate_typed_judgment_with_evidence;
 
 use super::super::{DecisionAlternative, ExpectedEffect, OfficialBoundary};
 
@@ -13,13 +13,20 @@ pub(super) fn for_state(
     state: CycleState,
     result: Option<&ResultReceivedUnjudged>,
 ) -> Vec<DecisionAlternative> {
+    for_state_with_records(state, result, &[])
+}
+
+pub(super) fn for_state_with_records(
+    state: CycleState, result: Option<&ResultReceivedUnjudged>,
+    records: &[crate::ports::canonical_evidence_store::StoredCanonicalSource],
+) -> Vec<DecisionAlternative> {
     let stage = state.attempt().expect("활성 결정이 시도를 유지합니다").stage();
     candidates(stage)
         .iter()
         .filter_map(|&(kind, next)| {
             let domain_valid = state.apply_judgment(kind, RATIONALE, next).is_ok();
             let matrix_valid = result
-                .is_none_or(|value| validate_typed_judgment_mutation(value, kind, next).is_ok());
+                .is_none_or(|value| validate_typed_judgment_with_evidence(value, kind, next, records).is_ok());
             (domain_valid && matrix_valid).then_some(DecisionAlternative::new(
                 kind,
                 next,

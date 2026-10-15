@@ -114,6 +114,7 @@ fn case4_notice_pairs_the_actual_call_and_decision_and_suppresses_replay() {
     let denied = CodexHookResponse::DenyPreTool { reason: "existing denial".to_owned() }
         .with_notice("활동 기록 실패");
     let notice = super::super::activity_trace::tool_notice(&control_input, &denied, None).unwrap();
+    assert!(notice.lines().next().unwrap().contains("실행 전에 차단됐습니다"));
     assert!(notice.contains("judge") && notice.contains("활동 기록 실패"));
     assert!(!notice.contains("private-one-use-value"));
     let directory = TestDirectory::new();
@@ -144,6 +145,35 @@ fn case4_notice_pairs_the_actual_call_and_decision_and_suppresses_replay() {
         "tool_response":{"exit_code":0,"stdout":"record"}}),
     );
     assert!(post["systemMessage"].as_str().unwrap().contains("명령 종료 코드 0"));
+    let before = c18_snapshot(&fixture.canonical);
+    for (index, result, expected) in [
+        (0, json!({"exit_code":0,"stdout":"stored code evidence"}), "명령이 정상 종료됐습니다"),
+        (1, json!({"exit_code":7}), "오류가 반환됐습니다"),
+        (2, json!({"exit_code":0,"isError":true}), "오류가 반환됐습니다"),
+        (3, json!({"output":"received"}), "성공 여부와 결과 내용을 확인할 차례입니다"),
+        (4, json!({"exit_code":null,"session_id":42}), "실행 중인 명령에서 중간 응답이 왔습니다"),
+        // Actual host Bash receipts may contain only stdout, including truncation prose.
+        // Text inside stdout is not a structured execution result from the host.
+        (5, json!("Warning: truncated output (original token count: 29477)\nTotal output lines: 1\n\n{\"after_sha256\":\"example\"}"), "성공 여부와 결과 내용을 확인할 차례입니다"),
+        (6, json!(r#"{"exit_code":0,"isError":false}"#), "성공 여부와 결과 내용을 확인할 차례입니다"),
+        (7, json!(r#"{"exit_code":7,"isError":true}"#), "성공 여부와 결과 내용을 확인할 차례입니다"),
+        (8, json!(null), "성공 여부와 결과 내용을 확인할 차례입니다"),
+    ] {
+        let response = c13_hook(&fixture, json!({
+            "session_id":"session-old","turn_id":"turn-stage4-owner",
+            "hook_event_name":"PostToolUse","cwd":fixture.project_root,"tool_name":"Bash",
+            "tool_use_id":format!("case13-code-read-{index}"),
+            "tool_input":{"command":"/opt/bin/ody code-evidence read --record-id private-record"},
+            "tool_response":result,
+        }));
+        let notice = response["systemMessage"].as_str().unwrap();
+        assert!(notice.starts_with("[Ody] 수정 전후 코드 조회:"), "{notice}");
+        assert!(notice.lines().next().unwrap().contains(expected), "{notice}");
+        assert!(notice.contains("담당: 오케스트라") && notice.contains("ody code-evidence read"));
+        assert!(!notice.contains("private-record"));
+        assert_eq!(response.as_object().unwrap().len(), 1, "notice must not add a control decision");
+    }
+    assert_eq!(c18_snapshot(&fixture.canonical), before, "display must not change canonical state");
     let wait = c13_hook(
         &fixture,
         json!({"session_id":"session-old","turn_id":"turn-stage4-owner",
@@ -152,4 +182,7 @@ fn case4_notice_pairs_the_actual_call_and_decision_and_suppresses_replay() {
         "tool_response":{"completed":[]}}),
     );
     assert!(wait["systemMessage"].as_str().unwrap().contains("대기 호출의 응답"));
+    assert!(wait["systemMessage"].as_str().unwrap().starts_with(
+        "[Ody] 담당 결과 알림 대기: 대기 응답이 도착했습니다. 새 담당 결과가 있는지 확인할 차례입니다."
+    ));
 }

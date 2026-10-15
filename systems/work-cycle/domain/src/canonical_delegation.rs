@@ -121,6 +121,16 @@ LINE_KIND\tcontext|addition|deletion
 SHA256\tnull|64_LOWERCASE_HEX
 설명문을 출력하지 말고 null 허용 키를 생략하지 마세요.";
 
+/// A short reference to program-generated canonical evidence, never an inline diff.
+pub const STORED_STAGE_CODE_CHANGE_SET_OUTPUT_CONTRACT: &str = "XAVI_STAGE_CODE_CHANGE_SET_CONTRACT_V3
+LINE_ENDING\tLF
+TRAILING_BYTES\tFORBIDDEN
+HEADER\tXAVI_STAGE_CODE_CHANGE_REFERENCE_V1
+SCHEMA\txavi.stage-code-change-reference.v1
+WIRE_FORMAT\tHEADER_LF_THEN_ONE_JSON_OBJECT
+ROOT_KEYS\tschema,evidence_record_id,evidence_sha256
+수정 전에 설치된 Ody의 code-evidence capture 명령을 모든 수정 예정 ProjectRoot 상대 파일에 사용한다(아직 없는 새 파일 포함). Ody는 이번 시도의 최초 before를 보존하며 반복 capture로 교체하지 않는다. 수정 후 변경 파일별 이유와 언어를 제공해 code-evidence seal을 사용한다. 프로그램은 실제 변경 후 파일을 읽고 해시와 전체 줄 단위 diff를 계산하여 정식 근거에 저장한 뒤 정확한 짧은 최종 반환을 출력한다. 그 텍스트를 변경 없이 반환한다. 도구 명령이나 최종 답변에 Base64, 파일 본문 또는 hunk JSON을 넣지 않는다. 큰 텍스트 diff는 unavailable 결과가 아니다. 같은 시도의 앞선 변경을 후속 결과에도 유지한다. before 근거 누락은 오류이며 HEAD나 다른 시도로 복원하지 않는다. 루트와 독립 검수는 판정 전에 필요한 저장 근거를 읽어야 한다.";
+
 /// Exact future Stage 6 JSON output contract for typed review findings.
 pub const STAGE_REVIEW_FINDING_SET_OUTPUT_CONTRACT: &str =
     "XAVI_STAGE_REVIEW_FINDING_SET_CONTRACT_V1
@@ -1113,7 +1123,9 @@ impl CompleteDelegatedInjection {
             self.attempt.stage(),
             CanonicalStage::Implementation | CanonicalStage::Correction
         ) { return None; }
-        if self.declares_exact_correlated_output(STAGE_CODE_CHANGE_SET_OUTPUT_CONTRACT) {
+        if self.declares_exact_correlated_output(STORED_STAGE_CODE_CHANGE_SET_OUTPUT_CONTRACT) {
+            Some(StageCodeChangeVersion::V3)
+        } else if self.declares_exact_correlated_output(STAGE_CODE_CHANGE_SET_OUTPUT_CONTRACT) {
             Some(StageCodeChangeVersion::V2)
         } else if self.declares_exact_correlated_output(LEGACY_STAGE_CODE_CHANGE_SET_OUTPUT_CONTRACT) {
             Some(StageCodeChangeVersion::V1)

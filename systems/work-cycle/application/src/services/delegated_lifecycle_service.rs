@@ -38,8 +38,7 @@ use crate::services::control_boundary_service::{
 };
 use crate::services::stage_report_evidence_decoder::{
     StageReportEvidenceDecodeError, StageReportEvidenceKind,
-    decode_stage_review_finding_set_v1, decode_stage5_code_change_set_for_contract,
-    decode_stage7_code_change_set_for_contract, decode_stage7_work_input_v1,
+    decode_stage_review_finding_set_v1,
 };
 
 const OPERATIONAL_INTERRUPTION_JUDGMENT_MAGIC: &[u8; 4] = b"XOJ1";
@@ -337,6 +336,36 @@ impl DelegatedLifecycleService {
             return Err(DelegatedLifecycleError::PersistedStateMismatch);
         }
         validated.view(state)
+    }
+
+    /// Selects the executing worker's binding through verified Start/Post lineage.
+    /// A Start received before Post is itself the binding source once Post arrives.
+    ///
+    /// # Errors
+    /// Rejects incomplete dispatches, inactive followups and another instruction.
+    pub fn executing_code_binding<'a>(
+        records: &'a [StoredCanonicalSource],
+        injection_id: &str,
+    ) -> DelegatedLifecycleResult<&'a StoredCanonicalSource> {
+        let validated = validate_records(records)?;
+        let bound = match validated.view(validated.final_state)? {
+            DurableDelegatedLifecycleView::RuntimeBound(bound) => bound,
+            DurableDelegatedLifecycleView::FollowupPending(pending)
+                if pending.pre().is_some() && !pending.post_failed() =>
+            {
+                pending.bound().clone()
+            }
+            _ => return Err(DelegatedLifecycleError::InvalidSource(
+                "코드 근거에는 현재 실행 중인 담당이 필요합니다",
+            )),
+        };
+        if bound.reservation().injection_record_id() != injection_id {
+            return Err(DelegatedLifecycleError::InvalidSource(
+                "코드 근거가 다른 지시를 선택했습니다",
+            ));
+        }
+        records.iter().find(|row| row.source().record_id() == bound.binding_record_id())
+            .ok_or(DelegatedLifecycleError::InvalidSource("코드 근거 binding이 없습니다"))
     }
 
     /// Exact evidence files declared by verified Stage 8 instructions in this cycle.
@@ -1236,6 +1265,7 @@ struct DelegatedValidationMemo {
     foundation_authorities: Vec<((usize, usize), bool)>,
     replay_states: Vec<((usize, usize), CycleState)>,
     recovery_authorities: Vec<((usize, usize), RecoveryAuthority)>,
+    code_evidence_validations: Vec<(usize, usize)>,
     #[cfg(test)]
     evaluation_counts: (usize, usize),
 }
@@ -1266,6 +1296,26 @@ impl<'a> DelegatedValidationMemoFrame<'a> {
             key.0 == memo.snapshot.0 && key.1 <= memo.snapshot.1
         });
         Self { key, cacheable, _records: records }
+    }
+
+    pub(crate) fn code_evidence<E>(
+        &self, record: &StoredCanonicalSource, validate: impl FnOnce() -> Result<(), E>,
+    ) -> Result<(), E> {
+        // The next record must itself belong to the root frame's immutable allocation.
+        // Stack candidates and independently allocated snapshots are never retained.
+        let eligible = self.cacheable && DELEGATED_VALIDATION_MEMO.with(|memo| {
+            let memo=memo.borrow();
+            self.key.1 < memo.snapshot.1
+                && self.key.0.checked_add(self.key.1 * std::mem::size_of::<StoredCanonicalSource>())
+                    == Some(record as *const StoredCanonicalSource as usize)
+        });
+        if !eligible { return validate(); }
+        if DELEGATED_VALIDATION_MEMO.with(|memo| memo.borrow().code_evidence_validations.contains(&self.key)) {
+            return Ok(());
+        }
+        validate()?;
+        DELEGATED_VALIDATION_MEMO.with(|memo| memo.borrow_mut().code_evidence_validations.push(self.key));
+        Ok(())
     }
 
     fn cached(&self) -> Option<Rc<ValidatedDelegatedStream>> {
@@ -1416,6 +1466,10 @@ fn validate_records_uncached(
     let mut followups = Vec::<followup::PendingDelegatedFollowup>::new();
 
     for (position, record) in records.iter().enumerate() {
+        if super::code_change_evidence::is_record(record) {
+            super::code_change_evidence::validate_record(record, &records[..position])
+                .map_err(|_| DelegatedLifecycleError::PersistedLifecycleInvalid("유효하지 않은 프로그램 생성 코드 근거입니다"))?;
+        }
         if super::runtime_recovery_service::decode(record)
             .map_err(|error| DelegatedLifecycleError::PersistedLifecycleInvalid(error.0))?
             .is_some()
@@ -3338,12 +3392,19 @@ pub(crate) fn validate_typed_judgment_mutation(
     kind: JudgmentKind,
     next: NextDecision,
 ) -> DelegatedLifecycleResult<()> {
+    validate_typed_judgment_with_evidence(result, kind, next, &[])
+}
+
+pub(crate) fn validate_typed_judgment_with_evidence(
+    result: &ResultReceivedUnjudged, kind: JudgmentKind, next: NextDecision,
+    records: &[StoredCanonicalSource],
+) -> DelegatedLifecycleResult<()> {
     let injection = result.bound().reservation().injection();
     if matches!(
         injection.attempt().stage(),
         CanonicalStage::Implementation | CanonicalStage::Review | CanonicalStage::Correction
     ) {
-        return validate_future_report_evidence_judgment(result, kind, next);
+        return validate_future_report_evidence_judgment(result, kind, next, records);
     }
     if injection.attempt().stage() == CanonicalStage::ReportClose {
         if kind == JudgmentKind::AcceptedForCloseOperations
@@ -3363,9 +3424,10 @@ fn validate_future_report_evidence_judgment(
     result: &ResultReceivedUnjudged,
     kind: JudgmentKind,
     next: NextDecision,
+    records: &[StoredCanonicalSource],
 ) -> DelegatedLifecycleResult<()> {
     let stage = result.bound().reservation().injection().attempt().stage();
-    if validate_future_report_evidence_return(result).is_ok()
+    if validate_future_report_evidence_return(result, records).is_ok()
         || stage_specific_report_retry(stage, kind, next)
     {
         Ok(())
@@ -3378,6 +3440,7 @@ fn validate_future_report_evidence_judgment(
 
 pub(crate) fn validate_future_report_evidence_return(
     result: &ResultReceivedUnjudged,
+    records: &[StoredCanonicalSource],
 ) -> Result<(), StageReportEvidenceDecodeError> {
     let injection = result.bound().reservation().injection();
     let stage = injection.attempt().stage();
@@ -3388,10 +3451,14 @@ pub(crate) fn validate_future_report_evidence_return(
         CanonicalStage::Review => StageReportEvidenceKind::ReviewFinding,
         _ => return Ok(()),
     };
+    let (return_order, return_source_ref) = records.iter()
+        .find(|record| record.source().record_id() == result.return_record_id())
+        .map(|record| (record.order(), record.source().source_ref().to_owned()))
+        .unwrap_or_else(|| (NonZeroU64::MIN, format!("canonical-return:{}", result.return_record_id())));
     let source_reference = ReportEvidenceReference::new(
-        NonZeroU64::MIN,
+        return_order,
         result.return_record_id(),
-        format!("canonical-return:{}", result.return_record_id()),
+        return_source_ref,
         result.payload_hash(),
     )
     .map_err(|error| StageReportEvidenceDecodeError::Malformed {
@@ -3399,14 +3466,10 @@ pub(crate) fn validate_future_report_evidence_return(
         detail: error.to_string(),
     })?;
     match stage {
-        CanonicalStage::Implementation if injection.declares_stage_code_change_set_contract() => {
-            decode_stage5_code_change_set_for_contract(
-                Some(result.exact_payload()),
-                &injection.delegated_return_correlation_line(),
-                source_reference,
-                injection.stage_code_change_contract_version().expect("검증된 코드 변경 지시"),
-            )
-            .map(|_| ())
+        CanonicalStage::Implementation | CanonicalStage::Correction
+            if injection.declares_stage_code_change_set_contract() => {
+            super::code_change_evidence::decode_return(injection, &records.iter().collect::<Vec<_>>(),
+                result.exact_payload(), source_reference).map(|_| ())
         }
         CanonicalStage::Review if injection.declares_stage_review_finding_set_contract() => {
             decode_stage_review_finding_set_v1(
@@ -3415,19 +3478,6 @@ pub(crate) fn validate_future_report_evidence_return(
                 source_reference,
             )
             .map(|_| ())
-        }
-        CanonicalStage::Correction if injection.declares_stage_code_change_set_contract() => {
-            decode_stage7_work_input_v1(injection.stage_work_input())
-                .and_then(|work_input| {
-                    decode_stage7_code_change_set_for_contract(
-                        Some(result.exact_payload()),
-                        &injection.delegated_return_correlation_line(),
-                        source_reference,
-                        work_input.correction_source(),
-                        injection.stage_code_change_contract_version().expect("검증된 코드 변경 지시"),
-                    )
-                })
-                .map(|_| ())
         }
         _ => Err(StageReportEvidenceDecodeError::Missing {
             kind,
@@ -3445,7 +3495,7 @@ fn validate_typed_judgment_mutation_with_records(
     next: NextDecision,
     records: &[StoredCanonicalSource],
 ) -> DelegatedLifecycleResult<()> {
-    validate_typed_judgment_mutation(result, kind, next)?;
+    validate_typed_judgment_with_evidence(result, kind, next, records)?;
     if is_accepted_report_evidence_judgment(
         result.bound().reservation().injection().attempt().stage(),
         kind,
@@ -3517,19 +3567,11 @@ fn validate_accepted_report_evidence(
             )
         })?;
         match stage {
-            CanonicalStage::Implementation
-                if injection.declares_stage_code_change_set_contract() =>
-            {
-                decode_stage5_code_change_set_for_contract(
-                    Some(return_record.source().payload()),
-                    &injection.delegated_return_correlation_line(),
-                    source_reference,
-                    injection.stage_code_change_contract_version().expect("검증된 코드 변경 지시"),
-                )
-                .map_err(|_| {
-                    DelegatedLifecycleError::LifecycleConflict(
-                        "prior accepted Stage 5 evidence cannot decode exactly",
-                    )
+            CanonicalStage::Implementation | CanonicalStage::Correction
+                if injection.declares_stage_code_change_set_contract() => {
+                super::code_change_evidence::decode_return(&injection, &records.iter().collect::<Vec<_>>(),
+                    return_record.source().payload(), source_reference).map_err(|_| {
+                    DelegatedLifecycleError::LifecycleConflict("이전에 채택한 코드 근거를 정확히 해석할 수 없습니다")
                 })?;
             }
             CanonicalStage::Review if injection.declares_stage_review_finding_set_contract() => {
@@ -3543,23 +3585,6 @@ fn validate_accepted_report_evidence(
                         "prior accepted Stage 6 evidence cannot decode exactly",
                     )
                 })?;
-            }
-            CanonicalStage::Correction if injection.declares_stage_code_change_set_contract() => {
-                decode_stage7_work_input_v1(injection.stage_work_input())
-                    .and_then(|work_input| {
-                        decode_stage7_code_change_set_for_contract(
-                            Some(return_record.source().payload()),
-                            &injection.delegated_return_correlation_line(),
-                            source_reference,
-                            work_input.correction_source(),
-                            injection.stage_code_change_contract_version().expect("검증된 코드 변경 지시"),
-                        )
-                    })
-                    .map_err(|_| {
-                        DelegatedLifecycleError::LifecycleConflict(
-                            "prior accepted Stage 7 evidence cannot decode exactly",
-                        )
-                    })?;
             }
             CanonicalStage::Implementation
             | CanonicalStage::Review
@@ -4461,6 +4486,10 @@ fn validate_persisted_delegated_judgment(
             "delegated judgment does not consume only its exact raw return",
         )
     })?;
+    if reservation.injection().stage_code_change_contract_version()
+        == Some(ody_domain::project_report::StageCodeChangeVersion::V3) {
+        validate_typed_judgment_with_evidence(result, action.kind(), action.next(), prior)?;
+    }
     let delegated_stage = reservation.injection().attempt().stage();
     if delegated_stage == CanonicalStage::Verification
         || delegated_stage == CanonicalStage::ReportClose

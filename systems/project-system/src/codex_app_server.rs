@@ -152,7 +152,7 @@ fn select_turn_items(
 #[cfg(test)]
 mod tests;
 
-/// Observes one exact interrupted worker turn; it does not establish tool completion.
+/// Observes one exact interrupted or failed worker turn, without proving tool completion.
 pub fn read_interrupted_turn(
     thread_id: &str,
     parent_id: &str,
@@ -170,7 +170,7 @@ pub fn read_interrupted_turn(
     select_interrupted_turn(&result, thread_id, parent_id, turn_id)
 }
 
-/// Selects only public identity and interruption fields from an actual provider response.
+/// Selects public identity and terminal failure/interruption fields from a provider response.
 pub fn select_interrupted_turn(
     result: &Value,
     thread_id: &str,
@@ -185,7 +185,7 @@ pub fn select_interrupted_turn(
     {
         return Err("interrupted worker differs from its 원래 상위 담당 and identity".into());
     }
-    if !matches!(thread["status"]["type"].as_str(), Some("notLoaded" | "idle")) {
+    if !matches!(thread["status"]["type"].as_str(), Some("notLoaded" | "idle" | "systemError")) {
         return Ok(None);
     }
     let turns = thread["turns"].as_array().ok_or("worker snapshot lacks turns")?;
@@ -197,7 +197,12 @@ pub fn select_interrupted_turn(
     let [(index, turn)] = matching.as_slice() else {
         return Err("중단된 턴 is absent or ambiguous".into());
     };
-    if *index + 1 != turns.len() || turn["status"] != "interrupted" {
+    let stopped = match turn["status"].as_str() {
+        Some("interrupted") => thread["status"]["type"] != "systemError",
+        Some("failed") => true,
+        _ => false,
+    };
+    if *index + 1 != turns.len() || !stopped {
         return Ok(None);
     }
     let mut observed = (*turn).clone();

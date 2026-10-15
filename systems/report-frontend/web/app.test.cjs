@@ -30,7 +30,7 @@ function loadFrontend() {
     state = { evidenceFocus: null };
     globalThis.consumer = { validateDirectionalSegments, buildReportIndex, renderIntegrity,
       stage8ReportDetails, renderStage8Matrix, renderStage, renderCycleResultPage,
-      renderChanges, validateNativeAttemptShape };
+      renderChanges, renderCodeSupplement, validateNativeAttemptShape };
   })();`), context, { filename: file });
   return { ...context.consumer, root };
 }
@@ -294,3 +294,25 @@ if (process.env.ODY_CASE14_REPORT) {
     assert.ok(fs.readFileSync(process.env.ODY_CASE14_REPORT).equals(bytes));
   });
 }
+
+
+test("Case12 supplemental hunks retain source identity, original limitation and text escaping", () => {
+  const frontend = loadFrontend();
+  const original = { path: "content.rs", change_kind: "modified", before_sha256: "a".repeat(64), after_sha256: "b".repeat(64),
+    hunks: [], diff_unavailable_reason: { code: "exceeds-return-bound", detail: "original" } };
+  const reference = { payload_sha256: "c".repeat(64) };
+  const supplemental = { availability: "available", source_payload_sha256: reference.payload_sha256, notice: "보완 자료 · 원본 보존",
+    files: [{ ...original, diff_unavailable_reason: null, hunks: [{ old_start: 1, old_count: 1, new_start: 1, new_count: 1,
+      lines: [{ kind: "deletion", old_line: 1, new_line: null, text: "old" },
+        { kind: "addition", old_line: null, new_line: 1, text: "<script>exact code</script>" }] }] }] };
+  frontend.renderCodeSupplement(frontend.root, original, reference, supplemental);
+  assert.equal(descendants(frontend.root).filter(node => node.className?.startsWith("code-line code-line-")).length, 2);
+  assert.ok(descendants(frontend.root).some(node => node.tag === "code" && node.textContent === "<script>exact code</script>"));
+  assert.deepEqual(original.hunks, []);
+  assert.equal(original.diff_unavailable_reason.code, "exceeds-return-bound");
+  for (const bad of [{ ...supplemental, source_payload_sha256: "d".repeat(64) },
+    { ...supplemental, files: [{ ...supplemental.files[0], after_sha256: "wrong" }] },
+    { availability: "unavailable", reason: "missing" }]) {
+    assert.throws(() => frontend.renderCodeSupplement(frontend.root, original, reference, bad));
+  }
+});

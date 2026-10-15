@@ -35,7 +35,7 @@ pub fn requires_mode(input: &CodexHookInput) -> bool {
 /// Selected from the installed association, never from an agent's claimed role or cwd.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorkspaceMode {
-    /// Ody maintenance, excluding the complete project subtree. Host permissions still apply.
+    /// Ody maintenance, with read-only project access. Host permissions still apply.
     Maintenance,
     /// Project work, with a read-only exception for common documents.
     WorkCycle,
@@ -90,7 +90,9 @@ pub fn pre(
             CodexHookResponse::DenyPreTool { reason: notice.to_owned() }.with_notice(notice),
         );
     }
-    let scope = Scope { bootstrap_root, project_root, mode, evidence_files, evidence_read_files, runtime_directories, is_verification_delegate };
+    let (skill_roots, plugin_cache) = skill_locations(bootstrap_root);
+    let cargo = installed_cargo_path();
+    let scope = Scope { bootstrap_root, project_root, mode, evidence_files, evidence_read_files, runtime_directories, is_verification_delegate, skill_roots, plugin_cache, cargo };
     let cwd = input.working_directory().unwrap_or(bootstrap_root);
     let result = if tool.tool_name == "apply_patch" {
         patch_targets(tool.input)
@@ -114,9 +116,9 @@ pub fn pre(
     result.err().map(|reason| {
         let allowed = match mode {
             WorkspaceMode::Maintenance => {
-                "project/를 제외한 Ody 유지보수 영역(외부 조사 포함, 쓰기는 기존 실행 권한 적용)"
+                "Ody 유지보수 영역(외부 조사 포함)과 project/ 읽기. 프로젝트 쓰기·실행은 허용하지 않으며 외부 쓰기는 기존 실행 권한 적용"
             }
-            WorkspaceMode::WorkCycle => "project/ 이하의 프로젝트 작업, 공통 문서·정식 검사 근거 읽기, 현재 루트의 공식 문서 패치",
+            WorkspaceMode::WorkCycle => "project/ 이하의 프로젝트 작업, Ody DB·공통 문서·정식 검사 근거 읽기, 현재 root의 공식 문서 patch. DB 쓰기는 Ody 정식 저장 경로만 허용",
         };
         let mut notice = format!(
             "[Ody · {}] 경로 접근 거부: {reason}. 허용 범위: {allowed}. 모드를 자동 전환하지 않습니다.",
@@ -140,10 +142,19 @@ struct Scope<'a> {
     evidence_read_files: &'a [String],
     runtime_directories: &'a [String],
     is_verification_delegate: bool,
+    skill_roots: Vec<PathBuf>,
+    plugin_cache: Option<PathBuf>,
+    cargo: Option<PathBuf>,
 }
 
 impl Scope<'_> {
     fn check(&self, cwd: &Path, text: &str, read: bool) -> Result<PathBuf, String> {
+        let path = resolve(cwd, text)?;
+        if !read && (ody_database(self.bootstrap_root, &path)
+            || ody_database(self.bootstrap_root, &cwd.join(text)))
+        {
+            return Err(format!("Ody DB는 두 모드 모두 조회만 허용하며 쓰기는 Ody가 수행합니다: {}. SQL 조회 형식: sqlite3 -readonly -safe -init /dev/null <DB> '<SQL>'", path.display()));
+        }
         if self.mode == WorkspaceMode::WorkCycle && (read || self.is_verification_delegate)
             && super::product_effect::is_declared_runtime_path(
                 cwd, self.bootstrap_root, self.runtime_directories, text,
@@ -151,11 +162,12 @@ impl Scope<'_> {
         {
             return resolve(cwd, text);
         }
-        let path = resolve(cwd, text)?;
         let allowed = match self.mode {
-            WorkspaceMode::Maintenance => !path.starts_with(self.project_root),
+            WorkspaceMode::Maintenance => read || !path.starts_with(self.project_root),
             WorkspaceMode::WorkCycle => {
                 path.starts_with(self.project_root)
+                    || read && ody_database(self.bootstrap_root, &path)
+                    || read && self.skill_resource(cwd, text, &path)
                     || read
                         && path.starts_with(self.bootstrap_root)
                         && (super::product_effect::is_declared_evidence_read(
@@ -174,14 +186,40 @@ impl Scope<'_> {
         if allowed { Ok(path) } else { Err(path.display().to_string()) }
     }
 
+    fn skill_resource(&self, cwd: &Path, text: &str, resolved: &Path) -> bool {
+        let supplied = Path::new(text);
+        let supplied = if supplied.is_absolute() { supplied.to_path_buf() } else { cwd.join(supplied) };
+        // Use the registered location to identify a skill, then keep its resolved resources
+        // inside that one package. A linked skill folder is valid; a linked-out file is not.
+        for candidate in [&supplied, resolved] {
+            for package in candidate.ancestors() {
+                let installed = self.skill_roots.iter().any(|root| skill_relative(package, root).is_some())
+                    || self.plugin_cache.as_ref().is_some_and(|cache| {
+                        skill_relative(package, cache).is_some_and(|parts| {
+                            parts.len() >= 5 && parts[3] == "skills"
+                        })
+                    });
+                if !installed { continue; }
+                let Ok(manifest) = std::fs::canonicalize(package.join("SKILL.md")) else { continue; };
+                let Ok(package) = std::fs::canonicalize(package) else { continue; };
+                if manifest.starts_with(&package) && manifest.is_file() && resolved.starts_with(&package)
+                    && (resolved.is_file() || resolved.is_dir())
+                { return true; }
+            }
+        }
+        false
+    }
+
     fn shell(&self, command: &str, cwd: &Path) -> Result<(), String> {
         let mut cwd = cwd.to_path_buf();
         let mut words = Vec::new();
-        for token in tokenize(command) {
+        let tokens = tokenize(command);
+        let fully_parsed = !tokens.iter().any(|token| matches!(token, Token::Unknown));
+        for token in tokens {
             match token {
                 Token::Word(word) => words.push(word),
                 Token::Separator => {
-                    self.command(&words, &mut cwd).map_err(|reason| format!(
+                    self.command(&words, &mut cwd, fully_parsed).map_err(|reason| format!(
                         "{reason}; 거부된 명령: {}; 적용 작업 디렉터리: {}",
                         words.first().map_or("", |word| word.value.as_str()), cwd.display(),
                     ))?;
@@ -191,13 +229,13 @@ impl Scope<'_> {
                 Token::Unknown => break,
             }
         }
-        self.command(&words, &mut cwd).map_err(|reason| format!(
+        self.command(&words, &mut cwd, fully_parsed).map_err(|reason| format!(
             "{reason}; 거부된 명령: {}; 적용 작업 디렉터리: {}",
             words.first().map_or("", |word| word.value.as_str()), cwd.display(),
         ))
     }
 
-    fn command(&self, words: &[Word], cwd: &mut PathBuf) -> Result<(), String> {
+    fn command(&self, words: &[Word], cwd: &mut PathBuf, fully_parsed: bool) -> Result<(), String> {
         // Redirections belong to the shell and use its cwd before cd/env/nested commands.
         // Consume them before command options, whose values cannot swallow a shell operator.
         let mut arguments = Vec::new();
@@ -214,23 +252,22 @@ impl Scope<'_> {
             redirects.push((word, target));
         }
         let words = arguments.as_slice();
-        let management_status = words.first().is_some_and(|word| word.literal
-            && matches!(word.value.as_str(), "git" | "/usr/bin/git"))
-            && words.get(1).is_some_and(|word| word.value == "status")
-            && words.iter().all(|word| word.literal)
-            && words.iter().position(|word| word.value == "--").is_some_and(|separator| {
-                separator >= 2 && separator + 1 < words.len()
-                    && words[2..separator].iter().all(|word| matches!(word.value.as_str(),
-                        "-s" | "--short" | "-b" | "--branch" | "--porcelain" | "--porcelain=v1" | "--porcelain=v2"))
-                    && words[separator + 1..].iter().all(|word|
-                        super::product_effect::exact_management_document_path(cwd, self.bootstrap_root, &word.value))
-            });
-        let read = management_status || words.iter().position(|word| !environment_assignment(&word.value)
-            && !matches!(word.value.as_str(), "env" | "command")).is_some_and(|position| {
+        // A narrow root Git read must not grant authority to an opaque shell tail.
+        let management_read = if fully_parsed {
+            management_git_read(words, cwd, self.bootstrap_root)
+        } else { None };
+        let executable_position = words.iter().position(|word| !environment_assignment(&word.value)
+            && !matches!(word.value.as_str(), "env" | "command"));
+        let sqlite_database = executable_position.and_then(|position| {
+            let name = Path::new(&words[position].value).file_name()?.to_str()?;
+            (name == "sqlite3").then(|| readonly_sqlite_database(&words[position + 1..])).flatten()
+        });
+        let read = management_read.is_some() || sqlite_database.is_some() || executable_position.is_some_and(|position| {
                 let name = Path::new(&words[position].value).file_name().and_then(|name| name.to_str()).unwrap_or("");
                 matches!(name, "cat" | "head" | "tail" | "wc" | "nl" | "rg" | "grep" | "sed" | "ls" | "stat" | "shasum")
-                    && !words[position + 1..].iter().any(|word| word.value == "-i"
-                        || word.value.starts_with("--in-place") || name == "sed" && word.value.starts_with("-i"))
+                    && read_only_reader(name, &words[position + 1..])
+                    && (self.mode == WorkspaceMode::Maintenance
+                        || !reader_follows_links(name, &words[position + 1..]))
             });
         for (word, target) in redirects {
             if !target.literal { continue; }
@@ -276,15 +313,21 @@ impl Scope<'_> {
         let args = &words[index + 1..];
         let name =
             Path::new(&executable.value).file_name().and_then(|name| name.to_str()).unwrap_or("");
+        // Python's value-free -B may precede -c. Stop at every other argument so
+        // -c after a module, script, or -- cannot enable the inline data exception.
+        let inline_option = args.iter().skip_while(|word| word.literal
+            && matches!(name, "python" | "python3") && word.value == "-B").next();
         let inline_interpreter = matches!(name, "python" | "python3" | "node" | "perl" | "ruby")
-            && args.first().is_some_and(|word| word.literal && matches!(word.value.as_str(), "-c" | "-e"));
+            && inline_option.is_some_and(|word| word.literal && matches!(word.value.as_str(), "-c" | "-e"));
         if name == "cd" {
             if let Some(target) = args
                 .iter()
                 .find(|word| !matches!(word.value.as_str(), "-L" | "-P" | "--"))
                 .filter(|word| word.literal)
             {
-                *cwd = self.check(cwd, &target.value, false)?;
+                // Changing the shell directory does not run the product. Every following
+                // command still checks its own read/write targets and effective cwd.
+                *cwd = self.check(cwd, &target.value, self.mode == WorkspaceMode::Maintenance)?;
                 return Ok(());
             }
         }
@@ -330,7 +373,13 @@ impl Scope<'_> {
                     continue;
                 };
                 if !target.is_empty() {
-                    command_cwd = self.check(&command_cwd, target, false)?;
+                    command_cwd = if management_read.is_some() {
+                        // The whole command already names only exact management documents.
+                        // This exception belongs to this Git read, never to the shell cwd.
+                        resolve(&command_cwd, target)?
+                    } else {
+                        self.check(&command_cwd, target, false)?
+                    };
                 }
                 directory_args.push(position);
             }
@@ -348,7 +397,16 @@ impl Scope<'_> {
         let mut options = true;
         let mut implicit_rg_pattern = None;
         for (position, word) in args.iter().enumerate() {
-            if management_status && position == 0 { continue; }
+            if let Some(database) = sqlite_database {
+                // SQL is data, not a path operand. SQLite enforces readonly and safe mode;
+                // shell redirects and the executable still follow their existing checks.
+                if position == database {
+                    self.check(&command_cwd, &word.value, true)?;
+                    targets += 1;
+                }
+                continue;
+            }
+            if management_read.is_some_and(|separator| position < separator) { continue; }
             if directory_args.contains(&position) {
                 continue;
             }
@@ -498,7 +556,15 @@ impl Scope<'_> {
                             target_cwd, self.bootstrap_root, self.evidence_files, value,
                         )?;
                     if !declared_output && !declared_parent {
-                        self.check(target_cwd, value, read)?;
+                        let path = self.check(target_cwd, value, read)?;
+                        // Bulk file operations can mutate a DB without naming the file.
+                        // This is a target check, never a cwd or mkdir restriction.
+                        if !read && matches!(name, "cp" | "mv" | "rm" | "rmdir" | "install"
+                            | "rsync" | "chmod" | "chown" | "ln")
+                            && ody_database_in_directory(self.bootstrap_root, &path)?
+                        {
+                            return Err(format!("Ody DB가 포함된 디렉터리는 직접 변경할 수 없습니다: {}", path.display()));
+                        }
                     }
                     targets += 1;
                 }
@@ -517,6 +583,16 @@ impl Scope<'_> {
                     self.check(cwd, &executable.value, false)?;
                 }
             }
+        } else if executable.literal && self.cargo.as_ref().is_some_and(|cargo|
+            Path::new(&executable.value) == cargo && cargo.is_file())
+        {
+            // Cargo's registered entrypoint may resolve to rustup. Preserve the invoked
+            // cargo name so classify_cargo and the existing actor/stage gate still apply.
+            // This grants no read/write access to the proxy or to its parent directory.
+            let path = resolve(cwd, &executable.value)?;
+            if self.mode == WorkspaceMode::Maintenance || path.starts_with(self.bootstrap_root) {
+                self.check(cwd, &executable.value, false)?;
+            }
         // Other system executables retain their existing rules; repository executables are targets.
         } else if executable.literal
             && executable.value.contains('/')
@@ -532,10 +608,231 @@ impl Scope<'_> {
                 return Err(workdir.display().to_string());
             }
         } else {
-            self.check(&command_cwd, ".", false)?;
+            self.check(&command_cwd, ".", self.mode == WorkspaceMode::Maintenance && read)?;
         }
         Ok(())
     }
+}
+
+/// Only explicit management-document reads can select the Bootstrap Git root.
+/// The returned separator is in `words` (including git), while command operands
+/// are indexed after git. No configuration injection, revisions or output files.
+fn management_git_read(words: &[Word], cwd: &Path, root: &Path) -> Option<usize> {
+    if !words.iter().all(|word| word.literal)
+        || !matches!(words.first()?.value.as_str(), "git" | "/usr/bin/git")
+    { return None; }
+    let mut position = 1;
+    let mut git_cwd = cwd.to_path_buf();
+    while let Some(option) = words.get(position) {
+        if option.value == "--no-pager" { position += 1; continue; }
+        let target = if option.value == "-C" {
+            position += 1;
+            words.get(position)?.value.as_str()
+        } else if let Some(target) = option.value.strip_prefix("-C") {
+            target
+        } else { break; };
+        if !target.is_empty() {
+            let supplied = Path::new(target);
+            let candidate = if supplied.is_absolute() { supplied.to_path_buf() } else { git_cwd.join(supplied) };
+            let mut exact = PathBuf::new();
+            for component in candidate.components() {
+                match component {
+                    Component::ParentDir => { exact.pop(); }
+                    Component::CurDir => {}
+                    _ => {
+                        exact.push(component.as_os_str());
+                        if std::fs::symlink_metadata(&exact).is_ok_and(|m| m.file_type().is_symlink()) {
+                            return None;
+                        }
+                    }
+                }
+            }
+            if exact != root || !exact.is_dir() { return None; }
+            git_cwd = exact;
+        }
+        position += 1;
+    }
+    if git_cwd != root { return None; }
+    let command = words.get(position)?.value.as_str();
+    let separator = words.iter().position(|word| word.value == "--")?;
+    if separator <= position || separator + 1 == words.len() { return None; }
+    let options = &words[position + 1..separator];
+    let allowed = match command {
+        "status" => options.iter().all(|word| matches!(word.value.as_str(),
+            "-s" | "--short" | "-b" | "--branch" | "--porcelain" | "--porcelain=v1" | "--porcelain=v2")),
+        "diff" => options.iter().all(|word| matches!(word.value.as_str(),
+            "--check" | "--no-ext-diff" | "--no-textconv" | "--stat" | "--name-only"
+                | "--name-status" | "--cached" | "--staged" | "--exit-code" | "--no-color"))
+            && (options.iter().any(|word| word.value == "--check")
+                || ["--no-ext-diff", "--no-textconv"].iter().all(|flag|
+                    options.iter().any(|word| word.value == *flag))),
+        _ => false,
+    };
+    (allowed && words[separator + 1..].iter().all(|word|
+        super::product_effect::exact_management_document_path(&git_cwd, root, &word.value)))
+        .then_some(separator)
+}
+
+/// Ody-owned databases, including SQLite's sidecars, are never direct tool write targets.
+/// Verification runtime databases belong to the product test, not to Ody's records.
+fn ody_database(root: &Path, path: &Path) -> bool {
+    let Ok(relative) = path.strip_prefix(root.join(".xavi")) else { return false; };
+    if relative.starts_with("validation") { return false; }
+    let Some(name) = relative.file_name().and_then(|name| name.to_str()) else { return false; };
+    let name = ["-wal", "-shm", "-journal"].iter()
+        .find_map(|suffix| name.strip_suffix(suffix)).unwrap_or(name);
+    matches!(Path::new(name).extension().and_then(|extension| extension.to_str()),
+        Some("sqlite3" | "sqlite" | "db"))
+}
+
+/// Only inspect the Ody storage intersecting a bulk file-operation target. Do not
+/// follow directory links or traverse unrelated repository/product/runtime trees.
+fn ody_database_in_directory(root: &Path, path: &Path) -> Result<bool, String> {
+    let storage = root.join(".xavi");
+    let start = if storage.starts_with(path) { storage.clone() }
+        else if path.starts_with(&storage) { path.to_owned() }
+        else { return Ok(false); };
+    let mut pending = vec![start];
+    while let Some(directory) = pending.pop() {
+        if directory.starts_with(storage.join("validation")) { continue; }
+        let entries = match std::fs::read_dir(&directory) {
+            Ok(entries) => entries,
+            Err(error) if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => continue,
+            Err(error) => return Err(format!("Ody DB 보호 대상 확인 실패: {}: {error}", directory.display())),
+        };
+        for entry in entries {
+            let entry = entry.map_err(|error| error.to_string())?;
+            let child = entry.path();
+            if ody_database(root, &child) { return Ok(true); }
+            if entry.file_type().map_err(|error| error.to_string())?.is_dir() {
+                pending.push(child);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Recognize one noninteractive query with native SQLite read and I/O guards.
+/// Disable startup scripts, which run before safe mode. SQL remains SQLite's data.
+fn readonly_sqlite_database(args: &[Word]) -> Option<usize> {
+    if args.iter().any(|word| !word.literal) { return None; }
+    let mut readonly = false;
+    let mut safe = false;
+    let mut empty_init = false;
+    let mut database = 0;
+    while let Some(option) = args.get(database).filter(|word| word.value.starts_with('-')) {
+        let option = option.value.strip_prefix("--").or_else(|| option.value.strip_prefix('-'))?;
+        match option {
+            "readonly" => readonly = true,
+            "safe" => safe = true,
+            "init" if args.get(database + 1)?.value == "/dev/null" => {
+                empty_init = true;
+                database += 1;
+            },
+            "batch" | "bail" | "header" | "noheader" | "json" | "line" | "list"
+                | "column" | "csv" | "tabs" | "table" | "box" | "quote" => {},
+            _ => return None,
+        }
+        database += 1;
+    }
+    let query = args.get(database + 1)?;
+    // SQLite also parses options after the database, so this must really be SQL/data.
+    (readonly && safe && empty_init && args.len() == database + 2
+        && !query.value.trim().is_empty() && !query.value.starts_with('-'))
+        .then_some(database)
+}
+
+/// Explicit link following can leave a permitted skill directory while reading it.
+fn reader_follows_links(name: &str, args: &[Word]) -> bool {
+    if !matches!(name, "rg" | "grep" | "ls") { return false; }
+    let mut args = args.iter();
+    while let Some(word) = args.next() {
+        let value = word.value.as_str();
+        if value == "--" { break; }
+        if matches!((name, value), ("rg", "--follow") | ("grep", "--dereference-recursive")
+            | ("ls", "--dereference")) {
+            return true;
+        }
+        // Patterns and option values are data, including a pattern spelled --follow or -L.
+        if matches!(value, "--regexp" | "--file" | "--glob" | "--iglob" | "--type"
+            | "--type-not" | "--encoding" | "--max-count" | "--after-context"
+            | "--before-context" | "--context" | "--max-columns" | "--threads"
+            | "--directories" | "--devices" | "--label")
+        {
+            args.next();
+        } else if value.starts_with('-') && !value.starts_with("--") {
+            let mut flags = value[1..].chars();
+            while let Some(flag) = flags.next() {
+                if matches!(name, "rg" | "ls") && flag == 'L' || name == "grep" && matches!(flag, 'R' | 'S') {
+                    return true;
+                }
+                if matches!(name, "rg" | "grep") && matches!(flag, 'e' | 'f' | 'm' | 'A' | 'B' | 'C')
+                    || name == "rg" && matches!(flag, 'g' | 't' | 'T' | 'M' | 'j')
+                    || name == "grep" && matches!(flag, 'D' | 'd')
+                {
+                    if flags.next().is_none() { args.next(); }
+                    break;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Reading exceptions must not authorize writes or execution through reader options.
+/// Arbitrary interpreter bodies remain outside this parser.
+fn read_only_reader(name: &str, args: &[Word]) -> bool {
+    if name == "rg" {
+        return !args.iter().take_while(|word| word.value != "--").any(|word| {
+            matches!(word.value.as_str(), "--pre" | "--hostname-bin")
+                || word.value.starts_with("--pre=") || word.value.starts_with("--hostname-bin=")
+        });
+    }
+    if name != "sed" {
+        return true;
+    }
+    // Recognize line-printing scripts, including -e forms, without interpreting arbitrary
+    // sed programs (which can contain w/e commands or execute a supplied script file).
+    let print_script = |script: &str| {
+        !script.trim().is_empty() && script.split([';', '\n']).all(|statement| {
+            let statement = statement.trim();
+            statement.is_empty() || statement.strip_suffix('p').is_some_and(|address| {
+                address.bytes().all(|byte| byte.is_ascii_digit()
+                    || byte.is_ascii_whitespace() || matches!(byte, b',' | b'$' | b'!'))
+            })
+        })
+    };
+    let mut options = true;
+    let mut expect_script = false;
+    let mut saw_script = false;
+    for word in args {
+        if !word.literal { return false; }
+        let value = word.value.as_str();
+        if expect_script {
+            if !print_script(value) { return false; }
+            expect_script = false;
+            saw_script = true;
+        } else if options && value == "--" {
+            options = false;
+        } else if options && matches!(value, "-e" | "--expression") {
+            expect_script = true;
+        } else if options && (value.starts_with("-e") || value.starts_with("--expression=")) {
+            let script = value.strip_prefix("--expression=").unwrap_or(&value[2..]);
+            if !print_script(script) { return false; }
+            saw_script = true;
+        } else if options && (matches!(value, "--quiet" | "--silent" | "--regexp-extended" | "--unbuffered")
+            || value.starts_with('-') && value.len() > 1
+                && value[1..].bytes().all(|byte| matches!(byte, b'n' | b'E' | b'r' | b'u')))
+        {
+            continue;
+        } else if options && value.starts_with('-') && value != "-" {
+            return false;
+        } else if !saw_script {
+            if !print_script(value) { return false; }
+            saw_script = true;
+        }
+    }
+    saw_script && !expect_script
 }
 
 fn verification_browser(text: &str) -> bool {
@@ -564,6 +861,33 @@ fn environment_assignment(value: &str) -> bool {
     value.split_once('=').is_some_and(|(name, _)| {
         !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
     })
+}
+
+fn skill_locations(bootstrap_root: &Path) -> (Vec<PathBuf>, Option<PathBuf>) {
+    let home = std::env::var_os("HOME").map(PathBuf::from).filter(|path| path.is_absolute());
+    let codex_home = std::env::var_os("CODEX_HOME").map(PathBuf::from)
+        .or_else(|| home.as_ref().map(|path| path.join(".codex")))
+        .filter(|path| path.is_absolute());
+    let mut roots = vec![bootstrap_root.join(".agents/skills"),
+        bootstrap_root.join(".codex/skills"), PathBuf::from("/etc/codex/skills")];
+    if let Some(home) = home { roots.push(home.join(".agents/skills")); }
+    if let Some(home) = &codex_home { roots.push(home.join("skills")); }
+    (roots, codex_home.map(|home| home.join("plugins/cache")))
+}
+
+fn skill_relative<'a>(path: &'a Path, root: &Path) -> Option<Vec<&'a std::ffi::OsStr>> {
+    let relative = path.strip_prefix(root).ok()?;
+    let parts = relative.components().map(|component| match component {
+        Component::Normal(part) => Some(part),
+        _ => None,
+    }).collect::<Option<Vec<_>>>()?;
+    (!parts.is_empty()).then_some(parts)
+}
+
+fn installed_cargo_path() -> Option<PathBuf> {
+    std::env::var_os("CARGO_HOME").map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cargo")))
+        .filter(|path| path.is_absolute()).map(|path| path.join("bin/cargo"))
 }
 
 fn explicit_path(value: &str) -> bool {
@@ -622,6 +946,217 @@ fn resolve(cwd: &Path, text: &str) -> Result<PathBuf, String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn case17_management_diff_and_json_sql_preserve_scope() {
+        let temp = std::env::temp_dir().join(format!("ody-case17-scope-{}", std::process::id()));
+        std::fs::create_dir_all(temp.join("project")).unwrap();
+        std::fs::create_dir_all(temp.join("ody_doc")).unwrap();
+        std::fs::create_dir_all(temp.join(".xavi")).unwrap();
+        let root = std::fs::canonicalize(&temp).unwrap();
+        let project = root.join("project");
+        std::fs::write(root.join("starter.md"), "original").unwrap();
+        std::fs::write(root.join("ody_doc/03_defects_and_cases.md"), "original").unwrap();
+        let admitted = |command: &str, cwd: &Path, mode| {
+            let input = CodexHookInput::parse(serde_json::to_vec(&json!({
+                "session_id":"s", "turn_id":"t", "hook_event_name":"PreToolUse",
+                "tool_name":"Bash", "tool_use_id":"case17-read", "cwd":cwd,
+                "tool_input":{"command":command},
+            })).unwrap()).unwrap();
+            pre(&input, &root, &project, mode, &[], &[], &[], false).is_none()
+        };
+        for command in [
+            "git diff --check -- starter.md ody_doc/03_defects_and_cases.md",
+            r#"git diff --check -- "starter.md""#,
+            "git diff --check -- starter.md && cat starter.md",
+            "git diff --no-ext-diff --no-textconv -- starter.md",
+            "git status --short -- starter.md",
+        ] {
+            assert!(admitted(command, &root, WorkspaceMode::WorkCycle), "{command}");
+            assert!(admitted(&format!("git -C .. {}", command.strip_prefix("git ").unwrap()),
+                &project, WorkspaceMode::WorkCycle), "{command}");
+        }
+        for command in [
+            "git diff --check", "git diff -- starter.md",
+            r#"git diff --check -- "starter\.md""#,
+            "git diff --ext-diff --check -- starter.md",
+            "git diff --textconv --check -- starter.md",
+            "git -c core.fsmonitor=helper diff --check -- starter.md",
+            "git diff --check --output=out -- starter.md",
+            "git diff --check -- starter.md systems/file.rs",
+            "git diff --check -- ody_doc/../starter.md",
+            "git diff --check -- starter.md > starter.md",
+            "git diff --check -- starter.md && touch source.rs",
+            "git diff --check -- starter.md && { touch source.rs; }",
+            "sh -c 'git diff --check -- starter.md && { touch source.rs; }'",
+            "git -C project -C .. diff --check -- starter.md",
+        ] {
+            assert!(!admitted(command, &root, WorkspaceMode::WorkCycle), "{command}");
+        }
+        assert!(!admitted("git -C .. diff --check -- starter.md", &project, WorkspaceMode::Maintenance));
+        let sql = "sqlite3 -readonly -safe -init /dev/null -json .xavi/development_trace.sqlite3";
+        for mode in [WorkspaceMode::WorkCycle, WorkspaceMode::Maintenance] {
+            assert!(admitted(&format!("{sql} \"SELECT json_extract(body,'$.tool_name') FROM development_trace_entries;\""), &root, mode));
+            for query in ["SELECT '$HOME'", "SELECT '${NAME}'", "SELECT '$(touch unexpected)'", "SELECT '`touch unexpected`'"] {
+                assert!(!admitted(&format!("{sql} \"{query}\""), &root, mode), "{query}");
+            }
+            assert!(!admitted("sqlite3 -readonly .xavi/development_trace.sqlite3 'SELECT 1'", &root, mode));
+            assert!(!admitted(&format!("{sql} 'SELECT 1' > .xavi/development_trace.sqlite3-wal"), &root, mode));
+        }
+        #[cfg(unix)] {
+            std::os::unix::fs::symlink(&root, root.join("project/alias")).unwrap();
+            assert!(!admitted("git -C project/alias diff --check -- starter.md", &root, WorkspaceMode::WorkCycle));
+        }
+        assert_eq!(std::fs::read_to_string(root.join("starter.md")).unwrap(), "original");
+        std::fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[test]
+    fn case9_installed_skills_are_readable_without_external_write_or_execution() {
+        let temp = std::env::temp_dir().join(format!("ody-case9-skills-{}", std::process::id()));
+        let bootstrap = temp.join("bootstrap");
+        let skills = temp.join("codex/skills");
+        let cache = temp.join("codex/plugins/cache");
+        let system = skills.join(".system/openai-docs");
+        let plugin = cache.join("curated/example/1.0/skills/example");
+        std::fs::create_dir_all(bootstrap.join("project")).unwrap();
+        for package in [&system, &plugin] {
+            std::fs::create_dir_all(package.join("references")).unwrap();
+            std::fs::write(package.join("SKILL.md"), "# Skill\n").unwrap();
+            std::fs::write(package.join("references/read.md"), "reference\n").unwrap();
+        }
+        let bootstrap = std::fs::canonicalize(bootstrap).unwrap();
+        let project = bootstrap.join("project");
+        let scope = Scope { bootstrap_root: &bootstrap, project_root: &project,
+            mode: WorkspaceMode::WorkCycle, evidence_files: &[], evidence_read_files: &[],
+            runtime_directories: &[], is_verification_delegate: false,
+            skill_roots: vec![skills.clone()], plugin_cache: Some(cache.clone()), cargo: None };
+        for package in [&system, &plugin] {
+            for tail in [format!("wc -c -l '{}/SKILL.md'", package.display()),
+                format!("cat '{}/SKILL.md'", package.display()),
+                format!("sed -n '1,20p' '{}/references/read.md'", package.display()),
+                format!("rg -i needle '{}/SKILL.md'", package.display()),
+                format!("ls '{}'", package.display())] {
+                let command = format!("cd -- '{}' && {tail}", project.display());
+                assert!(scope.shell(&command, &bootstrap).is_ok(), "{command}");
+            }
+            for tail in [format!("touch '{}/SKILL.md'", package.display()),
+                format!("echo changed > '{}/SKILL.md'", package.display()),
+                format!("cat '{}/SKILL.md' && touch '{}/SKILL.md'", package.display(), package.display()),
+                format!("sed -n '1p;w {}/copy.md' '{}/SKILL.md'", package.display(), package.display()),
+                format!("rg --pre helper needle '{}/SKILL.md'", package.display()),
+                format!("python3 '{}/script.py'", package.display())] {
+                assert!(scope.shell(&tail, &project).is_err(), "{tail}");
+            }
+        }
+        let outside = temp.join("codex/config.toml");
+        std::fs::write(&outside, "private").unwrap();
+        for path in [&outside, &skills.join("loose.md"), &cache.join("curated/example/1.0/README.md")] {
+            assert!(scope.shell(&format!("cat '{}'", path.display()), &project).is_err());
+        }
+        #[cfg(unix)] {
+            std::os::unix::fs::symlink(&outside, system.join("references/outside.md")).unwrap();
+            assert!(scope.shell(&format!("cat '{}/references/outside.md'", system.display()), &project).is_err());
+        }
+        std::fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[test]
+    fn case9_skill_directory_reads_do_not_follow_external_resource_links() {
+        let temp = std::env::temp_dir().join(format!("ody-case9-skill-links-{}", std::process::id()));
+        std::fs::create_dir_all(temp.join("bootstrap/project")).unwrap();
+        let temp = std::fs::canonicalize(temp).unwrap();
+        let bootstrap = temp.join("bootstrap");
+        let project = bootstrap.join("project");
+        let skill = bootstrap.join(".agents/skills/example");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(skill.join("SKILL.md"), "# Skill\n").unwrap();
+        let outside = temp.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("config.dat"), "scope-probe-marker\n").unwrap();
+        #[cfg(unix)] std::os::unix::fs::symlink(&outside, skill.join("references")).unwrap();
+        let admitted = |tail: &str, mode| {
+            let input = CodexHookInput::parse(serde_json::to_vec(&json!({
+                "session_id":"s", "turn_id":"t", "hook_event_name":"PreToolUse",
+                "tool_name":"Bash", "tool_use_id":"case9-links", "cwd":project,
+                "tool_input":{"command":tail},
+            })).unwrap()).unwrap();
+            pre(&input, &bootstrap, &project, mode, &[], &[], &[], false).is_none()
+        };
+        for reader in ["rg -i marker", "rg --no-follow marker", "ls -R"] {
+            assert!(admitted(&format!("{reader} '{}'", skill.display()), WorkspaceMode::WorkCycle));
+        }
+        for reader in ["rg -eL", "rg --regexp --follow", "grep -eR", "grep -e --dereference-recursive"] {
+            assert!(admitted(&format!("{reader} '{}'", skill.display()), WorkspaceMode::WorkCycle));
+        }
+        for flags in ["rg --follow", "rg -iL", "grep -R", "grep -RS", "grep --dereference-recursive"] {
+            let command = format!("{flags} marker '{}'", skill.display());
+            assert!(!admitted(&command, WorkspaceMode::WorkCycle), "{command}");
+            assert!(admitted(&command, WorkspaceMode::Maintenance), "maintenance: {command}");
+            assert!(admitted(&format!("{flags} marker ."), WorkspaceMode::WorkCycle));
+        }
+        for flags in ["ls -RL", "ls -AL", "ls --dereference -R"] {
+            assert!(!admitted(&format!("{flags} '{}'", skill.display()), WorkspaceMode::WorkCycle));
+            assert!(admitted(&format!("{flags} '{}'", skill.display()), WorkspaceMode::Maintenance));
+            assert!(admitted(&format!("{flags} ."), WorkspaceMode::WorkCycle));
+        }
+        #[cfg(unix)] {
+            assert!(!admitted(&format!("cat '{}/references/config.dat'", skill.display()), WorkspaceMode::WorkCycle));
+            let linked = bootstrap.join(".agents/skills/linked");
+            let package = temp.join("registered-package");
+            std::fs::create_dir_all(&package).unwrap();
+            std::fs::write(package.join("SKILL.md"), "# Linked skill\n").unwrap();
+            std::fs::write(package.join("reference.dat"), "reference\n").unwrap();
+            std::os::unix::fs::symlink(&package, &linked).unwrap();
+            assert!(admitted(&format!("cat '{}/reference.dat'", linked.display()), WorkspaceMode::WorkCycle));
+        }
+        std::fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[test]
+    fn case10_cargo_proxy_is_an_execution_tool_not_an_external_work_file() {
+        let temp = std::env::temp_dir().join(format!("ody-case10-cargo-{}", std::process::id()));
+        std::fs::create_dir_all(temp.join("bootstrap/project")).unwrap();
+        std::fs::create_dir_all(temp.join("cargo/bin")).unwrap();
+        let temp = std::fs::canonicalize(temp).unwrap();
+        let bootstrap = temp.join("bootstrap");
+        let project = bootstrap.join("project");
+        let cargo = temp.join("cargo/bin/cargo");
+        let rustup = temp.join("cargo/bin/rustup");
+        std::fs::write(&rustup, "fixture; never executed").unwrap();
+        #[cfg(unix)] std::os::unix::fs::symlink(&rustup, &cargo).unwrap();
+        #[cfg(not(unix))] std::fs::copy(&rustup, &cargo).unwrap();
+        let mut scope = Scope { bootstrap_root: &bootstrap, project_root: &project,
+            mode: WorkspaceMode::WorkCycle, evidence_files: &[], evidence_read_files: &[],
+            runtime_directories: &[], is_verification_delegate: false,
+            skill_roots: vec![], plugin_cache: None, cargo: Some(cargo.clone()) };
+        use ody_application::services::control_boundary_service::ProductEffect;
+        for (subcommand, effect) in [("test --locked --lib", ProductEffect::Verification),
+            ("build --release", ProductEffect::BuildOrRun), ("fmt --check", ProductEffect::Verification)] {
+            let command = format!("'{}' {subcommand}", cargo.display());
+            assert!(scope.shell(&command, &project).is_ok());
+            let input = CodexHookInput::parse(serde_json::to_vec(&json!({
+                "session_id":"s", "turn_id":"t", "hook_event_name":"PreToolUse",
+                "tool_name":"Bash", "tool_use_id":"case10", "cwd":project,
+                "tool_input":{"command":command},
+            })).unwrap()).unwrap();
+            assert!(matches!(super::super::product_effect::classify(&input, &bootstrap, &project),
+                super::super::product_effect::ProductEffectObservation::Known(effects)
+                    if effects.len() == 1 && effects.contains(&effect)));
+        }
+        for command in [format!("'{}' run stable cargo test", rustup.display()),
+            format!("cat '{}'", cargo.display()), format!("touch '{}'", cargo.display()),
+            format!("'{}' test --manifest-path ../Cargo.toml", cargo.display()),
+            format!("'{}' test > ../result.txt", cargo.display()),
+            format!("'{}' test && touch ../source.rs", cargo.display())] {
+            assert!(scope.shell(&command, &project).is_err(), "{command}");
+        }
+        assert!(scope.shell(&format!("'{}' test", cargo.display()), &bootstrap).is_err());
+        scope.mode = WorkspaceMode::Maintenance;
+        assert!(scope.shell(&format!("'{}' test", cargo.display()), &project).is_err());
+        assert!(scope.shell(&format!("'{}' test", cargo.display()), &bootstrap).is_ok());
+        std::fs::remove_dir_all(temp).unwrap();
+    }
 
     #[test]
     fn case4_history_is_readable_without_granting_old_or_undeclared_writes() {
@@ -807,6 +1342,57 @@ mod tests {
     }
 
     #[test]
+    fn case8_python_bytecode_option_preserves_data_and_path_boundaries() {
+        let root = std::env::temp_dir().join(format!("ody-case8-scope-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("project")).unwrap();
+        let root = std::fs::canonicalize(root).unwrap();
+        let project = root.join("project");
+        let invoke = |mode, cwd: &Path, command: String| {
+            let event = CodexHookInput::parse(serde_json::to_vec(&json!({
+                "session_id":"s", "turn_id":"t", "hook_event_name":"PreToolUse",
+                "tool_name":"Bash", "tool_use_id":"case8", "cwd":cwd,
+                "tool_input":{"command":command},
+            })).unwrap()).unwrap();
+            pre(&event, &root, &project, mode, &[], &[], &[], false)
+        };
+        let replacements = json!({"ody_doc/03_defects_and_cases.md": ["x".repeat(2000), "new / text"]});
+        let data = replacements.to_string();
+        for (mode, cwd, forbidden) in [
+            (WorkspaceMode::Maintenance, root.as_path(), "project/result.json"),
+            (WorkspaceMode::WorkCycle, project.as_path(), "../systems/result.json"),
+        ] {
+            for payload in [&data, &json!([replacements]).to_string()] {
+                for prefix in ["python3 -c", "python3 -B -c", "python -B -c", "env command python3 -B -c"] {
+                    assert!(invoke(mode, cwd, format!(
+                        "{prefix} 'import json,sys;json.loads(sys.argv[1])' '{payload}'",
+                    )).is_none(), "JSON data rejected: {mode:?}, {prefix}");
+                }
+            }
+            for arguments in [
+                format!("'{forbidden}' '{data}'"),
+                format!("--output '{forbidden}' '{data}'"),
+                format!("--output '{data}'"),
+                format!("--output='{data}'"),
+                format!("'{data}' > '{forbidden}'"),
+                format!("> '{data}'"),
+                format!("'{data}' && touch '{forbidden}'"),
+            ] {
+                assert!(invoke(mode, cwd, format!("python3 -B -c 'pass' {arguments}")).is_some(),
+                    "explicit path or write escaped scope: {mode:?}");
+            }
+            for prefix in ["python3 -B -m helper", "python3 -B helper.py", "python3 -B --"] {
+                assert!(invoke(mode, cwd, format!("{prefix} -c 'pass' '{data}'")).is_some(),
+                    "script argument misidentified as an inline option: {prefix}");
+            }
+        }
+        assert!(invoke(WorkspaceMode::Maintenance, &project,
+            format!("python3 -B -c 'pass' '{data}'")).is_some());
+        assert!(invoke(WorkspaceMode::Maintenance, &root,
+            "python3 -B project/tool.py".to_owned()).is_some());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn declared_evidence_parent_creation_preserves_scope() {
         let root = std::env::temp_dir().join(format!(
             "ody-evidence-parents-{}-{}", std::process::id(),
@@ -913,7 +1499,7 @@ mod tests {
             (WorkspaceMode::WorkCycle, &root, "shasum -a 256 starter.md > copy.md", false),
             (WorkspaceMode::WorkCycle, &root, "shasum -a 256 starter.md && touch copy.md", false),
             (WorkspaceMode::WorkCycle, &root, "shasum -a 256 /outside/readme.md", false),
-            (WorkspaceMode::Maintenance, &root, "shasum -a 256 project/README.md", false),
+            (WorkspaceMode::Maintenance, &root, "shasum -a 256 project/README.md", true),
             (WorkspaceMode::WorkCycle, &root, "sed -n '1,20p' systems/new.rs", false),
             (WorkspaceMode::WorkCycle, &root, "cat starter.md > copy.md", false),
             (WorkspaceMode::WorkCycle, &root, "rg --files project > -g ignored", false),
@@ -923,12 +1509,12 @@ mod tests {
             (WorkspaceMode::WorkCycle, &root, "rg -- -e starter.md", true),
             (WorkspaceMode::WorkCycle, &root, "rg -e needle -- -m starter.md", false),
             (WorkspaceMode::WorkCycle, &root, "rg -e --regexp --max-count 4 starter.md", true),
-            (WorkspaceMode::Maintenance, &root, "rg project -e needle systems/new.rs", false),
+            (WorkspaceMode::Maintenance, &root, "rg project -e needle systems/new.rs", true),
             (WorkspaceMode::WorkCycle, &root, "env cat < starter.md", true),
             (WorkspaceMode::WorkCycle, &root, "command cat < starter.md", true),
             (WorkspaceMode::WorkCycle, &root, "env command cat < starter.md", true),
             (WorkspaceMode::WorkCycle, &root, "env cat < systems/new.rs", false),
-            (WorkspaceMode::Maintenance, &root, "env cat < project/README.md", false),
+            (WorkspaceMode::Maintenance, &root, "env cat < project/README.md", true),
             (WorkspaceMode::WorkCycle, &root, "rg -n -m 4 '2026-10-08.*attempt|attempt9|attempt8' ody_doc/03_defects_and_cases.md", true),
             (WorkspaceMode::WorkCycle, &root, "rg --max-count 4 'attempt/8' starter.md", true),
             (WorkspaceMode::WorkCycle, &root, "rg --max-count=4 'attempt/8' starter.md", true),
@@ -941,7 +1527,7 @@ mod tests {
             (WorkspaceMode::WorkCycle, &root, "rg -m 4 --files systems", false),
             (WorkspaceMode::WorkCycle, &root, "rg -m 4 -e attempt starter.md > copy.md", false),
             (WorkspaceMode::WorkCycle, &root, "rg -m 4 -e attempt starter.md > -m", false),
-            (WorkspaceMode::Maintenance, &root, "rg -m 4 -e attempt project/README.md", false),
+            (WorkspaceMode::Maintenance, &root, "rg -m 4 -e attempt project/README.md", true),
             (WorkspaceMode::WorkCycle, &project, "cargo test", true),
             (
                 WorkspaceMode::WorkCycle,
@@ -1003,9 +1589,37 @@ mod tests {
             (WorkspaceMode::Maintenance, &root, "git -C systems status", true),
             (WorkspaceMode::Maintenance, &project, "git -C .. status", false),
             (WorkspaceMode::Maintenance, &root, "cd -P project && cargo test", false),
-            (WorkspaceMode::Maintenance, &root, "rg --files project", false),
-            (WorkspaceMode::Maintenance, &root, "cat project/README.md", false),
-            (WorkspaceMode::Maintenance, &project, "cat ../starter.md", false),
+            (WorkspaceMode::Maintenance, &root, "rg --files project", true),
+            (WorkspaceMode::Maintenance, &root, "cat project/README.md", true),
+            (WorkspaceMode::Maintenance, &project, "cat ../starter.md", true),
+            (WorkspaceMode::Maintenance, &root, "sed -n '29,51p' project/odysse_ai/README.md", true),
+            (WorkspaceMode::Maintenance, &root, "sed -n -e '1,20p' project/README.md", true),
+            (WorkspaceMode::Maintenance, &project, "sed -n '1,20p' README.md", true),
+            (WorkspaceMode::Maintenance, &root, "cd -- project && sed -n '1,20p' README.md", true),
+            (WorkspaceMode::Maintenance, &root, "sh -c 'cd project && cat README.md'", true),
+            (WorkspaceMode::Maintenance, &root, "wc -lc project/main.rs", true),
+            (WorkspaceMode::Maintenance, &root, "stat -f %z project/main.rs", true),
+            (WorkspaceMode::Maintenance, &root, "head -n 20 project/main.rs", true),
+            (WorkspaceMode::Maintenance, &root, "rg -i -e needle project/main.rs", true),
+            (WorkspaceMode::Maintenance, &root, "grep -i needle project/main.rs", true),
+            (WorkspaceMode::Maintenance, &project, "ls", true),
+            (WorkspaceMode::Maintenance, &project, "rg --files", true),
+            (WorkspaceMode::Maintenance, &project, "cat main.rs > /dev/null", true),
+            (WorkspaceMode::Maintenance, &root, "sed -i '' 's/a/b/' project/main.rs", false),
+            (WorkspaceMode::Maintenance, &root, "sed -n '1p;w project/copy.rs' project/main.rs", false),
+            (WorkspaceMode::Maintenance, &root, "sed -n -e '1p' -e 'w project/copy.rs' project/main.rs", false),
+            (WorkspaceMode::Maintenance, &root, "sed -f project/script.sed project/main.rs", false),
+            (WorkspaceMode::Maintenance, &root, "sed 'e project/tool.sh' project/main.rs", false),
+            (WorkspaceMode::Maintenance, &root, "rg --pre project/tool.sh -e needle project/main.rs", false),
+            (WorkspaceMode::Maintenance, &root, "rg --pre=project/tool.sh -e needle project/main.rs", false),
+            (WorkspaceMode::Maintenance, &root, "rg --hostname-bin project/tool.sh needle project/main.rs", false),
+            (WorkspaceMode::Maintenance, &root, "cat project/main.rs > project/copy.rs", false),
+            (WorkspaceMode::Maintenance, &root, "cat project/main.rs && touch project/copy.rs", false),
+            (WorkspaceMode::Maintenance, &root, "cd project > project/output.txt", false),
+            (WorkspaceMode::Maintenance, &root, "cd project && rm README.md", false),
+            (WorkspaceMode::Maintenance, &root, "cd project && python3 -m http.server 4173", false),
+            (WorkspaceMode::Maintenance, &project, "ls > listing.txt", false),
+            (WorkspaceMode::Maintenance, &root, "project/tool.sh", false),
             (WorkspaceMode::Maintenance, &project, "cargo test", false),
             (WorkspaceMode::Maintenance, &root, "cargo test -p ody-bootstrap", true),
             (WorkspaceMode::Maintenance, &root, "python3 project/tool.py", false),
@@ -1043,8 +1657,16 @@ mod tests {
         );
         assert!(
             invoke(WorkspaceMode::Maintenance, "Read", json!({"file_path":"project/a.md"}), &root)
-                .is_some()
+                .is_none()
         );
+        for tool in ["Read", "read_file", "Grep", "Glob", "view_image"] {
+            assert!(invoke(WorkspaceMode::Maintenance, tool,
+                json!({"file_path":"project/a.rs"}), &root).is_none(), "{tool}");
+        }
+        assert!(invoke(WorkspaceMode::Maintenance, "Write",
+            json!({"file_path":"project/a.rs"}), &root).is_some());
+        assert!(invoke(WorkspaceMode::Maintenance, "Bash",
+            json!({"command":"cat README.md", "workdir":project}), &root).is_none());
         for (mode, allowed) in [
             (WorkspaceMode::Maintenance, true),
             (WorkspaceMode::WorkCycle, false),
@@ -1102,7 +1724,7 @@ mod tests {
                     json!({"file_path":root.join("alias/new.rs")}),
                     external.parent().unwrap(),
                 )
-                .is_some()
+                .is_none()
             );
             assert!(
                 invoke(
@@ -1125,7 +1747,11 @@ mod tests {
             assert!(invoke(
                 WorkspaceMode::Maintenance, "Bash",
                 json!({"command":"shasum -a 256 alias/README.md"}), &root,
-            ).is_some());
+            ).is_none());
+            assert!(invoke(WorkspaceMode::Maintenance, "Bash",
+                json!({"command":"cat alias/main.rs > alias/copy.rs"}), &root).is_some());
+            assert!(invoke(WorkspaceMode::Maintenance, "Bash",
+                json!({"command":"cd alias && cargo test"}), &root).is_some());
             assert!(invoke(
                 WorkspaceMode::WorkCycle, "Bash",
                 json!({"command":"shasum -a 256 project/outside/new.rs"}), &root,

@@ -14,6 +14,8 @@ pub enum StageCodeChangeVersion {
     V1,
     /// File inventory is independent of each file's line-diff availability.
     V2,
+    /// Short return referencing program-retained full canonical evidence.
+    V3,
 }
 
 impl StageCodeChangeVersion {
@@ -21,6 +23,7 @@ impl StageCodeChangeVersion {
     pub const fn header(self) -> &'static str {
         match self {
             Self::V1 => "XAVI_STAGE_CODE_CHANGE_SET_V1",
+            Self::V3 => "XAVI_STAGE_CODE_CHANGE_REFERENCE_V1",
             Self::V2 => "XAVI_STAGE_CODE_CHANGE_SET_V2",
         }
     }
@@ -29,6 +32,7 @@ impl StageCodeChangeVersion {
     pub const fn format_identifier(self) -> &'static str {
         match self {
             Self::V1 => "xavi.stage-code-change-set.v1",
+            Self::V3 => "xavi.stage-code-change-reference.v1",
             Self::V2 => "xavi.stage-code-change-set.v2",
         }
     }
@@ -637,6 +641,11 @@ impl StageCodeChangeSetV1 {
         files: Vec<StageCodeChangeFileV1>,
         source_reference: ReportEvidenceReference,
     ) -> Result<Self, ProjectReportValidationError> {
+        if version == StageCodeChangeVersion::V3 {
+            return Err(ProjectReportValidationError::InvalidHierarchy(
+                "참조 근거는 저장된 V2 변경 집합으로 해석되어야 합니다",
+            ));
+        }
         if version == StageCodeChangeVersion::V1
             && files.iter().any(|file| file.diff_unavailable_reason().is_some())
         {

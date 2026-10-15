@@ -83,6 +83,10 @@ fn decode_stage_code_change_set(
     source_reference: ReportEvidenceReference,
     version: StageCodeChangeVersion,
 ) -> Result<StageCodeChangeSetV1, StageReportEvidenceDecodeError> {
+    if version == StageCodeChangeVersion::V3 {
+        return malformed(StageReportEvidenceKind::CodeChange,
+            "참조형 코드 근거는 inline JSON이 아니라 정식 기록에서 해석해야 합니다");
+    }
     let json = exact_structured_body(
         exact_payload,
         expected_correlation_line,
@@ -244,6 +248,22 @@ impl ResolvedStage7CorrectionSourceV1 {
         let resolved = Self { wire };
         resolved.allowed_bases()?;
         Ok(resolved)
+    }
+
+    /// Produces the root-selected correction bases for the machine code evidence writer.
+    pub fn code_change_bases_json(&self) -> Result<serde_json::Value, StageReportEvidenceDecodeError> {
+        use StageCodeCorrectionBasisV1::*;
+        Ok(serde_json::Value::Array(self.allowed_bases()?.iter().map(|basis| match basis {
+            Stage6Finding { review_attempt_sequence, review_return_record_id, finding_id } => serde_json::json!({
+                "kind":"stage6-finding", "review_attempt_sequence":review_attempt_sequence.get(),
+                "review_return_record_id":review_return_record_id, "finding_id":finding_id}),
+            Stage6NoFindings { review_attempt_sequence, review_return_record_id } => serde_json::json!({
+                "kind":"stage6-no-findings", "review_attempt_sequence":review_attempt_sequence.get(),
+                "review_return_record_id":review_return_record_id}),
+            Stage8Verification { verification_attempt_sequence, verification_return_record_id } => serde_json::json!({
+                "kind":"stage8-verification", "verification_attempt_sequence":verification_attempt_sequence.get(),
+                "verification_return_record_id":verification_return_record_id}),
+        }).collect()))
     }
 
     fn allowed_bases(

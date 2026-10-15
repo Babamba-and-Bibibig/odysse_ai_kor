@@ -203,6 +203,9 @@ fn delegated(
     )
     .map_err(|error| NextOperationServiceError::Unavailable(error.to_string()))?
     .is_some()
+        || crate::services::runtime_recovery_service::current_execution_end(
+            projection.records, projection.state,
+        ).map_err(|error| NextOperationServiceError::Unavailable(error.to_string()))?.is_some()
     {
         return Ok(projection.contract(
             NextOperationDisposition::DecisionRequired,
@@ -294,7 +297,7 @@ fn project_delegated_view(
                 CanonicalStage::Implementation
                 | CanonicalStage::Review
                 | CanonicalStage::Correction => {
-                    validate_future_report_evidence_return(&result)
+                    validate_future_report_evidence_return(&result, projection.records)
                         .err()
                         .map(|error| error.to_string())
                 }
@@ -310,7 +313,7 @@ fn project_delegated_view(
             projection.contract(
                 NextOperationDisposition::DecisionRequired,
                 Some(NextOperation::SubmitJudgment),
-                alternatives::for_state(projection.state, Some(&result)),
+                alternatives::for_state_with_records(projection.state, Some(&result), projection.records),
                 None,
                 ExpectedEffect::JudgmentDependent,
                 None,

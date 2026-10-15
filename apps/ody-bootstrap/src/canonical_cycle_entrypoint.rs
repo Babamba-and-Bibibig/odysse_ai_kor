@@ -39,7 +39,7 @@ use ody_domain::canonical_cycle::{
 use ody_domain::canonical_delegation::{
     CompleteDelegatedInjection, CompleteDelegatedInjectionInput, DelegatedApprovalAuthority,
     DelegatedAttempt, DelegatedPlanAuthority, ReportInjectionContract,
-    STAGE_CODE_CHANGE_SET_OUTPUT_CONTRACT, STAGE_REVIEW_FINDING_SET_OUTPUT_CONTRACT,
+    STORED_STAGE_CODE_CHANGE_SET_OUTPUT_CONTRACT, STAGE_REVIEW_FINDING_SET_OUTPUT_CONTRACT,
     STAGE8_CHECK_MATRIX_OUTPUT_CONTRACT, STAGE9_DEVELOPER_PRESENTATION_OUTPUT_CONTRACT,
     STAGE9_DEVELOPER_PRESENTATION_OUTPUT_CONTRACT_V2,
     STAGE9_DEVELOPER_PRESENTATION_OUTPUT_CONTRACT_V3,
@@ -1080,13 +1080,13 @@ fn reserve_dispatch_with(
     } else {
         caller_stage_work_input.clone()
     };
-    if attempt.stage() == CanonicalStage::Verification {
+    let verification_files = if attempt.stage() == CanonicalStage::Verification {
         ody_application::services::control_boundary_service::verification_evidence_files(
             &stage_work_input,
             cycle_id,
             attempt.sequence().get(),
-        )?;
-    }
+        )?
+    } else { Vec::new() };
     let report_contract = if attempt.stage() == CanonicalStage::ReportClose {
         ReportInjectionContract::required(
             "accepted-stage8-canonical-prefix",
@@ -1118,9 +1118,35 @@ fn reserve_dispatch_with(
          databases, reports, instructions/returns and verification records stay in BootstrapRoot \
          and use their existing authorized Ody operations, never move them into the subject project"
     );
+    let cautions = if matches!(attempt.stage(), CanonicalStage::Implementation | CanonicalStage::Correction) {
+        let root = bootstrap_root.as_deref().or_else(|| Path::new(authority.repository_root()).parent())
+            .ok_or("코드 근거의 ProjectRoot에 상위 BootstrapRoot가 없습니다")?;
+        let executable = crate::project_context::current_executable()?;
+        let capture = serde_json::json!([executable, "code-evidence", "capture", "--repo-root", root,
+            "--injection-record-id", record_id, "--input-json", "<JSON array of relative file paths>"]);
+        let seal = serde_json::json!([executable, "code-evidence", "seal", "--repo-root", root,
+            "--injection-record-id", record_id, "--input-json", "<JSON array of {path,reason,language} for all changed captured files>"]);
+        format!("{cautions}; 수정 전에 capture_argv={capture}를 사용하고 수정 후 seal_argv={seal}를 사용한다; \
+            이 정확한 Ody 명령을 cd/redirect/환경 변수 래퍼 없이 직접 실행한다; \
+            범위 훅은 이 공식 작업을 제품 명령과 별도로 검증한다; \
+            seal이 출력한 짧은 참조만 정확히 반환하고 끝에 줄바꿈이나 설명을 붙이지 않는다; \
+            후속 작업에서도 최초 before를 보존하고 누락 근거를 재작성하지 않는다")
+    } else { cautions };
+    let cautions = if attempt.stage() == CanonicalStage::Review {
+        let root = bootstrap_root.as_deref().or_else(|| Path::new(authority.repository_root()).parent())
+            .ok_or("검토 대상 ProjectRoot에 BootstrapRoot 부모가 없습니다")?;
+        let executable = crate::project_context::current_executable()?;
+        let read = serde_json::json!([executable, "code-evidence", "read", "--repo-root", root,
+            "--record-id", "<evidence_record_id from the implementation return>"]);
+        format!("{cautions}; code_evidence_read_argv={read}; 제공된 절대 실행파일을 \
+            cd·환경 대입·redirect 래퍼나 명령 이름 탐색 없이 직접 사용한다. \
+            저장된 구현 반환에서 근거 기록 binding만 바꾸고 실제 hunk를 검토할 때는 \
+            --path <exact changed path>를 추가한다")
+    } else { cautions };
     let cautions = if attempt.stage() == CanonicalStage::Verification {
         use ody_application::services::control_boundary_service::{
-            VERIFICATION_RUNTIME_PATH_CONTRACT, verification_runtime_directories,
+            VERIFICATION_EVIDENCE_PATH_CONTRACT, VERIFICATION_RUNTIME_PATH_CONTRACT,
+            verification_runtime_directories,
         };
         let work = serde_json::from_str::<serde_json::Value>(&stage_work_input).ok();
         let runtime_bootstrap = bootstrap_root.as_deref()
@@ -1143,23 +1169,29 @@ fn reserve_dispatch_with(
             cycle_id,
             attempt.sequence().get(),
         ))?;
+        let evidence_prefix = format!(".xavi/validation/{cycle_id}/stage8-attempt{}/", attempt.sequence());
+        let evidence_names = serde_json::to_string(&verification_files.iter()
+            .map(|path| path.strip_prefix(&evidence_prefix).unwrap_or(path)).collect::<Vec<_>>())?;
         format!(
-            "{cautions}; {key_information}; concrete execution_environment: {environment}; \
-             environment display alone grants no path access; {VERIFICATION_RUNTIME_PATH_CONTRACT} \
-             effective Ody runtime directories relative to BootstrapRoot: {runtime_directories}; \
-             create the declared TMPDIR before the first command and preserve the caller's explicit runtime_paths \
-             environment when supplied; product outputs use the approved work input's paths; \
-             current verification evidence directory relative to BootstrapRoot: \
-             .xavi/validation/{cycle_id}/stage8-attempt{}/; create only the new files listed in \
-             verification_evidence_files there and read them back as Ody operational records; \
-             existing evidence files must not be overwritten; the current verification worker may \
-             prepare and use the exact current attempt's declared tmp/runtime directories and \
-             parents of declared evidence files; preserve raw output bytes with direct capture, \
-             and create structured records through Add File, redirect or an explicit new declared \
-             file argument; JSON data arguments are data, not filesystem paths; before \
-             the first required command, account for known TCP listener or network requirements \
-             in the host sandbox and request the required host execution permission up front; \
-             Ody stage approval does not grant host permission",
+            "{cautions}; {key_information}; 구체적인 execution_environment: {environment}; \
+             환경 표시만으로 경로 접근 권한이 생기지 않는다. {VERIFICATION_EVIDENCE_PATH_CONTRACT} \
+             현재 증거 디렉터리 기준의 유효 verification_evidence_files: {evidence_names}; \
+             빈 목록이면 설명에 출력 파일이 있어도 선언된 Ody 증거 파일은 없다. \
+             {VERIFICATION_RUNTIME_PATH_CONTRACT} \
+             BootstrapRoot 기준의 유효 Ody runtime 디렉터리: {runtime_directories}; \
+             첫 명령 전에 선언된 TMPDIR를 만들고 호출자가 명시한 runtime_paths 환경이 \
+             제공됐으면 보존한다. 제품 출력은 승인된 작업 입력의 경로를 사용한다. \
+             BootstrapRoot 기준의 현재 검증 증거 디렉터리: \
+             .xavi/validation/{cycle_id}/stage8-attempt{}/; 그 안에서는 \
+             verification_evidence_files에 나열된 새 파일만 만들고 Ody 운영 기록으로 다시 읽는다. \
+             기존 증거 파일은 덮어쓰지 않는다. 현재 검사 담당만 \
+             정확한 현재 시도에 선언된 tmp/runtime 디렉터리와 \
+             선언된 증거 파일의 부모 디렉터리를 준비하고 사용할 수 있다. 직접 capture로 원문 출력 \
+             바이트를 보존하고 Add File·redirect 또는 명시적인 새 선언 파일 인수로 \
+             정형 기록을 만든다. JSON 데이터 인수는 파일시스템 경로가 아니라 데이터다. 첫 \
+             필수 명령 전에 호스트 sandbox의 알려진 TCP 수신기·네트워크 요구를 \
+             확인하고 필요한 호스트 실행 권한을 미리 요청한다. \
+             Ody 단계 승인은 호스트 권한을 부여하지 않는다",
             attempt.sequence(),
         )
     } else {
@@ -1463,39 +1495,80 @@ fn delegated_execution_contract(
              JSON verification_evidence_files array, using file names relative to the current \
              verification evidence directory provided by the harness; an agent-written scope file \
              grants no permission; never update, delete, move or overwrite existing evidence",
-            "raw return remains unjudged until orchestra review; zero exit with compiler or tool \
-             stderr is command success with a diagnostic disclosure, while an explicit semantic \
-             or output mismatch remains a separate verification failure; reuse producer formats \
-             already supplied or inspected; when a format is unknown, inspect its types and keys, \
-             extract the required evidence, compute lengths/hashes/comparisons and preserve \
-             structured results in the same tool execution; do not return to the model separately \
-             for metadata, keys, content and serialization of the same evidence; chain already \
-             authorized mechanical steps only after checking each actual exit/result, and return \
-             at the next new semantic review, required checkpoint, permission wait or failure; \
-             distinguish whole-request equality, \
-             source/context, candidate state, result content and storage-assigned identities; \
-             a false comparison must never be reported as equal; distinguish permission requests, \
-             actual execution, HTTP elapsed, checkpoint review and final-return waiting; \
-             a timestamp written before submitting a command is a request timestamp, not proof \
-             of approval or process start; environment assignments and output redirections can \
-             require approval of the complete shell command even when the program prefix was \
-             approved; use the actual host approval contract without broadening permissions; \
-             reuse the declared preparation and prior unchanged baselines; compare identities \
-             and hashes inside tool code and return mismatching paths, affected check IDs and \
-             unchanged counts instead of printing whole baselines or every prior check object; \
-             inspect new, changed or not-yet-reviewed semantic evidence rather than rereading \
-             unchanged evidence already accepted for reuse; invoke the approved \
-             program directly instead of introducing a measurement wrapper requiring new permission; \
-             capture large stdout/stderr directly to declared files and inspect only necessary \
-             fields, never reconstruct raw bytes from model-visible tool output; preserve nanosecond \
-             integers as decimal strings across JSON/JavaScript; native polling wall_time_seconds \
-             is not full process elapsed; while your own command is running, wait on its existing \
-             native session for completion or the next required checkpoint, within the tool and \
-             reporting limits; do not alternate a separate sleep with short empty polls or add \
-             repeated file/DB/process scans without a concrete verification or live-review need; \
-             inspect actual new output and preserve required checkpoint reviews; \
-             terminate only an owned, identity-checked process through \
-             its approved signal path",
+            "원문 반환은 오케스트라 검토 전까지 미판정 상태다. 컴파일러·도구 stderr가 있어도 \
+             종료 코드가 0이면 진단 내용을 공개한 명령 성공이며, 명시적인 의미·출력 불일치는 \
+             별도의 검증 실패다. 이미 제공받거나 확인한 생산자 형식을 재사용한다. \
+             형식을 모르면 같은 도구 실행에서 타입·키를 확인하고 필요한 근거를 추출하며 \
+             길이·해시·비교를 계산하고 정형 결과를 보존한다. 같은 근거의 메타정보·키·본문·직렬화를 \
+             각각 별도의 모델 응답으로 나누지 않는다. 이미 승인된 기계적 단계는 \
+             각 실제 종료·결과를 확인한 뒤에만 이어서 처리하고, \
+             다음 새 의미 검수·필수 확인점·권한 대기·실패에서 돌아와 판단한다. \
+             전체 요청의 동일성, \
+             원문/문맥, 후보 상태, 결과 본문과 저장소가 부여한 식별값을 구분한다. \
+             거짓인 비교를 같다고 보고하지 않는다. 권한 요청· \
+             실제 실행·HTTP 경과·확인점 검수·최종 반환 대기를 구분한다. \
+             내부 prefix 저장 알림은 사용자 승인 UI나 사용자 응답의 증거가 아니다. \
+             명령 제출 전에 기록한 시각은 요청 시각이며 승인이나 프로세스 시작의 \
+             증거가 아니다. 환경 대입·출력 redirect를 붙이면 프로그램 prefix가 \
+             승인됐어도 전체 셸 명령의 승인이 필요할 수 있다. 승인된 여러 화면·언어의 \
+             브라우저 검사는 현재 선언 runtime 안의 고정 경로에 \
+             승인 범위로 한정된 검사 driver 하나를 준비한다. \
+             자식 cwd·TMPDIR·원문 capture·소유 서버/브라우저 정리를 \
+             driver 안에서 처리한다. 필수 ProjectRoot 진입 cd를 유지한 뒤 interpreter와 \
+             정확한 driver 경로를 외부 환경 대입·redirect 없이 호출한다. \
+             필요한 호스트 권한을 요청하고 prefix_rule은 interpreter와 \
+             정확한 driver 경로로 한정한다. 광범위 shell·interpreter prefix는 사용하지 않는다. \
+             같은 승인 범위에서는 화면·언어·출력 파일마다 명령을 바꾸지 말고 \
+             승인된 호출을 재사용한다. 호스트 승인은 별도로 \
+             필요하며 범위 확대에는 별도 권한이 필요하다. 한정된 driver는 \
+             승인된 검사만 실행하고 첫 실패 중단·실시간 검수 \
+             확인점을 보존한다. 범용 E2E 하네스나 측정 전용 래퍼가 아니다. \
+             브라우저 검사를 실제 제품 URL·검증 세션에 결속한다. \
+             CDP를 사용하면 명시적 target을 고르고 반환된 첫 page를 쓰지 않는다. \
+             다른 브라우저 프로토콜은 자체 세션 또는 페이지 신원을 사용한다. \
+             이동·새로고침 뒤 목적 문서 또는 동일 문서 전환을 관측하고 \
+             필요한 앱 준비를 확인한 뒤 URL·언어·포커스를 판정한다. \
+             기존 제목이나 고정 대기는 준비 완료의 근거가 아니다. \
+             제공받거나 이미 검토한 검사 driver를 재사용하고 새로 승인된 시도에서 \
+             확인된 캡처·판정 실패만 고친다. 이해한 driver를 다시 작성하거나 \
+             유효한 PASS 검사를 반복하지 않는다. 스크린샷은 고정 viewport에서 \
+             스크롤 안정을 확인하고 캡처 전에 같은 viewport의 좌표를 다시 계산한다. \
+             내용이 viewport보다 길면 오래된 좌표로 긴 clip을 만드는 대신 \
+             연속 viewport 이미지를 우선한다. 필수 내용은 첫 제목부터 \
+             마지막 필수 문장·caption까지로 정하고, 빈 section padding은 \
+             가시성 판정에서 제외한다. DOM 경계만으로 이미지 범위가 증명되지 않으므로 \
+             필요한 모든 이미지를 직접 검수하여 누락·잘림을 확인한다. \
+             native session에서 실시간 검수 stdin을 열린 상태로 유지하고 필요하면 tty를 사용한다. \
+             필수 검수 전이나 중간의 EOF는 입력 부재이며 확인점 통과가 아니다. \
+             닫힌 입력 상태를 기억하여 진행 중·후속 검수 대기를 실패로 끝낸다. \
+             예기치 않은 브라우저 disconnect·연결 close/error·소유 브라우저 종료 때는 \
+             대기 중·후속 protocol 요청을 거절한다. \
+             같은 실패를 진행 중·후속 검수 대기에 전달한다. \
+             소유 실행 정리 전에 부분 검사 결과를 보존한다. \
+             연결 시작 때만이 아니라 연결 수명 전체에서 \
+             이 사건을 처리한다. 정상 정리와 검증 실패를 구분한다. \
+             실행권·승인·검수 입력에 경과 시간에 따른 만료를 추가하지 않는다. \
+             OS에 맞는 키 입력을 사용하고 포커스를 확인한다. \
+             부수적인 문구나 애니메이션 스크롤의 정확한 좌표가 아니라 \
+             승인된 동작에서 판정을 도출한다. 유효한 동등 생산자 표현(예: clone && cd와 \
+             별도 셸 줄)을 모두 인정하면서 필수 명령 순서를 확인한다. \
+             보조 오류와 실제 제품 실패를 구분한다. \
+             선언된 준비 자료와 이전의 변경 없는 비교 기준을 재사용한다. 신원· \
+             해시는 도구 코드에서 비교하고 전체 비교 기준이나 모든 과거 검사 객체 대신 \
+             불일치 경로·영향받은 검사 ID·동일 항목 수를 반환한다. \
+             재사용이 채택된 변경 없는 근거를 다시 읽기보다 새로 생겼거나 \
+             변경됐거나 아직 검토하지 않은 의미 근거를 검수한다. 승인된 \
+             프로그램을 직접 실행하고 새 권한이 필요한 측정 래퍼를 추가하지 않는다. \
+             큰 stdout/stderr는 선언 파일에 직접 capture하고 필요한 \
+             필드만 확인한다. 모델에 보인 도구 출력에서 원문 바이트를 재구성하지 않는다. 나노초 \
+             정수는 JSON/JavaScript를 통과할 때 10진수 문자열로 보존한다. native polling의 wall_time_seconds는 \
+             전체 프로세스 경과가 아니다. 자기 명령이 실행 중이면 도구· \
+             보고 한도 안에서 기존 native session으로 완료 또는 다음 필수 확인점을 \
+             기다린다. 별도 sleep과 짧은 빈 poll을 번갈아 실행하거나 \
+             구체적인 검사·실시간 검수 필요 없이 파일·DB·프로세스 조회를 반복하지 않는다. \
+             실제 새 출력을 확인하고 필수 확인점 검수를 보존한다. \
+             소유권·신원이 확인된 프로세스만 \
+             승인된 signal 경로로 종료한다",
             "report every check separately as PASS, FAIL, or UNRUN; classify command success by \
              zero exit and its explicit result contract; preserve compiler or tool stderr from a \
              zero-exit command as diagnostic evidence rather than command failure",
@@ -1518,17 +1591,17 @@ fn delegated_execution_contract(
     }
     if matches!(stage, CanonicalStage::Implementation | CanonicalStage::Correction) {
         return Ok((
-            STAGE_CODE_CHANGE_SET_OUTPUT_CONTRACT,
+            STORED_STAGE_CODE_CHANGE_SET_OUTPUT_CONTRACT,
             "do not infer changes from the worktree; represent only exact changes made by this attempt",
-            "canonical source identity is attached by the caller and must not be emitted",
-            "return one exact structured code-change set",
-            "stop when exact code-change evidence is unavailable; use the typed unavailable outcome only for its defined evidence limitations",
+            "Ody code-evidence 문맥이 정확한 capture/seal argv를 제공한다; 프로그램이 발급한 참조만 반환한다",
+            "수정 전에 capture하고 수정 후 seal하며 정확한 저장 근거 참조를 반환한다",
+            "최초 before snapshot이 없으면 멈춘다; 모델 반환 분량에 맞추려고 큰 텍스트 diff를 생략하지 않는다",
         ));
     }
     if stage == CanonicalStage::Review {
         return Ok((
             STAGE_REVIEW_FINDING_SET_OUTPUT_CONTRACT,
-            "do not modify product files or infer findings outside this exact review attempt",
+            "제품 파일을 수정하거나 이번 정확한 검수 시도 밖의 지적을 추정하지 않는다; 구현 반환이 XAVI_STAGE_CODE_CHANGE_REFERENCE_V1이면 설치된 Ody의 code-evidence read --repo-root <BootstrapRoot> --record-id <evidence_record_id>를 사용하고 --path로 실제 hunk를 선택한다; 짧은 참조만 보지 말고 저장된 변경과 직접 호출자를 검토한다",
             "canonical source identity is attached by the caller and must not be emitted",
             "return one exact structured finding set",
             "stop on missing exact review evidence",

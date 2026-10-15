@@ -124,6 +124,7 @@ pub(crate) fn render(contract: &NextOperationContract, context: RenderContext<'_
         "{{\"schema\":\"xavi.next_operation.v1\",\
          \"snapshot\":{{\"cycle_id\":{},\"head_order\":{},\"head_hash\":{}}},\
          \"state\":{},\"stage\":{},\"attempt\":{},{},\"stdin_delivery_instructions\":{},\
+         \"project_shell_command_usage\":\"project_shell_command_prefix는 프로젝트 프로그램 명령에 적용한다. 공통 Ody 문서와 prompt 파일은 절대 경로로 읽고 BootstrapRoot 상대 문서 읽기에 프로젝트 prefix를 붙이지 않는다. 문서 Git 조회는 -C로 BootstrapRoot를 명시한다. 공식 Ody executable/argv는 cd·환경 래퍼·redirect 없이 단독 명령으로 제출한다. actionable은 자체 argv/argv_bindings를 직접 사용하며 별도 inline_input 객체는 full 보기에만 있다.\",\
          \"refresh_argv\":{},\"refresh_argv_bindings\":{},\"launch\":{},\"delegation_recovery\":{},\"initial_review\":{},\"followup_review\":{},\"followup_launch\":{},\"prepared_instruction\":{},\"omission_report\":{},\"delegated_review_argv\":{},\"runtime_recovery\":{},\"runtime_recovery_context\":{},\"observed_timing\":{}}}",
         json_string(contract.cycle_id()),
         contract.snapshot_head_order(),

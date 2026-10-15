@@ -54,6 +54,9 @@ pub struct RuntimeRecoveryContext {
     /// Exact completed pending followup selected by the common acceptance check.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub return_proof_id: Option<String>,
+    /// Actual completion of the current execution without an admissible final return.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub execution_end_proof_id: Option<String>,
     /// Distinguishes normal return recovery from the failure-preserving retry decision.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub return_disposition:
@@ -96,6 +99,8 @@ pub fn context(
             .ok()?;
     let interrupted = interruption::current(records, state);
     Some(RuntimeRecoveryContext {
+        execution_end_proof_id: current_execution_end(records, state).ok()?
+            .map(|row| row.source().record_id().to_owned()),
         interruption_record_id: interrupted
             .as_ref()
             .map(|(row, _)| row.source().record_id().to_owned()),
@@ -118,6 +123,55 @@ pub fn context(
             .map(|value| value.proof.source().record_id().to_owned()),
         return_disposition: completed.map(|value| value.disposition),
     })
+}
+
+/// Selects completion of the current execution, including a still-unlaunched continuation's
+/// interrupted predecessor. An unused ordinary result followup is not an ended execution.
+/// Historical completion never authorizes another execution or replaces a received result.
+/// # Errors
+/// Rejects an invalid delegated lifecycle or malformed recovery evidence.
+pub fn current_execution_end(
+    records: &[StoredCanonicalSource],
+    state: CycleState,
+) -> RecoveryResult<Option<&StoredCanonicalSource>> {
+    if ody_domain::canonical_delegation::DelegatedAttempt::from_active(state).is_err() {
+        return Ok(None);
+    }
+    let view = DelegatedLifecycleService::project_snapshot(records, state)
+        .map_err(|_| RecoveryError("실행 완료 스냅샷이 올바르지 않습니다"))?;
+    let (pending, bound, followup) = match &view {
+        DurableDelegatedLifecycleView::DispatchPostObserved(pending) => (pending, None, None),
+        DurableDelegatedLifecycleView::RuntimeBound(bound) =>
+            (bound.pending_dispatch(), Some(bound), None),
+        DurableDelegatedLifecycleView::FollowupPending(followup)
+            if (followup.pre().is_some() && !followup.post_failed())
+                || (followup.pre().is_none() && followup.interruption_id().is_some()) =>
+            (followup.bound().pending_dispatch(), Some(followup.bound()), Some(followup)),
+        _ => return Ok(None),
+    };
+    for row in records.iter().rev() {
+        let Some(data) = decode(row)? else { continue };
+        let RuntimeRecoveryEvent::ExecutionEndProof(proof) = data.event else { continue };
+        if proof.injection_id == pending.reservation().injection_record_id()
+            && proof.pre_id == pending.pre_record_id()
+            && proof.post_id == pending.post_record_id()
+            && proof.followup_pre_id.as_deref()
+                == followup.and_then(|p| match p.pre() {
+                    Some(pre) => Some(pre.record_id()),
+                    None => p.interrupted_pre_id(),
+                })
+            && bound.is_none_or(|b| proof.child_session_id == b.runtime_agent_id())
+            && match followup {
+                Some(p) if p.pre().is_none() => proof.child_turn_id == p.predecessor_turn_id(),
+                Some(p) => proof.child_turn_id != p.predecessor_turn_id()
+                    && proof.child_turn_id != p.bound().child_runtime_turn_id(),
+                None => bound.is_none_or(|b| proof.child_turn_id == b.child_runtime_turn_id()),
+            }
+        {
+            return Ok(Some(row));
+        }
+    }
+    Ok(None)
 }
 
 /// Explicit root input; every identity is checked against the protected canonical snapshot.
@@ -585,10 +639,6 @@ pub(crate) fn validate_event(
                 if r.execution
                     == ody_domain::canonical_recovery::runtime::ExecutionDisposition::Ended
                 {
-                    let selected_followup = match &view {
-                        super::delegated_lifecycle_service::DurableDelegatedLifecycleView::FollowupPending(p) => p.pre().map(|s| s.record_id()),
-                        _ => None,
-                    };
                     let rejected =
                         super::delegated_lifecycle_service::followup::current_completed_return(
                             prior, state,
@@ -599,9 +649,10 @@ pub(crate) fn validate_event(
                     let rejected_proof_selected = rejected.is_some_and(|value|
                         value.disposition == super::delegated_lifecycle_service::followup::CompletedFollowupDisposition::WouldReplaceActualFailure
                             && r.evidence_ids.iter().any(|id| id == value.proof.source().record_id()));
-                    if !rejected_proof_selected && !r.evidence_ids.iter().any(|id| record(prior, id).ok().and_then(|row| decode(row).ok()).flatten()
-                        .is_some_and(|data| matches!(data.event, RuntimeRecoveryEvent::ExecutionEndProof(p)
-                            if p.injection_id == original_id && p.followup_pre_id.as_deref() == selected_followup))) {
+                    let ended_proof_selected = current_execution_end(prior, state)?
+                        .is_some_and(|row| r.evidence_ids.iter()
+                            .any(|id| id == row.source().record_id()));
+                    if !rejected_proof_selected && !ended_proof_selected {
                         return Err(RecoveryError("재시도에는 선택된 원래 실행 완료와 반환 부재 또는 검증된 FAIL→PASS 거부가 필요합니다"));
                     }
                 }

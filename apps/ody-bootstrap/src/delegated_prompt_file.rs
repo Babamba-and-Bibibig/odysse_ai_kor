@@ -25,7 +25,7 @@ pub(crate) fn reference(
         "sha256": hash.to_string(),
         "byte_length": byte_length,
         "shell_command_prefix": project_shell_prefix(bootstrap_root),
-        "read_instruction": "UTF-8 지시 파일 전체를 겹치지 않는 구간으로 읽고 SHA-256과 바이트 길이를 검증하세요. 호스트 Bash 훅이 실행 도구의 workdir을 생략할 수 있으므로 실제 명령 앞에 shell_command_prefix를 붙이세요. 명시적 파일 읽기에는 wc -c, shasum -a 256, sed를 사용하거나 정확히 허용된 파일의 cat 출력을 표준 입력만 읽는 처리기로 전달하세요. Python 파일 인수는 읽기 전용으로 분류되지 않습니다. 한 도구 호출에서 메타데이터를 함께 계산하고 아직 읽지 않은 구간과 검증 결과만 반환하세요."
+        "read_instruction": "도구 결과의 정확한 reference 객체를 그대로 전달하고 hash·경로를 수동 전사하지 않는다. UTF-8 prompt 파일 전체를 겹치지 않는 구간으로 읽고 SHA-256·바이트 길이를 확인한다. 호스트 Bash 훅이 exec 도구의 workdir를 생략할 수 있으므로 프로젝트 프로그램 명령 앞에는 shell_command_prefix를 붙인다. 이 prompt와 공통 Ody 문서는 절대 경로로 읽고 BootstrapRoot 상대 문서 경로에 프로젝트 prefix를 붙이지 않는다. 공식 Ody 제어·capture/seal argv는 이 prefix 없이 단독 명령으로 실행한다. 명시적 파일 읽기는 wc -c·shasum -a 256·sed를 사용하거나 정확한 허용 파일의 cat 출력을 stdin만 읽는 처리기로 전달한다. Python 파일 인수는 읽기 전용으로 분류되지 않는다. 메타정보를 같은 도구 호출에서 계산하고 아직 읽지 않은 구간·검증 결과만 반환한다."
     })
 }
 

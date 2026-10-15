@@ -408,3 +408,211 @@ fn case7_late_interrupted_followup_final_cancels_its_unused_continuation() {
         result.return_record_id()
     );
 }
+
+#[test]
+fn case15_failed_followup_completion_selects_its_own_proof_and_reviewed_retry() {
+    let directory = TestDirectory::new();
+    let fixture = seed_stage4_recovery_fixture(&directory.0, Stage4RecoveryPhase::DispatchPostObserved, None);
+    let (sessions, child, _) = native_fixture(&fixture, Stage4RecoveryPhase::DispatchPostObserved);
+    recover(&fixture, &sessions);
+    let (original_rows, state) = c18_snapshot(&fixture.canonical);
+    let DurableDelegatedLifecycleView::ResultReceivedUnjudged(original) =
+        DelegatedLifecycleService::project_snapshot(&original_rows, state).unwrap()
+    else { panic!("original return") };
+    activity_trace::c13_review(&fixture, &original, "before-capacity-failure");
+    let pre = activity_trace::c13_followup_pre(original.bound(), "capacity-call");
+    assert_ne!(c13_hook(&fixture, pre.clone())["hookSpecificOutput"]["permissionDecision"], "deny");
+    let mut post = pre.clone();
+    post["hook_event_name"] = json!("PostToolUse");
+    post["tool_response"] = json!("");
+    c13_hook(&fixture, post);
+    append_followup(&sessions, &child, &pre, "capacity-turn", 20, None);
+    let parent_path = sessions.join("rollout-test-session-old.jsonl");
+    let mut parent = read_lines(&parent_path);
+    parent.last_mut().unwrap()["payload"]["output"] = json!("");
+    write_jsonl(&parent_path, &parent);
+    let mut lines = read_lines(&child);
+    lines.push(json!({"type":"event_msg","timestamp":"2026-09-14T00:00:23.000Z",
+        "payload":{"type":"task_complete","turn_id":"capacity-turn",
+        "error":{"message":"Selected model is at capacity. Please try a different model.","codex_error_info":"server_overloaded"}}}));
+    write_jsonl(&child, &lines);
+    let notice = recover(&fixture, &sessions);
+    assert!(notice.contains("server_overloaded"), "{notice}");
+    let (ended, same) = c18_snapshot(&fixture.canonical);
+    assert_eq!(same, state);
+    let proof = runtime_recovery_service::current_execution_end(&ended, state).unwrap().unwrap();
+    let RuntimeRecoveryEvent::ExecutionEndProof(end) = runtime_recovery_service::decode(proof).unwrap().unwrap().event
+    else { panic!("actual completion") };
+    assert_eq!(end.child_turn_id, "capacity-turn");
+    assert!(end.followup_pre_id.is_some());
+    assert_eq!(ended.iter().filter(|r| lifecycle::is_return(r)).count(), 1);
+    assert_eq!(lifecycle::select_result(&ended.iter().collect::<Vec<_>>()).unwrap().unwrap().source().payload(), original.exact_payload());
+    let next = NextOperationService::new(CanonicalEvidenceStoreFactory.open_read_only(&fixture.canonical).unwrap()).inspect("cycle-1").unwrap();
+    assert_eq!(next.operation(), Some(NextOperation::RuntimeRecovery));
+    assert_eq!(next.runtime_recovery_context().unwrap().execution_end_proof_id.as_deref(), Some(proof.source().record_id()));
+    let mut consumed = pre.clone();
+    consumed["tool_use_id"] = json!("unreserved-retry");
+    assert_eq!(c13_hook(&fixture, consumed)["hookSpecificOutput"]["permissionDecision"], "deny");
+    let mut unproved: Value = serde_json::from_slice(&review_payload(&fixture, "RetryStage", "Ended")).unwrap();
+    unproved["evidence_ids"] = json!([end.injection_id]);
+    assert!(submit_review(&fixture, &serde_json::to_vec(&unproved).unwrap(), "unproved-capacity").is_err());
+    // A new root can review actual ended evidence without taking over the old worker tree.
+    let raw = serde_json::to_vec(&json!({"session_id":"session-new","turn_id":"new-root-turn",
+        "hook_event_name":"UserPromptSubmit","prompt":FORMAL_CYCLE_RECOVERY_MARKER})).unwrap();
+    run_waiting_recovery_prompt(&fixture, &raw);
+    submit_review(&fixture, &review_payload(&fixture, "RetryStage", "Ended"), "reviewed-capacity-retry").unwrap();
+    let (after, retry) = c18_snapshot(&fixture.canonical);
+    assert_eq!(retry.attempt().unwrap().sequence().get(), state.attempt().unwrap().sequence().get() + 1);
+    assert!(runtime_recovery_service::current_execution_end(&after, retry).unwrap().is_none());
+    assert_eq!(after.iter().filter(|r| lifecycle::is_return(r)).count(), 1);
+}
+
+#[test]
+fn case15_failed_host_without_native_completion_remains_unresolved_and_resumes_same_worker() {
+    let directory = TestDirectory::new();
+    let (fixture, sessions, _) = incomplete(&directory);
+    let failed = |agent: &str, parent: &str, turn: &str| {
+        ody_project_system::codex_app_server::select_interrupted_turn(
+            &json!({"thread":{"id":agent,"parentThreadId":parent,
+                "source":{"subAgent":{"thread_spawn":{"parent_thread_id":parent}}},
+                "status":{"type":"systemError"}, "turns":[{"id":turn,"status":"failed",
+                    "error":{"message":"Selected model is at capacity."},"items":[]} ]}}), agent, parent, turn)
+    };
+    assert!(recover_returns::run_with_observer(&fixture.canonical, &c18_root(&fixture), true,
+        &sessions, Some(&failed)).unwrap().contains("중단"));
+    let (rows, state) = c18_snapshot(&fixture.canonical);
+    assert!(runtime_recovery_service::current_execution_end(&rows, state).unwrap().is_none());
+    assert!(submit_review(&fixture, &review_payload(&fixture,"RetryStage","Ended"), "false-end").is_err());
+    let pending = continued(&fixture, "reviewed-failed-continuation");
+    let raw = activity_trace::c13_followup_pre(pending.bound(), "continue-failed-worker");
+    let input = CodexHookInput::parse(serde_json::to_vec(&raw).unwrap()).unwrap();
+    assert!(!matches!(followup::pre_with_observer(&input, &fixture.canonical, &c18_root(&fixture), &failed).unwrap(),
+        CodexHookResponse::DenyPreTool { .. }));
+    let (rows, after) = c18_snapshot(&fixture.canonical);
+    assert_eq!(after, state);
+    assert_eq!(rows.iter().filter(|r| lifecycle::is_return(r)).count(), 0);
+}
+
+#[test]
+fn case15_failed_native_completion_does_not_promote_its_partial_final() {
+    let directory = TestDirectory::new();
+    let fixture = seed_stage4_recovery_fixture(&directory.0, Stage4RecoveryPhase::DispatchPostObserved, None);
+    let (sessions, child, _) = native_fixture(&fixture, Stage4RecoveryPhase::DispatchPostObserved);
+    let mut lines = read_lines(&child);
+    lines.last_mut().unwrap()["payload"]["error"] = json!({
+        "message":"Selected model is at capacity.", "codex_error_info":"server_overloaded"});
+    write_jsonl(&child, &lines);
+    let original = fs::read(&child).unwrap();
+    let state = c18_snapshot(&fixture.canonical).1;
+    let notice = recover(&fixture, &sessions);
+    assert!(notice.contains("server_overloaded"), "{notice}");
+    let (records, after) = c18_snapshot(&fixture.canonical);
+    assert_eq!(after, state);
+    assert!(!records.iter().any(lifecycle::is_return));
+    let proof = runtime_recovery_service::current_execution_end(&records, state).unwrap().unwrap();
+    assert!(String::from_utf8_lossy(proof.source().payload()).contains("server_overloaded"));
+    assert_eq!(fs::read(&child).unwrap(), original);
+    let next = NextOperationService::new(CanonicalEvidenceStoreFactory.open_read_only(&fixture.canonical).unwrap())
+        .inspect("cycle-1").unwrap();
+    assert_eq!(next.operation(), Some(NextOperation::RuntimeRecovery));
+}
+
+#[test]
+fn case15_late_failure_before_continuation_dispatch_requires_a_new_review() {
+    for was_followup in [false, true] {
+        let directory = TestDirectory::new();
+        let (fixture, sessions, child) = if was_followup {
+            let fixture = seed_stage4_recovery_fixture(&directory.0, Stage4RecoveryPhase::DispatchPostObserved, None);
+            let (sessions, child, _) = native_fixture(&fixture, Stage4RecoveryPhase::DispatchPostObserved);
+            recover(&fixture, &sessions);
+            let (records, state) = c18_snapshot(&fixture.canonical);
+            let DurableDelegatedLifecycleView::ResultReceivedUnjudged(original) =
+                DelegatedLifecycleService::project_snapshot(&records, state).unwrap()
+            else { panic!("original result") };
+            activity_trace::c13_review(&fixture, &original, "before-late-failure");
+            let pre = activity_trace::c13_followup_pre(original.bound(), "will-fail-late");
+            assert_ne!(c13_hook(&fixture, pre.clone())["hookSpecificOutput"]["permissionDecision"], "deny");
+            append_followup(&sessions, &child, &pre, "late-failed-followup", 20, None);
+            (fixture, sessions, child)
+        } else { incomplete(&directory) };
+        recover(&fixture, &sessions);
+        let pending = continued(&fixture, "continue-before-late-failure");
+        let mut lines = read_lines(&child);
+        lines.push(json!({"type":"event_msg","timestamp":"2026-09-14T00:00:30.000Z",
+            "payload":{"type":"task_complete","turn_id":pending.predecessor_turn_id(),
+                "error":{"message":"Selected model is at capacity.","codex_error_info":"server_overloaded"}}}));
+        write_jsonl(&child, &lines);
+        assert!(recover(&fixture, &sessions).contains("server_overloaded"));
+        let before = c18_snapshot(&fixture.canonical);
+        if let Some(id) = pending.interrupted_pre_id() {
+            let original_pre = before.0.iter().find(|row| row.source().record_id() == id).unwrap();
+            let replay = CodexHookInput::read_stored(original_pre.source().payload()).unwrap();
+            let response = followup::pre_with_observer(&replay, &fixture.canonical, &c18_root(&fixture), &observe).unwrap();
+            assert!(!matches!(response.control_response(), CodexHookResponse::DenyPreTool { .. }), "{response:?}");
+            assert_eq!(c18_snapshot(&fixture.canonical), before);
+        }
+        let contract = NextOperationService::new(CanonicalEvidenceStoreFactory.open_read_only(&fixture.canonical).unwrap())
+            .inspect("cycle-1").unwrap();
+        let raw = activity_trace::c13_followup_pre(pending.bound(), "stale-unused-continuation");
+        let input = CodexHookInput::parse(serde_json::to_vec(&raw).unwrap()).unwrap();
+        let response = followup::pre_with_observer(&input, &fixture.canonical, &c18_root(&fixture), &observe).unwrap();
+        assert!(matches!(response.control_response(), CodexHookResponse::DenyPreTool { .. }),
+            "late failure (followup={was_followup}): operation {:?}, response {response:?}", contract.operation());
+        assert_eq!(c18_snapshot(&fixture.canonical), before);
+        assert_eq!(contract.operation(), Some(NextOperation::RuntimeRecovery));
+        let proof = runtime_recovery_service::current_execution_end(&before.0, before.1).unwrap().unwrap();
+        assert_eq!(contract.runtime_recovery_context().unwrap().execution_end_proof_id.as_deref(), Some(proof.source().record_id()));
+        submit_review(&fixture, &review_payload(&fixture, "RetryStage", "Ended"), "review-late-failure").unwrap();
+        let (records, state) = c18_snapshot(&fixture.canonical);
+        assert_eq!(state.attempt().unwrap().sequence().get(), before.1.attempt().unwrap().sequence().get() + 1);
+        assert_eq!(records.iter().filter(|row| lifecycle::is_return(row)).count(), usize::from(was_followup));
+        assert!(runtime_recovery_service::current_execution_end(&records, state).unwrap().is_none());
+    }
+}
+
+#[test]
+fn case15_stop_waits_for_user_only_after_reviewed_recovery_actually_fails() {
+    let directory = TestDirectory::new();
+    let (fixture, sessions, _) = incomplete(&directory);
+    let root = c18_root(&fixture);
+    let missing = sessions.join("missing-original-source");
+    let stop = |session: &str, agent: Option<&str>, repeat| {
+        let mut value = json!({"session_id":session,"turn_id":"turn-stage4-owner",
+            "hook_event_name":"Stop","stop_hook_active":repeat});
+        if let Some(agent) = agent { value["agent_id"] = json!(agent); }
+        CodexHookInput::parse(serde_json::to_vec(&value).unwrap()).unwrap()
+    };
+    let inspect = || recover_returns::inspect_with_observer(&fixture.canonical, &root, true, &missing, None).unwrap();
+    let failure = inspect();
+    assert!(failure.failed);
+    let before = c18_snapshot(&fixture.canonical);
+    let outcome = crate::codex_hook_entrypoint::terminal::route_stop_after_recovery(
+        &stop("session-old", None, false), &fixture.canonical, &root, failure).unwrap();
+    assert!(outcome.release_authority().is_none());
+    let response = outcome.into_response();
+    assert!(matches!(response.control_response(), CodexHookResponse::Block { .. }), "{response:?}");
+    assert_eq!(c18_snapshot(&fixture.canonical), before);
+    submit_review(&fixture, &review_payload(&fixture, "Continue", "Unresolved"), "review-unavailable-runtime").unwrap();
+    let reviewed = c18_snapshot(&fixture.canonical);
+    for repeat in [false, true] {
+        let outcome = crate::codex_hook_entrypoint::terminal::route_stop_after_recovery(
+            &stop("session-old", None, repeat), &fixture.canonical, &root, inspect()).unwrap();
+        assert!(outcome.release_authority().is_none());
+        let response = outcome.into_response();
+        assert!(!matches!(response.control_response(), CodexHookResponse::Block { .. }), "{response:?}");
+        assert!(format!("{response:?}").contains("사용자 선택"));
+        assert_eq!(c18_snapshot(&fixture.canonical), reviewed);
+    }
+    for (session, agent) in [("unrelated", None), ("session-old", Some(CHILD))] {
+        let response = crate::codex_hook_entrypoint::terminal::route_stop_after_recovery(
+            &stop(session, agent, false), &fixture.canonical, &root, inspect()).unwrap().into_response();
+        assert!(!format!("{response:?}").contains("사용자 선택"));
+    }
+    // A successful inspection after a review is still normal unfinished work.
+    let response = crate::codex_hook_entrypoint::terminal::route_stop_after_recovery(
+        &stop("session-old", None, true), &fixture.canonical, &root,
+        recover_returns::inspect_with_observer(&fixture.canonical, &root, true, &sessions, None).unwrap())
+        .unwrap().into_response();
+    assert!(matches!(response.control_response(), CodexHookResponse::Block { .. }), "{response:?}");
+    assert_eq!(c18_snapshot(&fixture.canonical), reviewed);
+}

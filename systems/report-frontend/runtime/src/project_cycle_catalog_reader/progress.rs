@@ -2,7 +2,6 @@
 
 use super::*;
 use serde_json::{Value, json};
-use ody_application::services::stage_report_evidence_decoder::decode_stage5_code_change_set_for_contract;
 use ody_domain::canonical_delegation::{Stage8CheckMatrixOutcome, Stage8CheckState};
 
 impl ProjectCycleCatalogReader {
@@ -116,10 +115,8 @@ fn stage5_changed_files(records: &[StoredCanonicalSource], attempt: &AttemptTime
         || injection.attempt().sequence() != attempt.sequence()
         || !injection.declares_stage_code_change_set_contract()
     { return None; }
-    let changes = decode_stage5_code_change_set_for_contract(
-        Some(record.source().payload()), &injection.delegated_return_correlation_line(), returned.clone(),
-        injection.stage_code_change_contract_version().expect("검증된 코드 변경 지시"),
-    ).ok()?;
+    let changes = ody_application::services::code_change_evidence::decode_return(
+        &injection, &records.iter().collect::<Vec<_>>(), record.source().payload(), returned.clone()).ok()?;
     if changes.outcome() == ody_domain::project_report::StageCodeChangeOutcomeV1::Unavailable {
         return None;
     }

@@ -186,6 +186,10 @@ pub(super) fn tool_notice(
     }));
     let purpose = if let Some(argv) = ody {
         match argv.get(1).map(String::as_str).zip(argv.get(2).map(String::as_str)) {
+            Some(("code-evidence", "context")) => "코드 변경 근거를 저장할 준비 확인",
+            Some(("code-evidence", "capture")) => "수정 전 코드 원본 저장",
+            Some(("code-evidence", "seal")) => "수정 후 코드와 변경 내용 저장",
+            Some(("code-evidence", "read")) => "수정 전후 코드 조회",
             Some(("memory", "save")) => "단기기억 저장",
             Some(("memory", "list" | "read")) => "저장된 작업 기억 조회",
             Some(("cycle", "status")) => "현재 단계와 허용 작업 조회",
@@ -210,7 +214,29 @@ pub(super) fn tool_notice(
     } else {
         "도구 요청과 결과 확인"
     };
-    let mut notice = format!("{actor} · {purpose}\n도구: {} · 호출: {}", tool.tool_name, tool.call_id);
+    let exit_code = tool.response.and_then(|value| value.get("exit_code")).and_then(Value::as_i64);
+    let result = if denied.is_some() {
+        "실행 전에 차단됐습니다. 아래 이유를 확인해 요청을 바로잡아야 합니다."
+    } else if tool.failure_notice().is_some() || exit_code.is_some_and(|code| code != 0) {
+        "오류가 반환됐습니다. 오류 내용을 확인한 뒤 다음 작업을 판단해야 합니다."
+    } else if prior.is_some() {
+        "확인할 안내가 있습니다. 아래 결과 안내를 확인해야 합니다."
+    } else if waiting {
+        if tool.response.is_some() {
+            "대기 응답이 도착했습니다. 새 담당 결과가 있는지 확인할 차례입니다."
+        } else {
+            "담당의 결과나 새 입력을 기다리고 있습니다."
+        }
+    } else if exit_code == Some(0) {
+        "명령이 정상 종료됐습니다. 결과 내용을 확인할 차례입니다."
+    } else if tool.tool_name == "Bash" && tool.response
+        .and_then(|value| value.get("session_id")).and_then(Value::as_i64).is_some()
+    {
+        "실행 중인 명령에서 중간 응답이 왔습니다. 최종 결과를 기다립니다."
+    } else {
+        "응답이 도착했습니다. 성공 여부와 결과 내용을 확인할 차례입니다."
+    };
+    let mut notice = format!("{purpose}: {result}\n담당: {actor}\n도구: {} · 호출: {}", tool.tool_name, tool.call_id);
     if let Some(argv) = ody {
         // Protected commands may carry one-use admission tokens and full source text.
         // Show their actual operation; retain arguments only in the original trace.

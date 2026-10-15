@@ -8,3 +8,5 @@ mod project_codex_hook_restore;
 mod project_codex_hook_store;
 pub mod project_codex_hooks;
 pub mod short_term_memory;
+
+pub mod code_snapshot;

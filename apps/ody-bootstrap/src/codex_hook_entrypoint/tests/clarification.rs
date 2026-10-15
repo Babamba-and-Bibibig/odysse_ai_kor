@@ -321,6 +321,11 @@ fn case8_session_start_always_announces_mode_without_changing_authority() {
                         .contains("waiting recovery fixture")
                 );
             }
+            if target == RecoveryFixtureState::UnboundUserApproval {
+                let notice = response["systemMessage"].as_str().unwrap();
+                assert!(notice.contains("project/는 읽기만 허용"), "{response}");
+                assert!(notice.contains("쓰기·실행·검사·빌드·설치는 허용하지 않습니다"), "{response}");
+            }
             assert_eq!(fs::read(&fixture.canonical).ok(), canonical);
             assert_eq!(
                 fs::read(

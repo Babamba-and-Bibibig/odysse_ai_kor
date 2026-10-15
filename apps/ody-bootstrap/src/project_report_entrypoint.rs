@@ -16,6 +16,7 @@ use ody_domain::project_history::{
 use ody_report_runtime::project_report_runtime::PublishedProjectReport;
 
 mod evidence;
+mod code_supplement;
 mod server_lifecycle;
 mod stage9;
 mod trust;
@@ -68,6 +69,7 @@ impl ProjectReportDelivery {
 /// Runs the existing-only public report CLI.
 pub(crate) fn run(command: &str, args: &[String]) -> CliResult<()> {
     match command {
+        "supplement-code" => code_supplement::run(args),
         "project-build" => Err(
             "무제한 project-build는 비활성화됐습니다. 정식 Stage 9만 게시본을 준비할 수 있습니다"
                 .into(),

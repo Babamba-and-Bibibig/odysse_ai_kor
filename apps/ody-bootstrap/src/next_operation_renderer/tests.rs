@@ -445,7 +445,8 @@ pub(crate) fn assert_auxiliary_commands(contract: &NextOperationContract) {
     for key in ["schema", "snapshot", "stage", "attempt", "disposition", "operation", "required_inputs",
         "alternatives", "execution_requirement", "completion", "boundary", "effect",
         "unavailable_reason", "return_validation_error", "launch",
-        "prepared_instruction", "delegated_review_argv", "followup_launch", "refresh_argv_bindings"] {
+        "prepared_instruction", "delegated_review_argv", "followup_launch", "refresh_argv_bindings",
+        "project_shell_command_usage"] {
         assert_eq!(actionable[key], value[key], "actionable view changed {key}");
     }
     if value["inline_input"].is_object() {

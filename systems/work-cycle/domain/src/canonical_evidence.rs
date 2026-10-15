@@ -532,6 +532,8 @@ pub enum PersistedCycleAction {
 pub enum PersistedControlKind {
     /// Exact same-session user prompt that changes the current root turn without changing state.
     UserContinuation,
+    /// Program-retained before/after code evidence; does not advance the cycle.
+    CodeChangeEvidence,
     /// Original runtime return proof or explicit root recovery review (codec tag 11).
     RuntimeRecovery,
     /// Review of stored initial instruction material before launch (codec tag 10).
@@ -1006,6 +1008,7 @@ fn validate_control_projection(
 ) -> Result<(), EvidenceValidationError> {
     let valid =
         match kind {
+            PersistedControlKind::CodeChangeEvidence => payload.len() == 33 && payload[0] == 1,
             PersistedControlKind::CycleAuthority | PersistedControlKind::UserContinuation => {
                 RecoveryAuthority::decode(payload).is_ok()
             }
@@ -1051,6 +1054,7 @@ fn validate_control_state(
     kind: PersistedControlKind,
 ) -> Result<(), EvidenceValidationError> {
     let valid = match kind {
+        PersistedControlKind::CodeChangeEvidence => matches!(state.view(), CycleStateView::Active(attempt) if matches!(attempt.stage(), CanonicalStage::Implementation | CanonicalStage::Correction)),
         PersistedControlKind::UserContinuation => matches!(
             state.view(),
             CycleStateView::Active(_)
@@ -1684,6 +1688,7 @@ fn decode_wait_reason(code: u8) -> Result<WaitReason, EvidenceValidationError> {
 
 const fn control_kind_code(kind: PersistedControlKind) -> u8 {
     match kind {
+        PersistedControlKind::CodeChangeEvidence => 13,
         PersistedControlKind::UserContinuation => 12,
         PersistedControlKind::CycleAuthority => 1,
         PersistedControlKind::Interruption => 2,
@@ -1701,6 +1706,7 @@ const fn control_kind_code(kind: PersistedControlKind) -> u8 {
 
 fn decode_control_kind(code: u8) -> Result<PersistedControlKind, EvidenceValidationError> {
     match code {
+        13 => Ok(PersistedControlKind::CodeChangeEvidence),
         12 => Ok(PersistedControlKind::UserContinuation),
         1 => Ok(PersistedControlKind::CycleAuthority),
         2 => Ok(PersistedControlKind::Interruption),

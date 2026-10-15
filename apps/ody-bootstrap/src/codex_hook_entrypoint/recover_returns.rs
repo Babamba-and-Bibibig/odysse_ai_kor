@@ -1,4 +1,4 @@
-//! Reprocessing occurs only at real recovery, PostCompact and root Stop boundaries.
+//! Reprocessing uses real recovery, PostCompact, root Stop and delivered wait notifications.
 
 use super::*;
 mod interruption;
@@ -21,21 +21,59 @@ use ody_project_system::codex_return_source::{
     ReturnSourceRequest, SelectedCompletion, SelectedReturnSource,
 };
 
+pub(super) struct RecoveryInspection {
+    pub notice: String,
+    pub failed: bool,
+}
+
+/// Called only after the hook has verified the current formal root turn. The
+/// provider notification triggers the existing proof reader; it supplies no proof.
+pub(super) fn after_wait_notification(
+    input: &CodexHookInput,
+    database: &Path,
+    root: &RootContext<'_>,
+    resolve_sessions: impl FnOnce() -> EntryResult<PathBuf>,
+) -> EntryResult<Option<CodexHookResponse>> {
+    if input.observed_runtime_agent_id().is_some() || !input.has_delegated_wait_notification() {
+        return Ok(None);
+    }
+    // A progress message can also end wait_agent. Inspect durable/native sources
+    // only; synchronous host interruption reads remain at Stop/recovery boundaries.
+    let recovered = resolve_sessions().and_then(|sessions|
+        inspect_with_observer(database, root, true, &sessions, None)
+    ).unwrap_or_else(|error| RecoveryInspection {
+        notice: format!("대기 알림 뒤 원래 실행 근거 회수 실패: {error}. 원래 도구 결과와 실패 기록은 유지됩니다"),
+        failed: true,
+    });
+    if recovered.notice.is_empty() { return Ok(None); }
+    let guidance = match next_operation_response(database, root) {
+        Ok(CodexHookResponse::AddUserPromptContext { context }) => context,
+        Ok(_) => String::new(),
+        Err(error) => format!("현재 실행 안내를 확인하지 못했습니다: {error}"),
+    };
+    Ok(Some(CodexHookResponse::AddPostToolContext {
+        context: format!("{}\n{guidance}", recovered.notice),
+    }))
+}
+
+pub(super) fn inspect(
+    database: &Path,
+    root: &RootContext<'_>,
+    inspect_native: bool,
+) -> EntryResult<RecoveryInspection> {
+    let sessions = codex_sessions_root()?;
+    inspect_with_observer(database, root, inspect_native, &sessions,
+        Some(&|agent, parent, turn| {
+            ody_project_system::codex_app_server::read_interrupted_turn(agent, parent, turn)
+        }))
+}
+
 pub(super) fn run(
     database: &Path,
     root: &RootContext<'_>,
     inspect_native: bool,
 ) -> EntryResult<String> {
-    let sessions = codex_sessions_root()?;
-    run_with_observer(
-        database,
-        root,
-        inspect_native,
-        &sessions,
-        Some(&|agent, parent, turn| {
-            ody_project_system::codex_app_server::read_interrupted_turn(agent, parent, turn)
-        }),
-    )
+    inspect(database, root, inspect_native).map(|result| result.notice)
 }
 
 pub(super) fn codex_sessions_root() -> EntryResult<PathBuf> {
@@ -56,6 +94,7 @@ pub(super) fn run_with_sessions(
     run_with_observer(database, root, inspect_native, sessions, None)
 }
 
+#[cfg(test)]
 pub(super) fn run_with_observer(
     database: &Path,
     root: &RootContext<'_>,
@@ -63,13 +102,25 @@ pub(super) fn run_with_observer(
     sessions: &Path,
     observer: Option<&InterruptionObserver>,
 ) -> EntryResult<String> {
+    inspect_with_observer(database, root, inspect_native, sessions, observer)
+        .map(|result| result.notice)
+}
+
+pub(super) fn inspect_with_observer(
+    database: &Path,
+    root: &RootContext<'_>,
+    inspect_native: bool,
+    sessions: &Path,
+    observer: Option<&InterruptionObserver>,
+) -> EntryResult<RecoveryInspection> {
     // Terminal outcomes are frozen. Late returns remain in raw evidence and
     // cannot be adopted into an attempt that no longer exists.
     if open_evidence_read_only(database)?.replay_cycle(root.cycle_id)?.is_terminal() {
-        return Ok(String::new());
+        return Ok(RecoveryInspection { notice: String::new(), failed: false });
     }
     let rows = trace_rows(root)?;
     let mut notices = Vec::new();
+    let mut failed = false;
     if recover_retained_post(database, root, &rows)? {
         notices.push("보관된 원래 Post를 연결했습니다; 담당 작업은 재실행하지 않았습니다".into());
     }
@@ -107,8 +158,9 @@ pub(super) fn run_with_observer(
         match result {
             Ok(Some(notice)) => notices.push(notice),
             Ok(None) => {}
-            Err(error) => notices
-                .push(format!("저장된 완료 증거 복구 실패: {}: {error}", row.source().record_id())),
+            Err(error) => {
+                notices.push(format!("저장된 완료 증거 복구 실패: {}: {error}", row.source().record_id()));
+            }
         }
     }
     for row in rows.iter().filter(|r| {
@@ -156,6 +208,7 @@ pub(super) fn run_with_observer(
             candidates.push((id, Some(input)));
         }
     }
+    let mut current_injection_id = None;
     if inspect_native {
         let state = open_evidence_read_only(database)?.replay_cycle(root.cycle_id)?;
         if DelegatedAttempt::from_active(state).is_ok() {
@@ -177,6 +230,7 @@ pub(super) fn run_with_observer(
                 }
                 _ => None,
             };
+            current_injection_id = pending.map(str::to_owned);
             if let Some(id) = pending
                 && !candidates.iter().any(|(existing, _)| existing == id)
             {
@@ -188,10 +242,13 @@ pub(super) fn run_with_observer(
         match recover_one(database, root, sessions, &injection_id, input.as_ref(), None, observer) {
             Ok(Some(notice)) => notices.push(notice),
             Ok(None) => notices.push(format!("반환 수신 대기: {injection_id}; 원래 실행의 완료 또는 선택된 원문이 아직 확인되지 않습니다")),
-            Err(error) => notices.push(format!("반환 원문 복구 실패: {injection_id}: {error}")),
+            Err(error) => {
+                failed |= current_injection_id.as_deref() == Some(injection_id.as_str());
+                notices.push(format!("반환 원문 복구 실패: {injection_id}: {error}"));
+            }
         }
     }
-    Ok(notices.join("\n"))
+    Ok(RecoveryInspection { notice: notices.join("\n"), failed })
 }
 
 fn recover_retained_post(

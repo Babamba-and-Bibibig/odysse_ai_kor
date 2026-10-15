@@ -681,6 +681,10 @@ fn validate_direct_lineage_with_authority(
     prior: &[StoredCanonicalSource],
     authority: Option<&RecoveryAuthority>,
 ) -> Result<(), CanonicalCommitValidationError> {
+    if crate::services::code_change_evidence::is_record(record) {
+        return crate::services::code_change_evidence::validate_record(record, prior)
+            .map_err(|_| lineage_mismatch("코드 근거의 계보 또는 내용이 유효하지 않습니다"));
+    }
     if matches!(record.action(), Some(PersistedCycleAction::Control(action))
         if action.kind() == PersistedControlKind::UserContinuation)
     {
@@ -2114,6 +2118,12 @@ fn validate_control_source(
         return validate_post_judgment_recovery_source(before, source, payload);
     }
     let expected = match kind {
+        PersistedControlKind::CodeChangeEvidence => {
+            if payload != crate::services::code_change_evidence::projection(source.payload()) {
+                return Err(lineage_mismatch("코드 근거의 파생 표현이 정확한 바이트와 다릅니다"));
+            }
+            (CanonicalRole::Codegen, CanonicalSourceKind::RuntimeBoundary)
+        }
         PersistedControlKind::CycleAuthority if source.role() == CanonicalRole::Orchestra => {
             (CanonicalRole::Orchestra, CanonicalSourceKind::RuntimeBoundary)
         }

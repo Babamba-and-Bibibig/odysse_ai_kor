@@ -76,7 +76,7 @@ pub(super) fn response_notice(
         ParsedHookEvent::SubagentStop(_) => Some("담당 반환 알림 수신".into()),
         ParsedHookEvent::PreCompact(_) => Some("대화 요약 요청 수신".into()),
         ParsedHookEvent::PostCompact(_) => Some("대화 요약 후 작업 확인".into()),
-        ParsedHookEvent::PermissionRequest(_) => Some("실행 권한 승인 대기".into()),
+        ParsedHookEvent::PermissionRequest(_) => Some("호스트 실행 권한 요청 수신(결정·사용자 응답 미확인)".into()),
         ParsedHookEvent::Interrupt(_) => Some("사용자 중단 요청 수신".into()),
         ParsedHookEvent::Stop(boundary) if boundary.stop_hook_active => None,
         ParsedHookEvent::Stop(_) => Some("응답 종료 허용".into()),
@@ -136,6 +136,29 @@ impl ToolActivity<'_> {
 }
 
 impl CodexHookInput {
+    /// A delivered wait notification is a reason to inspect the original source,
+    /// never evidence that any delegated execution completed or failed.
+    #[must_use]
+    pub fn has_delegated_wait_notification(&self) -> bool {
+        let Some(tool) = self.tool_activity() else { return false };
+        if tool.phase != "PostToolUse" || !matches!(tool.tool_name,
+            "wait_agent" | "collaboration.wait_agent" | "collaboration_wait_agent"
+                | "collaborationwait_agent")
+        { return false; }
+        let decoded;
+        let response = match tool.response {
+            Some(Value::String(text)) => {
+                let Ok(value) = serde_json::from_str::<Value>(text) else { return false };
+                decoded = value;
+                &decoded
+            }
+            Some(response) => response,
+            None => return false,
+        };
+        response.get("timed_out").and_then(Value::as_bool) == Some(false)
+            && response.get("message").and_then(Value::as_str) == Some("Wait completed.")
+    }
+
     /// Returns the actual hook name without interpreting a lifecycle result.
     #[must_use]
     pub const fn event_name(&self) -> &'static str {

@@ -477,6 +477,7 @@ struct ChildCompletion {
     completed: Vec<u8>,
     turn_id: String,
     completed_at: String,
+    failure: Option<String>,
 }
 
 fn select_child(
@@ -559,6 +560,8 @@ fn select_child_with_pending(
                 completed: raw,
                 turn_id: turn.to_owned(),
                 completed_at,
+                failure: payload.get("error").filter(|error| !error.is_null())
+                    .map(|error| format!("원래 하위 담당 턴이 실패했습니다: {error}")),
             }));
         }
         if kind == "response_item" && payload["type"] == "message" && payload["role"] == "assistant"
@@ -609,13 +612,13 @@ fn completion(
     evidence: Vec<u8>,
 ) -> Result<SelectedCompletion> {
     let injection = CompleteDelegatedInjection::decode(request.injection_source.payload())?;
-    let issue = match &child.final_output {
-        None => Some("완료된 원래 하위 담당 턴에 최종 답변이 없습니다"),
+    let issue = child.failure.clone().or_else(|| match &child.final_output {
+        None => Some("완료된 원래 하위 담당 턴에 최종 답변이 없습니다".to_owned()),
         Some((_, payload, _)) if !injection.exact_return_matches_delegated_correlation(payload) => {
-            Some("완료된 원래 하위 담당 턴의 마지막 최종 반환에 주입 상관관계가 없습니다")
+            Some("완료된 원래 하위 담당 턴의 마지막 최종 반환에 주입 상관관계가 없습니다".to_owned())
         }
         _ => None,
-    };
+    });
     if let Some(issue) = issue {
         return Ok(SelectedCompletion::WithoutReturn(
             RuntimeExecutionEndProof {

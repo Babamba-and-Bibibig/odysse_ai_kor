@@ -3,10 +3,31 @@ mod activity_trace;
 mod app_server_trace;
 mod case1;
 mod case4_maintenance;
+mod case12;
 mod case13;
 mod case14;
 mod case15;
 mod case16;
+
+#[test]
+fn case17_project_prefix_reports_the_formal_control_contract() {
+    let executable = "/installed/ody";
+    let prefix = "cd -- '/workspace/project' && ";
+    for operation in ["followup-review", "judge", "dispatch", "recovery"] {
+        let command = format!("{prefix}'{executable}' cycle {operation} --db '/workspace/.xavi/canonical.sqlite3'");
+        let notice = super::project_prefixed_mutation_notice(&command, prefix, executable).unwrap();
+        assert!(notice.contains("단독 명령") && notice.contains("실행·저장되지 않았"));
+        assert!(!notice.contains("DB는 두 모드 모두 조회만"));
+    }
+    for command in [
+        format!("'{executable}' cycle judge"),
+        format!("{prefix}'{executable}' cycle status"),
+        format!("{prefix}'{executable}' cycle judge && touch file"),
+        format!("{prefix}'/other/ody' cycle judge"),
+    ] {
+        assert!(super::project_prefixed_mutation_notice(&command, prefix, executable).is_none());
+    }
+}
 mod clarification;
 mod delegated_event_race;
 mod delegation_control;
@@ -5571,6 +5592,20 @@ fn seed_report_fixture_until(
     stop_at_stage8_binding: bool,
     stop_before_stage8_dispatch: bool,
 ) -> WaitingRecoveryFixture {
+    seed_report_fixture_until_with_code(parent, stage8_outcome, stop_at_stage8_binding, stop_before_stage8_dispatch, 0)
+}
+
+fn seed_report_fixture_until_with_code(parent: &Path, stage8_outcome: Option<&str>,
+    stop_at_stage8_binding: bool, stop_before_stage8_dispatch: bool, code_mode: u8,
+) -> WaitingRecoveryFixture {
+    seed_report_fixture_with_start_order(parent, stage8_outcome, stop_at_stage8_binding,
+        stop_before_stage8_dispatch, code_mode, None)
+}
+
+fn seed_report_fixture_with_start_order(parent: &Path, stage8_outcome: Option<&str>,
+    stop_at_stage8_binding: bool, stop_before_stage8_dispatch: bool, code_mode: u8,
+    early_start_stage: Option<CanonicalStage>,
+) -> WaitingRecoveryFixture {
     let fixture =
         seed_stage4_recovery_fixture(parent, Stage4RecoveryPhase::AwaitingInjection, None);
     let (records, mut state) = c18_snapshot(&fixture.canonical);
@@ -5598,7 +5633,8 @@ fn seed_report_fixture_until(
         let expected_output = match stage {
             CanonicalStage::ImplementationPlanning => "return the exact implementation plan",
             CanonicalStage::Implementation | CanonicalStage::Correction => {
-                STAGE_CODE_CHANGE_SET_OUTPUT_CONTRACT
+                if code_mode>0 { ody_domain::canonical_delegation::STORED_STAGE_CODE_CHANGE_SET_OUTPUT_CONTRACT }
+                else { STAGE_CODE_CHANGE_SET_OUTPUT_CONTRACT }
             }
             CanonicalStage::Review => STAGE_REVIEW_FINDING_SET_OUTPUT_CONTRACT,
             CanonicalStage::Verification => STAGE8_CHECK_MATRIX_OUTPUT_CONTRACT,
@@ -5726,6 +5762,25 @@ fn seed_report_fixture_until(
             .order()
             .get();
 
+        let child_runtime =
+            c21_report_close_child_runtime(&logical_agent_id, &child_turn_id, &runtime_agent_id);
+        if early_start_stage == Some(stage) {
+            let raw = serde_json::to_vec(&serde_json::json!({
+                "hook_event_name":"SubagentStart", "session_id":"session-old",
+                "turn_id":child_turn_id, "agent_id":runtime_agent_id, "agent_type":"default",
+            })).unwrap();
+            let boundary = ody_domain::canonical_delegation::RuntimeStartBoundary::new(
+                Sha256Digest::of_payload(&raw), "session-old", &child_turn_id,
+                &runtime_agent_id, "default",
+            ).unwrap();
+            let source = c21_report_close_source(binding_id.clone(), stage, role,
+                CanonicalSourceKind::RuntimeBoundary, child_runtime.clone(),
+                vec![injection_id.clone(), pre_id.clone()], raw);
+            order = delegated.observe_runtime_start(state, order, source, boundary)
+                .unwrap().receipt().order().get();
+            let (rows, _) = c18_snapshot(&fixture.canonical);
+            assert!(DelegatedLifecycleService::executing_code_binding(&rows, &injection_id).is_err());
+        }
         let post_raw = format!("C21 ReportClose Stage {stage_number} selected Post").into_bytes();
         let post_boundary = DelegatedDispatchBoundary::post_tool_use(
             correlation,
@@ -5759,8 +5814,6 @@ fn seed_report_fixture_until(
             runtime_agent_type: ProvenanceRef::known("runtime_agent_type", "default").unwrap(),
         };
         let bound = pending.bind_runtime(&binding_id, &candidate).unwrap();
-        let child_runtime =
-            c21_report_close_child_runtime(&logical_agent_id, &child_turn_id, &runtime_agent_id);
         let binding_source = c21_report_close_source(
             binding_id.clone(),
             stage,
@@ -5770,14 +5823,22 @@ fn seed_report_fixture_until(
             vec![injection_id.clone(), post_id],
             bound.encode(),
         );
-        order =
-            delegated.bind_runtime(state, order, binding_source).unwrap().receipt().order().get();
+        if early_start_stage != Some(stage) {
+            order = delegated.bind_runtime(state, order, binding_source).unwrap().receipt().order().get();
+        }
+        if stage == CanonicalStage::Implementation && code_mode==1 { return fixture; }
+        if stage == CanonicalStage::Review && code_mode==4 { return fixture; }
+        if stage == CanonicalStage::Correction && code_mode==3 { return fixture; }
         if stage == CanonicalStage::Verification && stop_at_stage8_binding {
             return fixture;
         }
 
         let correlation_line = injection.delegated_return_correlation_line();
-        let return_payload = match stage {
+        let return_payload = if code_mode>=2 && matches!(stage,CanonicalStage::Implementation|CanonicalStage::Correction) {
+            let returned=case12::seed_return(&fixture,stage);
+            order=c18_snapshot(&fixture.canonical).0.len() as u64;
+            returned
+        } else { match stage {
             CanonicalStage::ImplementationPlanning => {
                 format!("{correlation_line}\nimplementation plan ready")
             }
@@ -5786,6 +5847,13 @@ fn seed_report_fixture_until(
                  {{\"schema\":\"xavi.stage-code-change-set.v1\",\"outcome\":\"no-change\",\
                  \"unavailable_reason\":null,\"correction_bases\":[],\"files\":[]}}"
             ),
+            CanonicalStage::Review if early_start_stage == Some(CanonicalStage::Correction) => format!(
+                "{correlation_line}\nXAVI_STAGE_REVIEW_FINDING_SET_V1\n{}",
+                serde_json::json!({"schema":"xavi.stage-review-finding-set.v1","outcome":"findings",
+                    "findings":[{"finding_id":"start-first-correction","severity":"medium",
+                        "locations":[{"path":"code.txt","line_start":1,"line_end":1}],
+                        "problem":"missing approved detail","impact":"incomplete result",
+                        "minimum_fix":"correct the approved line"}]})),
             CanonicalStage::Review => format!(
                 "{correlation_line}\nXAVI_STAGE_REVIEW_FINDING_SET_V1\n\
                  {{\"schema\":\"xavi.stage-review-finding-set.v1\",\"outcome\":\"no-findings\",\
@@ -5803,7 +5871,7 @@ fn seed_report_fixture_until(
                  CHECK\tfocused\t{}\nXAVI_STAGE8_CHECK_MATRIX_END_V1", stage8_outcome.unwrap_or("PASS")
             ),
             _ => unreachable!(),
-        }
+        }}
         .into_bytes();
         let return_source = c21_report_close_source(
             return_id.clone(),
@@ -6744,6 +6812,41 @@ fn case3_browser_execution_requires_the_current_stage8_delegate() {
 }
 
 #[test]
+fn case10_absolute_cargo_effects_preserve_current_actor_and_stage_authority() {
+    for verification in [true, false] {
+        let directory = TestDirectory::new();
+        let fixture = if verification { seed_stage8_bound_fixture(&directory.0) } else {
+            seed_stage4_recovery_fixture(&directory.0, Stage4RecoveryPhase::RuntimeBound, None)
+        };
+        let snapshot = super::open_evidence_read_only(&fixture.canonical).unwrap()
+            .read_cycle_snapshot("cycle-1").unwrap();
+        let view = DelegatedLifecycleService::project_snapshot(snapshot.records(), snapshot.state()).unwrap();
+        let DurableDelegatedLifecycleView::RuntimeBound(binding) = &view else { panic!("bound fixture"); };
+        for (agent, turn, current) in [
+            (view.runtime_agent_id(), binding.child_runtime_turn_id(), true),
+            (None, "turn-stage4-owner", false), (Some("other-agent"), binding.child_runtime_turn_id(), false),
+        ] {
+            for (args, read_effect) in [("test --locked --lib", true), ("build --release", true), ("fmt", false)] {
+                let input = CodexHookInput::parse(serde_json::to_vec(&serde_json::json!({
+                    "session_id":"session-old", "turn_id":turn, "agent_id":agent,
+                    "hook_event_name":"PreToolUse", "tool_name":"Bash", "tool_use_id":"case10",
+                    "cwd":fixture.project_root,
+                    "tool_input":{"command":format!("/installed/.cargo/bin/cargo {args}")},
+                })).unwrap()).unwrap();
+                let observation = ody_project_system::codex_hook::product_effect::classify(
+                    &input, &fixture.bootstrap_root, &fixture.project_root);
+                // The scope unit test proves the registered executable path separately.
+                // Here an admitted path must still pass the real canonical actor/stage gate.
+                let response = super::product_effect::pre(&input, &snapshot, &observation, "cycle-1",
+                    &fixture.bootstrap_root, &fixture.project_root, None).unwrap();
+                assert_eq!(response.is_none(), verification && current && read_effect,
+                    "verification={verification}, current={current}, args={args}: {response:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn current_root_known_product_effects_are_denied_before_execution() {
     let directory = TestDirectory::new();
     let fixture =
@@ -6793,7 +6896,9 @@ fn current_root_known_product_effects_are_denied_before_execution() {
             "tool_input":{"command":document_patch}, "tool_use_id":"case6-document",
         }),
     );
-    assert_eq!(document["hookSpecificOutput"]["permissionDecision"], "deny", "{document}");
+    // Official-document-only patches use the durable root's existing document authority;
+    // the product-effect denials above must not revive the older blanket document denial.
+    assert!(document["hookSpecificOutput"]["permissionDecision"].is_null(), "{document}");
     fs::create_dir_all(fixture.bootstrap_root.join("ody_doc")).unwrap();
     for name in ["starter.md", "ender.md", "ody_doc/05_read_before_path_that.md"] {
         let response = case4_run_hook(
@@ -6806,7 +6911,7 @@ fn current_root_known_product_effects_are_denied_before_execution() {
                 "tool_use_id":format!("case12-document-{name}"),
             }),
         );
-        assert_eq!(response["hookSpecificOutput"]["permissionDecision"], "deny", "{response}");
+        assert!(response["hookSpecificOutput"]["permissionDecision"].is_null(), "{response}");
     }
     assert_eq!(c18_snapshot(&fixture.canonical), before);
 }

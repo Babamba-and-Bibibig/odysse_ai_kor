@@ -107,6 +107,17 @@ pub fn verification_evidence_files(
         .collect()
 }
 
+/// Existing evidence authority, shared by root input guidance and worker instructions.
+pub const VERIFICATION_EVIDENCE_PATH_CONTRACT: &str =
+    "검증에 Ody 증거 파일이 필요하면 dispatch 전에 정식 work-input JSON의 최상위 \
+     verification_evidence_files 배열에 현재 증거 디렉터리 기준 상대 파일명을 선언한다. \
+     검사 로그뿐 아니라 필요한 준비 자료·원문 출력·최종 증거 기록을 포함한다. \
+     prose 경로와 verification_evidence_directory만으로 파일 접근 권한은 생기지 않는다. 기존 \
+     선언 파일은 cat·wc·shasum으로 읽고 필요하면 바이트를 stdin 처리로 전달한다. \
+     증거 디렉터리와 Python 파일 인수는 읽기 전용 선언이 아니다. 현재 \
+     Test 담당만 선언된 새 파일을 추가할 수 있고 기존 증거는 불변이다. \
+     자유 형식 입력도 유효하며 미선언 증거 쓰기를 허용하지 않는다.";
+
 /// Shared input guidance for producers and consumers of verification runtime paths.
 pub const VERIFICATION_RUNTIME_PATH_CONTRACT: &str =
     "선택 항목 runtime_paths는 문자열 TMPDIR·runtime_root와 문자열 배열 input_roots/output_roots를 사용합니다. .xavi/validation/<cycle-id>/stage8-attempt<sequence>/tmp 또는 runtime 아래 경로만 현재 시도의 Ody 실행 접근을 허용합니다. runtime은 지원되는 키가 아닙니다. 다른 환경 값과 제품 출력 경로에는 기존 검사가 적용됩니다. 자유 형식 작업 입력도 유효합니다.";

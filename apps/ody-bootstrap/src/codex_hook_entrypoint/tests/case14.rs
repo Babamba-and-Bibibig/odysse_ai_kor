@@ -106,6 +106,22 @@ fn case14_verification_dispatch_delivers_execution_guidance_and_preserves_replay
         "host Bash hook may omit",
         "prepare and use the exact current attempt",
         "request the required host execution permission up front",
+        "one bounded verification driver at a fixed path",
+        "prefix_rule limited to the interpreter and exact driver path",
+        "preserves the first-failure stop and live-review checkpoints",
+        "intended product URL and verification session",
+        "when using CDP, select an explicit target",
+        "다른 브라우저 프로토콜은 자체 세션 또는 페이지 신원을 사용한다",
+        "목적 문서 또는 동일 문서 전환을 관측",
+        "기존 제목이나 고정 대기는 준비 완료의 근거가 아니다",
+        "native session에서 실시간 검수 stdin을 열린 상태로 유지",
+        "필수 검수 전이나 중간의 EOF는 입력 부재이며 확인점 통과가 아니다",
+        "닫힌 입력 상태를 기억하여 진행 중·후속 검수 대기를 실패로 끝낸다",
+        "대기 중·후속 protocol 요청을 거절한다",
+        "같은 실패를 진행 중·후속 검수 대기에 전달한다",
+        "소유 실행 정리 전에 부분 검사 결과를 보존한다",
+        "연결 시작 때만이 아니라 연결 수명 전체에서",
+        "실행권·승인·검수 입력에 경과 시간에 따른 만료를 추가하지 않는다",
     ] {
         assert!(cautions.contains(required), "worker prompt omitted: {required}");
         assert_eq!(cautions.matches(required).count(), 1);
@@ -276,6 +292,8 @@ fn case14_delivered_cycle_release_preserves_followup_work_and_allows_maintenance
 
     for (tool, input) in [
         ("Bash", serde_json::json!({"command":"cargo build --release -p ody-bootstrap"})),
+        ("Read", serde_json::json!({"file_path":terminal.hook.project_root.join("README.md")})),
+        ("Bash", serde_json::json!({"command":"sed -n '29,51p' README.md", "workdir":terminal.hook.project_root})),
         ("Read", serde_json::json!({"file_path":terminal.hook.bootstrap_root.parent().unwrap().join("ody-external/session.jsonl")})),
         ("Bash", serde_json::json!({"command":format!("cat '{}'", terminal.hook.bootstrap_root.parent().unwrap().join("ody-external/session.jsonl").display())})),
         (
@@ -293,7 +311,7 @@ fn case14_delivered_cycle_release_preserves_followup_work_and_allows_maintenance
     }
     for (tool, input) in [
         ("Bash", serde_json::json!({"command":"cargo test", "workdir":terminal.hook.project_root})),
-        ("Read", serde_json::json!({"file_path":terminal.hook.project_root.join("README.md")})),
+        ("Bash", serde_json::json!({"command":"cat README.md > copy.md", "workdir":terminal.hook.project_root})),
         ("apply_patch", serde_json::json!({"patch":format!(
             "*** Begin Patch\n*** Update File: {}\n@@\n-a\n+b\n*** End Patch",
             terminal.hook.project_root.join("new.rs").display(),

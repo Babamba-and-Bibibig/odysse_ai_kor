@@ -1566,6 +1566,32 @@
     if (!values(attempt.raw_evidence).length) add(history, "p", "summary-unavailable", "원본 기록이 이 게시본에 연결되어 있지 않습니다.");
   }
 
+  function renderCodeHunks(parent, hunks) {
+    for (const hunk of hunks) {
+      const block = add(parent, "section", "code-hunk");
+      add(block, "h6", null, `변경 전 ${hunk.old_start}행부터 ${hunk.old_count}줄 → 변경 후 ${hunk.new_start}행부터 ${hunk.new_count}줄`);
+      const lines = add(block, "ol", "code-lines");
+      for (const line of hunk.lines) {
+        const row = add(lines, "li", `code-line code-line-${line.kind}`);
+        add(row, "span", "code-line-kind", { addition: "+ 추가", deletion: "− 삭제", context: "유지" }[line.kind]);
+        add(row, "span", "code-line-number", `이전 ${line.old_line ?? "—"} / 이후 ${line.new_line ?? "—"}`);
+        add(row, "code", "code-line-text", line.text);
+      }
+    }
+  }
+
+  function renderCodeSupplement(parent, original, reference, supplement) {
+    if (supplement?.availability !== "available") throw new Error(supplement?.reason || "검증된 보완 자료가 없습니다.");
+    if (supplement.source_payload_sha256 !== reference?.payload_sha256) throw new Error("보완 자료의 원래 반환이 다릅니다.");
+    const file = values(supplement.files).find(file => file.path === original.path);
+    if (!file || file.before_sha256 !== original.before_sha256 || file.after_sha256 !== original.after_sha256
+      || file.change_kind !== original.change_kind || file.diff_unavailable_reason || !values(file.hunks).length) {
+      throw new Error("보완 비교의 파일·전후 해시가 당시 기록과 다릅니다.");
+    }
+    add(parent, "p", "detail-notice", supplement.notice);
+    renderCodeHunks(parent, file.hunks);
+  }
+
   function renderChanges(parent, cycle, detailCycle, attempt, stage) {
     const section = add(parent, "section", "code-change-viewer");
     add(section, "h4", null, stage === 7 ? "정정한 파일" : "변경한 파일");
@@ -1615,17 +1641,22 @@
           : "이 파일의 변경은 기록되어 있지만 줄 단위 비교 자료는 제공되지 않았습니다.");
         renderFacts(panel, "facts", [["표시 제한 사유", file.diff_unavailable_reason.detail]]);
       } else add(panel, "p", "detail-notice", "당시 반환에 기록된 변경 구간입니다. 이전·이후 줄 번호와 삭제(−)·추가(+)를 함께 표시합니다. 전체 파일 본문이 저장됐다는 뜻은 아닙니다.");
-      for (const hunk of file.hunks) {
-        const block = add(panel, "section", "code-hunk");
-        add(block, "h6", null, `변경 전 ${hunk.old_start}행부터 ${hunk.old_count}줄 → 변경 후 ${hunk.new_start}행부터 ${hunk.new_count}줄`);
-        const lines = add(block, "ol", "code-lines");
-        for (const line of hunk.lines) {
-          const row = add(lines, "li", `code-line code-line-${line.kind}`);
-          add(row, "span", "code-line-kind", { addition: "+ 추가", deletion: "− 삭제", context: "유지" }[line.kind]);
-          add(row, "span", "code-line-number", `이전 ${line.old_line ?? "—"} / 이후 ${line.new_line ?? "—"}`);
-          add(row, "code", "code-line-text", line.text);
-        }
+      renderCodeHunks(panel, file.hunks);
+      if (file.diff_unavailable_reason && file.diff_unavailable_reason.code !== "binary-change") {
+        const button = add(panel, "button", "code-supplement-button", "전후 해시로 검증한 보완 비교 열기");
+        button.type = "button";
+        const recovered = add(panel, "div", "code-supplement");
+        button.addEventListener("click", async () => {
+          button.disabled = true;
+          recovered.replaceChildren();
+          try {
+            const value = await requestEvidence(cycle, changes.source_reference);
+            renderCodeSupplement(recovered, file, changes.source_reference, value.code_diff_supplement);
+          } catch (cause) { add(recovered, "p", "summary-unavailable", cause.message); }
+          finally { button.disabled = false; }
+        });
       }
+
     }
     changes.files.forEach((file, i) => {
       const button = add(selector, "button", "code-file-selector-button", file.path);
