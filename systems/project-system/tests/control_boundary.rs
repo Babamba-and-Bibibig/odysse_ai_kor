@@ -366,8 +366,8 @@ fn compact_round_trip_preserves_a_pending_permission_gate() {
     let context = ActiveStopContext::new("cycle-control", recovery_authority()).unwrap();
     let response = route_stop_with_outcome(&stop, Some(&context), &control).unwrap().into_response();
     let encoded: serde_json::Value = serde_json::from_slice(&response.encode(&stop).unwrap()).unwrap();
-    assert!(encoded.get("decision").is_none());
-    assert!(encoded["systemMessage"].as_str().unwrap().contains("권한 결정"));
+    assert_eq!(encoded["decision"], "block");
+    assert!(encoded["reason"].as_str().unwrap().contains("권한 결정"));
     assert_eq!(
         recovered.decide_stop(),
         Ok(StopDecision::WorkRemaining {

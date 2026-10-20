@@ -152,12 +152,21 @@ fn select_turn_items(
 #[cfg(test)]
 mod tests;
 
-/// Observes one exact interrupted or failed worker turn, without proving tool completion.
-pub fn read_interrupted_turn(
+/// A read-only host observation, not permission, completion, or cancellation authority.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkerTurnObservation {
+    /// Exact original interruption/failure evidence; tool effects remain unresolved.
+    Interrupted(Vec<u8>),
+    /// The exact latest worker turn is active and waiting for a host approval.
+    WaitingOnApproval,
+}
+
+/// Observes the exact worker at the existing recovery boundary without starting a turn.
+pub fn read_worker_turn(
     thread_id: &str,
     parent_id: &str,
     turn_id: &str,
-) -> CodexActivityReadResult<Option<Vec<u8>>> {
+) -> CodexActivityReadResult<Option<WorkerTurnObservation>> {
     let home = std::env::var_os("CODEX_HOME")
         .filter(|v| !v.is_empty())
         .map(std::path::PathBuf::from)
@@ -167,7 +176,47 @@ pub fn read_interrupted_turn(
         &home.join("app-server-control/app-server-control.sock"),
         thread_id,
     )?;
-    select_interrupted_turn(&result, thread_id, parent_id, turn_id)
+    select_worker_turn(&result, thread_id, parent_id, turn_id)
+}
+
+/// Observes one exact interrupted or failed worker turn, without proving tool completion.
+pub fn read_interrupted_turn(
+    thread_id: &str,
+    parent_id: &str,
+    turn_id: &str,
+) -> CodexActivityReadResult<Option<Vec<u8>>> {
+    Ok(match read_worker_turn(thread_id, parent_id, turn_id)? {
+        Some(WorkerTurnObservation::Interrupted(evidence)) => Some(evidence),
+        _ => None,
+    })
+}
+
+/// Keeps host approval waiting distinct from interruption and an unknown running state.
+pub fn select_worker_turn(
+    result: &Value,
+    thread_id: &str,
+    parent_id: &str,
+    turn_id: &str,
+) -> CodexActivityReadResult<Option<WorkerTurnObservation>> {
+    // Reuse the original parent/worker validation and interruption selector.
+    if let Some(evidence) = select_interrupted_turn(result, thread_id, parent_id, turn_id)? {
+        return Ok(Some(WorkerTurnObservation::Interrupted(evidence)));
+    }
+    let thread = &result["thread"];
+    if thread["status"]["type"] != "active"
+        || !thread["status"]["activeFlags"].as_array().is_some_and(|flags|
+            flags.iter().any(|flag| flag == "waitingOnApproval"))
+    {
+        return Ok(None);
+    }
+    let turns = thread["turns"].as_array().ok_or("담당 snapshot에 turns가 없습니다")?;
+    let matching = turns.iter().enumerate()
+        .filter(|(_, turn)| turn["id"].as_str() == Some(turn_id)).collect::<Vec<_>>();
+    let [(index, turn)] = matching.as_slice() else {
+        return Err("승인 대기 turn이 없거나 모호합니다".into());
+    };
+    Ok((*index + 1 == turns.len() && turn["status"] == "inProgress")
+        .then_some(WorkerTurnObservation::WaitingOnApproval))
 }
 
 /// Selects public identity and terminal failure/interruption fields from a provider response.
@@ -188,7 +237,7 @@ pub fn select_interrupted_turn(
     if !matches!(thread["status"]["type"].as_str(), Some("notLoaded" | "idle" | "systemError")) {
         return Ok(None);
     }
-    let turns = thread["turns"].as_array().ok_or("worker snapshot lacks turns")?;
+    let turns = thread["turns"].as_array().ok_or("담당 snapshot에 turns가 없습니다")?;
     let matching = turns
         .iter()
         .enumerate()

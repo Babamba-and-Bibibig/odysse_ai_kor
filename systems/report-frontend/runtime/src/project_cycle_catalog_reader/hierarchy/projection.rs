@@ -364,6 +364,22 @@ fn project_segment_boundary(
             };
             boundary_available(kind, attempt, reason, source)
         }
+        CycleStateView::FinalClose
+            if boundary_judgment
+                .is_some_and(|(_, action)| action.kind() == JudgmentKind::FailureTerminated) =>
+        {
+            let (item, action) = boundary_judgment.expect("failure terminal judgment was checked");
+            SegmentBoundaryResultV1::available(
+                SegmentBoundaryKindV1::Failed,
+                SegmentStageAttemptV1::new(
+                    action.expected_stage(),
+                    action.expected_attempt_sequence(),
+                ),
+                action.rationale(),
+                super::super::report_reference(item.record)?,
+            )
+            .map_err(report_model_error)
+        }
         CycleStateView::FinalClose => SegmentBoundaryResultV1::unavailable(
             "구간 기준점에 보고 가능한 미종료 단계 시도가 없습니다",
         )

@@ -42,7 +42,7 @@ use crate::{cycle_summary, json_string};
 
 use super::terminal::exact_user_termination_terminal_prepared;
 use super::{
-    EntryResult, FORMAL_CYCLE_END_MARKER, RootContext, captured_at, known, path_text,
+    EntryResult, FORMAL_CYCLE_END_MARKER, RootContext, captured_at, is_user_termination_prompt, known, path_text,
     stored_source_is_formal_turn, validate_resolved_context_roots,
 };
 
@@ -55,7 +55,7 @@ pub(super) fn route_cycle_end_request(
     input: &CodexHookInput,
 ) -> EntryResult<CodexHookResponse> {
     let prompt = input.user_prompt().ok_or("싸이클 종료에는 UserPromptSubmit이 필요합니다")?;
-    if prompt.prompt().trim() != FORMAL_CYCLE_END_MARKER
+    if !is_user_termination_prompt(prompt.prompt())
         || input.observed_runtime_agent_id().is_some()
     {
         return Err("싸이클 종료 경로에는 정확한 종료 표식이 필요합니다".into());
@@ -164,7 +164,7 @@ pub(super) fn retain_completed_cycle_end(
     input: &CodexHookInput,
 ) -> EntryResult<()> {
     let prompt = input.user_prompt().ok_or("싸이클 종료 수신에는 UserPromptSubmit이 필요합니다")?;
-    if prompt.prompt().trim() != FORMAL_CYCLE_END_MARKER
+    if !is_user_termination_prompt(prompt.prompt())
         || input.observed_runtime_agent_id().is_some()
     {
         return Err("싸이클 종료 수신에는 실제 루트 사용자의 정확한 종료 표식이 필요합니다".into());
@@ -198,29 +198,6 @@ pub(super) fn retain_completed_cycle_end(
         return Err("싸이클 종료 수신을 다시 읽어 검증하지 못했습니다".into());
     }
     Ok(())
-}
-
-pub(super) fn explicit_end_authorized(
-    database: &Path,
-    root: &RootContext<'_>,
-) -> EntryResult<bool> {
-    let records = CanonicalEvidenceService::new(
-        CanonicalEvidenceStoreFactory::new().open_read_only(database)?,
-    )
-    .read_cycle(root.cycle_id)?;
-    let Some(final_record) = records.last() else { return Ok(false) };
-    let final_close = final_record.source();
-    if final_close.kind() != CanonicalSourceKind::FinalClose {
-        return Ok(false);
-    }
-    if matches!(final_record.action(), Some(PersistedCycleAction::Judgment(action))
-        if action.kind() == JudgmentKind::UserTerminated)
-    {
-        CloseLifecycleService::new(CanonicalEvidenceStoreFactory::new().open_read_only(database)?)
-            .validate_exact_user_termination_final_close(root.cycle_id)?;
-        return Ok(true);
-    }
-    completed_cycle_end_authorized(root, final_close)
 }
 
 pub(super) fn completed_cycle_end_authorized(
@@ -267,7 +244,7 @@ fn read_completed_cycle_end(
     let input = CodexHookInput::parse(receipt.body.as_bytes())?;
     let metadata: serde_json::Value = serde_json::from_str(&receipt.metadata_json_raw)?;
     let valid = input.user_prompt().is_some_and(|prompt| {
-        prompt.prompt().trim() == FORMAL_CYCLE_END_MARKER
+        is_user_termination_prompt(prompt.prompt())
             && receipt.user_turn_id.as_deref() == Some(prompt.turn_id())
             && metadata["session_id"] == prompt.session_id()
             && metadata["turn_id"] == prompt.turn_id()
@@ -285,7 +262,42 @@ fn read_completed_cycle_end(
     Ok(Some(input))
 }
 
-fn commit_user_termination(
+pub(super) fn commit_user_termination(
+    context: &ResolvedProjectHookContext,
+    root: &RootContext<'_>,
+    input: &CodexHookInput,
+    records: &[StoredCanonicalSource],
+    state: CycleState,
+) -> EntryResult<String> {
+    input.user_prompt().ok_or("싸이클 종료에는 UserPromptSubmit이 필요합니다")?;
+    state.attempt().ok_or("사용자 종료에는 종료되지 않은 시도가 필요합니다")?;
+    if let Some(context) = super::project_documents::prepare(
+        root, records, input, "user", "사용자가 작업싸이클 종료를 요청함",
+    )? {
+        return Ok(context);
+    }
+    write_user_termination(context, root, input, records, state)
+}
+
+pub(super) fn commit_user_termination_after_documents(
+    context: &ResolvedProjectHookContext,
+    root: &RootContext<'_>,
+    input: &CodexHookInput,
+    records: &[StoredCanonicalSource],
+    state: CycleState,
+    pending: &serde_json::Value,
+) -> EntryResult<String> {
+    if pending["kind"] != "user"
+        || pending["trigger"].as_str().map(str::as_bytes) != Some(input.raw())
+        || records.last().is_none_or(|record| pending["head"] != record.source().envelope_hash().to_string())
+        || !super::project_documents::completed(root, pending)?
+    {
+        return Err("사용자 종료에는 정확한 현재 프로젝트 문서 완료 근거가 필요합니다".into());
+    }
+    write_user_termination(context, root, input, records, state)
+}
+
+fn write_user_termination(
     context: &ResolvedProjectHookContext,
     root: &RootContext<'_>,
     input: &CodexHookInput,

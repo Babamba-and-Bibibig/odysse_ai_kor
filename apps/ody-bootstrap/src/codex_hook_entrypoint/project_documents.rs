@@ -1,0 +1,972 @@
+//! Project-owned document closeout before terminal canonical effects. Never runs root ender.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
+
+use ody_application::services::raw_evidence_read_service::RawEvidenceReadService;
+use ody_application::services::raw_evidence_write_service::RawEvidenceWriteService;
+use ody_domain::raw_evidence::RawEvidenceInput;
+use ody_evidence_db::development_trace::sqlite_raw_evidence_reader::SqliteRawEvidenceReader;
+use ody_evidence_db::development_trace::sqlite_raw_evidence_writer::SqliteRawEvidenceWriter;
+use ody_project_system::codex_hook::product_effect::PROJECT_DOCUMENT_FILES;
+use serde_json::{Value, json};
+
+use super::*;
+
+const START_ID: &str = "project-documents-start-v1";
+const MAX_DOCUMENT_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_ENTRY_BYTES: usize = 64 * 1024;
+
+fn digest(bytes: &[u8]) -> String {
+    Sha256Digest::of_payload(bytes).to_string()
+}
+
+fn read_event(root: &RootContext<'_>, id: &str) -> EntryResult<Option<Value>> {
+    let path = Path::new(root.bootstrap_root).join(".xavi/development_trace.sqlite3");
+    if !path.exists() {
+        return Ok(None);
+    }
+    let Some(row) = RawEvidenceReadService::new(SqliteRawEvidenceReader::open_read_only(path)?)
+        .show_cycle_event(root.cycle_id, id)?
+    else {
+        return Ok(None);
+    };
+    let metadata: Value = serde_json::from_str(&row.metadata_json_raw)?;
+    if metadata["producer"] != "project_document_lifecycle_v1"
+        || metadata["body_sha256"] != digest(row.body.as_bytes())
+    {
+        return Err("프로젝트 문서 영수증 무결성이 일치하지 않습니다".into());
+    }
+    Ok(Some(serde_json::from_str(&row.body)?))
+}
+
+fn record_event(root: &RootContext<'_>, id: &str, value: Value) -> EntryResult<()> {
+    if let Some(stored) = read_event(root, id)? {
+        if stored == value {
+            return Ok(());
+        }
+        return Err("프로젝트 문서 영수증의 재생이 저장된 근거와 다릅니다".into());
+    }
+    let body = value.to_string();
+    RawEvidenceWriteService::new(SqliteRawEvidenceWriter::open(
+        Path::new(root.bootstrap_root).join(".xavi/development_trace.sqlite3"),
+    )?)
+    .record(&RawEvidenceInput {
+        event_id: id.to_owned(),
+        cycle_id: root.cycle_id.to_owned(),
+        user_turn_id: value["turn"].as_str().map(str::to_owned),
+        kind: "ProjectDocuments".to_owned(),
+        role_name: "Orchestra".to_owned(),
+        summary: value["phase"].as_str().unwrap_or("프로젝트 문서").to_owned(),
+        metadata_json: json!({"producer":"project_document_lifecycle_v1",
+            "body_sha256":digest(body.as_bytes())})
+        .to_string(),
+        body,
+        received_at: captured_at(),
+    })?;
+    Ok(())
+}
+
+fn start_receipt(root: &RootContext<'_>) -> EntryResult<Option<Value>> {
+    let id = format!("{}-{START_ID}", root.cycle_id);
+    match read_event(root, &id)? {
+        Some(value) => Ok(Some(value)),
+        // The old ID is global, but read_event requires the same cycle. Preserve its
+        // original receipt without importing another cycle's initialization.
+        None => read_event(root, START_ID),
+    }
+}
+
+fn configured(root: &RootContext<'_>) -> EntryResult<bool> {
+    // Losing an initialized directory must not silently turn closeout off.
+    match fs::symlink_metadata(Path::new(root.project_root).join("doc")) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Ok(start_receipt(root)?.is_some())
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn document(root: &RootContext<'_>, name: &str) -> EntryResult<String> {
+    if !PROJECT_DOCUMENT_FILES.contains(&name) {
+        return Err("알 수 없는 프로젝트 문서입니다".into());
+    }
+    let project = Path::new(root.project_root);
+    if fs::canonicalize(project)? != project {
+        return Err("프로젝트 루트는 정확한 경로여야 합니다".into());
+    }
+    let directory = project.join("doc");
+    if !fs::symlink_metadata(&directory)?.file_type().is_dir() {
+        return Err("project/doc는 symlink가 아닌 일반 디렉터리여야 합니다".into());
+    }
+    let path = directory.join(name);
+    let metadata = fs::symlink_metadata(&path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if metadata.nlink() != 1 {
+            return Err("프로젝트 문서는 hard link로 다른 파일을 가리킬 수 없습니다".into());
+        }
+    }
+    if !metadata.file_type().is_file() || metadata.len() > MAX_DOCUMENT_BYTES {
+        return Err(
+            format!("프로젝트 문서는 크기 제한 내의 일반 파일이어야 합니다: {}", path.display()).into()
+        );
+    }
+    let text = fs::read_to_string(&path)?;
+    if text.trim().is_empty() {
+        return Err(format!("빈 프로젝트 문서입니다: {name}").into());
+    }
+    Ok(text)
+}
+
+pub(super) fn documents(root: &RootContext<'_>) -> EntryResult<Value> {
+    let mut values = serde_json::Map::new();
+    for name in PROJECT_DOCUMENT_FILES {
+        let text = document(root, name)?;
+        values.insert(
+            name.to_owned(),
+            json!({"sha256":digest(text.as_bytes()),
+            "bytes":text.len(), "lines":text.lines().count()}),
+        );
+    }
+    Ok(Value::Object(values))
+}
+
+fn inventory(root: &RootContext<'_>) -> Value {
+    let mut values = serde_json::Map::new();
+    for name in PROJECT_DOCUMENT_FILES {
+        let value = match document(root, name) {
+            Ok(text) => {
+                json!({"sha256":digest(text.as_bytes()), "bytes":text.len(), "lines":text.lines().count()})
+            }
+            Err(error) => json!({"unavailable":error.to_string()}),
+        };
+        values.insert(name.to_owned(), value);
+    }
+    Value::Object(values)
+}
+
+fn entry(root: &RootContext<'_>, name: &str) -> EntryResult<String> {
+    let text = document(root, name)?;
+    if text.len() > MAX_ENTRY_BYTES {
+        return Err(format!("project/doc/{name}이 훅 문맥의 64 KiB 제한을 초과합니다; 필수 참조를 빠뜨리지 않고 진입 문서를 줄이세요").into());
+    }
+    Ok(text)
+}
+
+pub(super) fn start_context(root: &RootContext<'_>, input: &CodexHookInput) -> EntryResult<String> {
+    if !configured(root)? {
+        return Ok("프로젝트 문서 시스템 미설정: project/doc/가 없습니다. 제품 계획에 문서 구성을 포함하세요. 자동 문서 시작·마감을 완료했다고 보고하지 마세요. 루트 starter/ender와 ody_doc/는 사용자 수동 관리 대상입니다.".to_owned());
+    }
+    let starter = entry(root, "starter.md")?;
+    let inventory = inventory(root);
+    if start_receipt(root)?.is_none() {
+        record_event(
+            root,
+            &format!("{}-{START_ID}", root.cycle_id),
+            json!({"phase":"start",
+            "session":input.runtime_session_id(), "turn":input.runtime_turn_id(),
+            "documents":inventory, "starter":starter}),
+        )?;
+    }
+    Ok(format!(
+        "프로젝트 문서 자동 시작 — {}/doc/starter.md\n아래는 실제 파일 본문입니다. 필수 읽기와 프로젝트 범위 규칙을 수행한 뒤 실질 작업을 시작하세요. 문서별 길이를 확인하고 필요한 본문을 나누어 읽으세요. Ody 루트 starter/ender는 이 자동 처리 대상이 아닙니다.\n문서 목록: {inventory}\n<project-starter>\n{starter}\n</project-starter>",
+        root.project_root,
+    ))
+}
+
+fn has_work(root: &RootContext<'_>, records: &[StoredCanonicalSource]) -> EntryResult<bool> {
+    if records.iter().any(|record| {
+        matches!(
+            record.source().kind(),
+            CanonicalSourceKind::OrchestraPlan | CanonicalSourceKind::AgentReturn
+        )
+    }) {
+        return Ok(true);
+    }
+    let path = Path::new(root.bootstrap_root).join(".xavi/development_trace.sqlite3");
+    if !path.exists() {
+        return Ok(false);
+    }
+    // Before the first plan, retain actual successful project investigation as work too.
+    for row in RawEvidenceReadService::new(SqliteRawEvidenceReader::open_read_only(path)?)
+        .list_cycle(root.cycle_id)?
+    {
+        if row.kind_raw != "PostToolUse" {
+            continue;
+        }
+        let metadata: Value = serde_json::from_str(&row.metadata_json_raw)?;
+        if metadata["authority_source_id"].as_str().is_none() {
+            continue;
+        }
+        let Ok(input) = CodexHookInput::parse(row.body.as_bytes()) else { continue };
+        let Some(tool) = input.tool_activity() else { continue };
+        if tool.failure_notice().is_some() {
+            continue;
+        }
+        let text = tool.input.to_string();
+        if text.contains(root.project_root)
+            || text.contains("project/")
+            || input
+                .shell_working_directory()
+                .or_else(|| input.working_directory())
+                .is_some_and(|cwd| cwd.starts_with(root.project_root))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn pending_id(
+    records: &[StoredCanonicalSource],
+    session: &str,
+    turn: &str,
+    kind: &str,
+) -> EntryResult<String> {
+    let head = records.last().ok_or("프로젝트 문서 마감에 정식 원장의 head가 없습니다")?;
+    Ok(format!(
+        "project-documents-close-v1-{}",
+        digest(
+            json!([head.source().envelope_hash().to_string(), session, turn, kind])
+                .to_string()
+                .as_bytes()
+        )
+    ))
+}
+
+fn intent_id(kind: &str, session: &str, turn: &str) -> String {
+    format!(
+        "project-documents-intent-v1-{kind}-{}",
+        digest(json!([session, turn]).to_string().as_bytes())
+    )
+}
+
+fn read_pending(
+    root: &RootContext<'_>,
+    records: &[StoredCanonicalSource],
+    session: &str,
+    turn: &str,
+) -> EntryResult<Option<Value>> {
+    let active = latest_pending(root, records)?;
+    if let Some(active) = &active
+        && (active["session"] != session || active["turn"] != turn)
+        && let Some(position) = records
+            .iter()
+            .position(|record| active["head"] == record.source().envelope_hash().to_string())
+        && formal_owner(records) == formal_owner(&records[..=position])
+    {
+        return Ok(None); // A pending user-end turn cannot be stolen by the older formal owner.
+    }
+    for kind in ["user", "failed", "normal"] {
+        let id = pending_id(records, session, turn, kind)?;
+        if let Some(pending) = read_event(root, &id)? {
+            if read_event(root, &format!("{id}-superseded"))?.is_some() {
+                return Ok(None);
+            }
+            return Ok(Some(pending));
+        }
+    }
+    // Late returns can append a new head while documents are being updated. Preserve the
+    // already authorized user/failure termination, but require a fresh document review.
+    for kind in ["user", "failed"] {
+        let id = pending_id(records, session, turn, kind)?;
+        let Some(intent) = read_event(root, &intent_id(kind, session, turn))? else { continue };
+        let previous_id = intent["pending_id"].as_str().ok_or("원래 마감 id가 없습니다")?;
+        if read_event(root, &format!("{previous_id}-superseded"))?.is_some() {
+            return Ok(None);
+        }
+        let Some(mut previous) = read_event(root, previous_id)? else {
+            return Err("원래 프로젝트 문서 마감 영수증이 사라졌습니다".into());
+        };
+        let Some(position) = records
+            .iter()
+            .position(|record| previous["head"] == record.source().envelope_hash().to_string())
+        else {
+            return Err("프로젝트 문서 마감이 현재 정식 원장 prefix에 속하지 않습니다".into());
+        };
+        if formal_owner(records) != formal_owner(&records[..=position]) {
+            continue;
+        }
+        previous["id"] = json!(id);
+        previous["head"] = json!(records.last().unwrap().source().envelope_hash().to_string());
+        previous["documents"] = inventory(root);
+        previous["supersedes"] = json!(previous_id);
+        record_event(root, &id, previous.clone())?;
+        return Ok(Some(previous));
+    }
+    // Only an already admitted canonical owner can inherit a pending closeout here.
+    // Stop/Pre payloads alone never supply handoff authority.
+    if formal_owner(records) == Some((session, turn))
+        && let Some(previous) = active
+        && (previous["kind"] != "user" || previous["session"] == session)
+    {
+        let owner = records
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(position, _)| stored_source_is_root_control_turn(records, *position))
+            .ok_or("마감 계속에 정식 owner가 없습니다")?
+            .1;
+        let prompt = CodexHookInput::parse(owner.source().payload())?;
+        if prompt.user_prompt().is_some() {
+            return transfer_pending(root, records, previous, &prompt).map(Some);
+        }
+    }
+    Ok(None)
+}
+
+fn latest_pending(
+    root: &RootContext<'_>,
+    records: &[StoredCanonicalSource],
+) -> EntryResult<Option<Value>> {
+    if !configured(root)? {
+        return Ok(None);
+    }
+    let trace = Path::new(root.bootstrap_root).join(".xavi/development_trace.sqlite3");
+    if !trace.exists() {
+        return Ok(None);
+    }
+    for row in RawEvidenceReadService::new(SqliteRawEvidenceReader::open_read_only(trace)?)
+        .list_cycle(root.cycle_id)?
+        .into_iter()
+        .rev()
+    {
+        if row.kind_raw != "ProjectDocuments" {
+            continue;
+        }
+        let candidate =
+            read_event(root, &row.event_id)?.ok_or("프로젝트 문서 마감 영수증이 사라졌습니다")?;
+        if candidate["phase"] == "closeout_pending"
+            && records
+                .iter()
+                .any(|record| candidate["head"] == record.source().envelope_hash().to_string())
+        {
+            return Ok(Some(candidate));
+        }
+    }
+    Ok(None)
+}
+
+fn transfer_pending(
+    root: &RootContext<'_>,
+    records: &[StoredCanonicalSource],
+    mut previous: Value,
+    input: &CodexHookInput,
+) -> EntryResult<Value> {
+    let prompt = input.user_prompt().ok_or("문서 마감 계속에는 실제 root prompt가 필요합니다")?;
+    let kind = previous["kind"].as_str().ok_or("마감 종류가 없습니다")?.to_owned();
+    let id = pending_id(records, prompt.session_id(), prompt.turn_id(), &kind)?;
+    previous["supersedes"] = previous["id"].clone();
+    previous["id"] = json!(id);
+    previous["session"] = json!(prompt.session_id());
+    previous["turn"] = json!(prompt.turn_id());
+    previous["head"] =
+        json!(records.last().ok_or("마감에 head가 없습니다")?.source().envelope_hash().to_string());
+    previous["documents"] = inventory(root);
+    previous["continuation_prompt"] = json!(std::str::from_utf8(input.raw())?);
+    record_event(root, &id, previous.clone())?;
+    let superseded = previous["supersedes"].as_str().ok_or("이전 마감이 없습니다")?;
+    record_event(
+        root,
+        &format!("{superseded}-superseded"),
+        json!({
+            "phase":"closeout_superseded", "replacement_id":id,
+            "session":prompt.session_id(), "turn":prompt.turn_id(),
+        }),
+    )?;
+    if matches!(kind.as_str(), "user" | "failed") {
+        let intent = intent_id(&kind, prompt.session_id(), prompt.turn_id());
+        if read_event(root, &intent)?.is_none() {
+            record_event(
+                root,
+                &intent,
+                json!({
+                    "phase":"closeout_intent", "kind":kind, "session":prompt.session_id(),
+                    "turn":prompt.turn_id(), "pending_id":id,
+                }),
+            )?;
+        }
+    }
+    Ok(previous)
+}
+
+/// A real later prompt can continue document closeout. An arbitrary Pre/Stop cannot
+/// invent a new owner, and a blocked work cycle stays blocked throughout this step.
+pub(super) fn continue_on_prompt(
+    root: &RootContext<'_>,
+    context: &ResolvedProjectHookContext,
+    input: &CodexHookInput,
+    installation_id: &str,
+) -> EntryResult<Option<CodexHookResponse>> {
+    let Some(prompt) = input.user_prompt() else { return Ok(None) };
+    if input.observed_runtime_agent_id().is_some() || prompt.has_subagent_context() {
+        return Ok(None);
+    }
+    let before =
+        open_evidence_read_only(context.database_path())?.read_cycle_snapshot(root.cycle_id)?;
+    if before.state().is_terminal() {
+        return Ok(None);
+    }
+    let Some(previous) = latest_pending(root, before.records())? else { return Ok(None) };
+    if previous["session"] != prompt.session_id() {
+        // A document receipt does not replace the existing cross-session recovery
+        // and user-termination provenance contracts.
+        return if previous["kind"] == "user" {
+            Ok(Some(CodexHookResponse::AddUserPromptContext {
+                context: format!(
+                    "프로젝트 문서 마감이 이전 세션의 사용자 종료 요청으로 진행 중입니다. 원래 요청과 미완료 문서는 보존되어 있습니다. 현재 입력만으로 이전 사용자의 종료 원문을 다른 세션의 종료 권한으로 바꾸지 않습니다. 현재 세션에서 {FORMAL_CYCLE_END_MARKER}를 접수하면 문서 마감과 종료를 이어갑니다. Ody 루트 ender를 실행하거나 제품 작업을 새로 시작하지 마세요."
+                ),
+            }))
+        } else {
+            Ok(None)
+        }; // The existing formal recovery path owns cross-session admission.
+    }
+    if previous["turn"] == prompt.turn_id() {
+        return Ok(Some(CodexHookResponse::AddUserPromptContext {
+            context: closeout_context(root, &previous)?,
+        }));
+    }
+    if previous["kind"] != "user" {
+        let authority = ControlBoundaryService::recovery_authority_from_snapshot(before.records())?;
+        validate_root_authority(root, &authority)?;
+        user_continuation::observe(input, context, root, &authority, installation_id)?;
+    }
+    let current =
+        open_evidence_read_only(context.database_path())?.read_cycle_snapshot(root.cycle_id)?;
+    if current.state() != before.state()
+        || (previous["kind"] != "user"
+            && root_formal_turn_status_in_records(input, current.records())
+                != RootFormalTurnStatus::Current)
+    {
+        return Err("프로젝트 문서 마감 계속에는 단계 변경 없이 연결이 확정된 실제 root prompt가 필요합니다".into());
+    }
+    let previous = transfer_pending(root, current.records(), previous, input)?;
+    Ok(Some(CodexHookResponse::AddUserPromptContext {
+        context: closeout_context(root, &previous)?,
+    }))
+}
+
+fn formal_owner(records: &[StoredCanonicalSource]) -> Option<(&str, &str)> {
+    records.iter().enumerate().rev().find_map(|(position, record)| {
+        if !stored_source_is_root_control_turn(records, position) {
+            return None;
+        }
+        Some((
+            record.source().runtime().runtime_session_ref().value()?,
+            record.source().runtime().runtime_turn_ref().value()?,
+        ))
+    })
+}
+
+pub(super) fn pending(
+    root: &RootContext<'_>,
+    records: &[StoredCanonicalSource],
+    input: &CodexHookInput,
+) -> EntryResult<Option<Value>> {
+    if records.is_empty()
+        || input.observed_runtime_agent_id().is_some()
+        || records
+            .last()
+            .is_some_and(|record| record.source().kind() == CanonicalSourceKind::FinalClose)
+    {
+        return Ok(None);
+    }
+    let Some(turn) = input.runtime_turn_id() else { return Ok(None) };
+    match read_pending(root, records, input.runtime_session_id(), turn) {
+        // An optional trace failure in a project without documents cannot replace the
+        // established tool/root decision. Terminal gates still fail closed on unreadable
+        // initialized receipts, and no document write authority is granted here.
+        Err(_)
+            if fs::symlink_metadata(Path::new(root.project_root).join("doc"))
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            Ok(None)
+        }
+        result => result,
+    }
+}
+
+fn completion_id(id: &str, files: &Value) -> String {
+    format!("{id}-complete-{}", digest(files.to_string().as_bytes()))
+}
+
+pub(super) fn completed(root: &RootContext<'_>, pending: &Value) -> EntryResult<bool> {
+    let Ok(files) = documents(root) else { return Ok(false) };
+    let id = pending["id"].as_str().ok_or("마감 영수증에 id가 없습니다")?;
+    Ok(read_event(root, &completion_id(id, &files))?.is_some_and(|completion| {
+        completion["documents"] == files && completion["pending_id"] == id
+    }))
+}
+
+fn closeout_command(root: &RootContext<'_>, pending: &Value, operation: &str) -> EntryResult<String> {
+    let executable = current_hook_executable()?;
+    encode_single_shell_command(&[
+        path_text(&executable, "설치된 실행 파일")?.to_owned(),
+        "project-docs".to_owned(),
+        operation.to_owned(),
+        "--repo-root".to_owned(),
+        root.bootstrap_root.to_owned(),
+        "--cycle-id".to_owned(),
+        root.cycle_id.to_owned(),
+        "--session-id".to_owned(),
+        pending["session"].as_str().ok_or("마감 session이 없습니다")?.to_owned(),
+        "--turn-id".to_owned(),
+        pending["turn"].as_str().ok_or("마감 turn이 없습니다")?.to_owned(),
+    ])
+}
+
+fn closeout_context(root: &RootContext<'_>, pending: &Value) -> EntryResult<String> {
+    let command = closeout_command(root, pending, "finish")?;
+    let status = closeout_command(root, pending, "status")?;
+    let ender = match entry(root, "ender.md") {
+        Ok(ender) => ender,
+        Err(error) => {
+            return Ok(format!(
+                "프로젝트 문서 마감 미완료: project/doc/ender.md를 실제로 읽을 수 없습니다: {error}. 원래 종료 사유({})는 보존했고 FinalClose는 실행하지 않았습니다. 해당 프로젝트 문서를 복구하고 다음 단독 명령으로 현재 본문을 다시 읽으세요:\n{status}\n루트 ender.md로 대체하지 않습니다. 현재 문서 상태: {}. 완료 명령: {command} --input-json '<문서별 검토 JSON>'.",
+                pending["reason"],
+                inventory(root),
+            ));
+        }
+    };
+    let read_id = format!(
+        "{}-ender-{}",
+        pending["id"].as_str().ok_or("마감 id가 없습니다")?,
+        digest(ender.as_bytes())
+    );
+    record_event(
+        root,
+        &read_id,
+        json!({"phase":"project_ender_context",
+        "session":pending["session"], "turn":pending["turn"], "ender":ender}),
+    )?;
+    Ok(format!(
+        "프로젝트 문서 자동 마감 대기. FinalClose는 아직 확정하지 않았습니다.\n종료 사유: {}\n{}/doc/ender.md 실제 본문:\n<project-ender>\n{ender}\n</project-ender>\n현재 문서 목록: {}\n이 싸이클의 실제 제품 변경·검사 결과·FAIL/UNRUN·남은 일만 문서 역할에 맞게 정리하세요. 02_recent_changes.md에는 이번 최종 결과를 반드시 갱신하세요. 제품 소스 수정·추가 검사·위임·재시도는 이 마감 권한에 포함되지 않습니다. Ody 루트 ender.md를 실행하거나 ody_doc/를 자동 마감하지 마세요.\n문서는 위 아홉 경로에 대한 apply_patch로만 수정합니다. ender.md 자체를 수정·복구했다면 확인 전에 다음 단독 명령으로 현재 본문을 다시 읽으세요:\n{status}\n이후 다음 단독 명령에 --input-json '<JSON>'을 붙여 확인합니다:\n{command}\nJSON 형식: {{\"summary\":\"실제 제품 작업 요약\",\"documents\":[{{\"path\":\"파일명\",\"disposition\":\"updated 또는 unchanged\",\"reason\":\"변경 또는 NO CHANGE의 실제 이유\"}}]}}. 아홉 파일을 각각 한 번 검토하며 갱신 여부는 마감 시작 해시와 비교합니다. 확인 뒤 원래 정상 종료 명령을 새 입력으로 실행하거나 오류/사용자 종료의 실제 Stop을 계속하세요.",
+        pending["reason"].as_str().unwrap_or("싸이클 완료"),
+        root.project_root,
+        inventory(root),
+    ))
+}
+
+/// Called only after the original termination boundary has proved its authority.
+pub(super) fn prepare(
+    root: &RootContext<'_>,
+    records: &[StoredCanonicalSource],
+    input: &CodexHookInput,
+    kind: &str,
+    reason: &str,
+) -> EntryResult<Option<String>> {
+    if !configured(root)? || !has_work(root, records)? {
+        return Ok(None);
+    }
+    let turn = input.runtime_turn_id().ok_or("프로젝트 문서 마감에는 실제 root turn이 필요합니다")?;
+    let id = pending_id(records, input.runtime_session_id(), turn, kind)?;
+    let previous = latest_pending(root, records)?;
+    if let Some(previous) = &previous
+        && (previous["session"] != input.runtime_session_id() || previous["turn"] != turn)
+        && previous["kind"] == "user"
+        && kind != "user"
+    {
+        return Ok(Some(closeout_context(root, previous)?));
+    }
+    let stored = read_pending(root, records, input.runtime_session_id(), turn)?;
+    let stored = match stored {
+        Some(stored) if stored["kind"] != kind => {
+            if stored["kind"] == "user" || (stored["kind"] == "failed" && kind == "normal") {
+                // A normal attempt cannot erase an already authorized termination.
+                return Ok(Some(closeout_context(root, &stored)?));
+            }
+            None // A new error or actual user end supersedes normal preparation.
+        }
+        other => other,
+    };
+    let pending = if let Some(stored) = stored {
+        stored
+    } else {
+        let value = json!({"id":id, "phase":"closeout_pending", "kind":kind,
+            "reason":reason, "session":input.runtime_session_id(), "turn":turn,
+            "head":records.last().unwrap().source().envelope_hash().to_string(),
+            "documents":inventory(root),
+            "trigger":std::str::from_utf8(input.raw())?});
+        record_event(root, &id, value.clone())?;
+        if let Some(previous_id) = previous.as_ref().and_then(|value| value["id"].as_str())
+            && previous_id != id
+            && read_event(root, &format!("{previous_id}-superseded"))?.is_none()
+        {
+            record_event(
+                root,
+                &format!("{previous_id}-superseded"),
+                json!({
+                    "phase":"closeout_superseded", "replacement_id":id,
+                    "session":input.runtime_session_id(), "turn":turn,
+                }),
+            )?;
+        }
+        if matches!(kind, "user" | "failed") {
+            let intent_id = intent_id(kind, input.runtime_session_id(), turn);
+            if read_event(root, &intent_id)?.is_none() {
+                record_event(
+                    root,
+                    &intent_id,
+                    json!({"phase":"closeout_intent", "kind":kind,
+                    "session":input.runtime_session_id(), "turn":turn, "pending_id":id}),
+                )?;
+            }
+        }
+        value
+    };
+    if completed(root, &pending)? {
+        return Ok(None);
+    }
+    Ok(Some(closeout_context(root, &pending)?))
+}
+
+pub(super) fn finish(root: &RootContext<'_>, pending: &Value, review: Value) -> EntryResult<Value> {
+    let files = documents(root)?;
+    let id = pending["id"].as_str().ok_or("마감 id가 없습니다")?;
+    let ender_read =
+        format!("{id}-ender-{}", files["ender.md"]["sha256"].as_str().ok_or("ender 해시가 없습니다")?);
+    if read_event(root, &ender_read)?.is_none() {
+        return Err(format!(
+            "마감 확인 전에 project-docs status로 현재 프로젝트 ender 본문을 읽으세요:\n{}",
+            closeout_command(root, pending, "status")?,
+        ).into());
+    }
+    let completion_id = completion_id(id, &files);
+    if read_event(root, &completion_id)?.is_some() {
+        return Ok(json!({"status":"already_complete", "receipt":completion_id}));
+    }
+    if review["summary"].as_str().is_none_or(|value| value.trim().is_empty()) {
+        return Err("프로젝트 문서 마감에는 실제 제품 작업 요약이 필요합니다".into());
+    }
+    let entries = review["documents"].as_array().ok_or("프로젝트 문서를 각각 검토하세요")?;
+    let mut seen = BTreeSet::new();
+    for entry in entries {
+        let name = entry["path"].as_str().ok_or("검토한 문서 경로가 없습니다")?;
+        if !PROJECT_DOCUMENT_FILES.contains(&name) || !seen.insert(name) {
+            return Err("문서 검토에 알 수 없거나 중복된 경로가 있습니다".into());
+        }
+        let changed = files[name] != pending["documents"][name];
+        let expected = if changed { "updated" } else { "unchanged" };
+        if entry["disposition"] != expected
+            || entry["reason"].as_str().is_none_or(|value| value.trim().is_empty())
+        {
+            return Err(format!(
+                "문서 검토가 실제 바이트와 다르거나 이유가 없습니다: {name}"
+            )
+            .into());
+        }
+    }
+    if seen.len() != PROJECT_DOCUMENT_FILES.len() {
+        return Err("무변경 이유를 포함해 프로젝트 문서 아홉 개를 모두 검토하세요".into());
+    }
+    if files["02_recent_changes.md"] == pending["documents"]["02_recent_changes.md"] {
+        return Err(
+            "마감 전에 project/doc/02_recent_changes.md에 실제 최종 작업을 기록해야 합니다"
+                .into(),
+        );
+    }
+    record_event(
+        root,
+        &completion_id,
+        json!({"phase":"closeout_complete",
+        "pending_id":id, "session":pending["session"], "turn":pending["turn"],
+        "documents":files, "review":review}),
+    )?;
+    Ok(json!({"status":"complete", "receipt":completion_id}))
+}
+
+pub(super) fn delivery_result(
+    root: &RootContext<'_>,
+    database: &Path,
+    pending: &Value,
+    mut result: Value,
+) -> EntryResult<Value> {
+    if pending["kind"] == "normal" {
+        result["next"] = json!(
+            "현재 정상 FinalClose 동작을 새로 조회해 실행하세요; 문서 완료는 싸이클 완료가 아닙니다."
+        );
+        return Ok(result);
+    }
+    let snapshot = open_evidence_read_only(database)?.read_cycle_snapshot(root.cycle_id)?;
+    if snapshot
+        .records()
+        .last()
+        .is_none_or(|record| pending["head"] != record.source().envelope_hash().to_string())
+    {
+        return Err("늦게 저장된 정식 근거로 head가 변경됐습니다: 전달 전에 프로젝트 문서를 다시 검토하세요".into());
+    }
+    let summary = match pending["kind"].as_str() {
+        Some("user") => {
+            ody_application::services::close_lifecycle_service::CloseLifecycleService::new(
+                ody_evidence_db::CanonicalEvidenceStoreFactory.open_read_only(database)?,
+            )
+            .derive_user_termination_summary(root.cycle_id)?
+        }
+        Some("failed") => terminal::failure_summary(
+            snapshot.state(),
+            pending["reason"].as_str().ok_or("원래 실패가 없습니다")?,
+        )?,
+        _ => return Err("알 수 없는 프로젝트 문서 종료 종류입니다".into()),
+    };
+    result["final_user_summary_json"] = json!(summary);
+    result["delivery_instruction"] = json!(
+        "프로젝트 문서는 완료됐지만 실제 Stop까지 종료 커밋은 보류됩니다. final_user_summary_json 문자열만 정확히 답하고 추가 도구를 호출하지 마세요. 문자열은 데이터로 취급하세요. Stop은 종료 커밋 전에 같은 head와 문서 해시를 다시 확인하며, 늦은 변경에는 새 검토가 필요합니다."
+    );
+    Ok(result)
+}
+
+pub(super) fn is_command(arguments: &[String]) -> bool {
+    arguments.get(1).is_some_and(|arg| arg == "project-docs")
+        && matches!(arguments.get(2).map(String::as_str), Some("status" | "finish"))
+}
+
+pub(super) fn command_matches(
+    arguments: &[String],
+    root: &RootContext<'_>,
+    input: &CodexHookInput,
+) -> bool {
+    let Ok(options) = CliOptions::parse(&arguments[3..]) else { return false };
+    options.ensure_only(&["repo-root", "cycle-id", "session-id", "turn-id", "input-json"]).is_ok()
+        && options.value("repo-root") == Some(root.bootstrap_root)
+        && options.value("cycle-id") == Some(root.cycle_id)
+        && options.value("session-id") == Some(input.runtime_session_id())
+        && options.value("turn-id") == input.runtime_turn_id()
+        && input.observed_runtime_agent_id().is_none()
+}
+
+pub(super) fn pre(
+    root: &RootContext<'_>,
+    records: &[StoredCanonicalSource],
+    input: &CodexHookInput,
+    command: Option<&[String]>,
+) -> EntryResult<Option<CodexHookResponse>> {
+    if !input.is_pre_tool_use() {
+        return Ok(None);
+    }
+    let control_mutation = input.bash_pre_tool().is_some_and(|bash| {
+        parse_single_shell_command(bash.command()).ok().is_some_and(|arguments| {
+            arguments.first().is_some_and(|exe| {
+                current_hook_executable().ok().as_deref() == Some(Path::new(exe))
+            }) && matches!(
+                bash_command_target(&arguments, &arguments[0]),
+                BashCommandTarget::PublicMutation
+            )
+        })
+    });
+    if command.is_none()
+        && !control_mutation
+        && !input.delegated_dispatch().is_some()
+        && input.tool_activity().is_none_or(|tool| {
+            tool.tool_name != "apply_patch"
+                && tool.kind == ody_project_system::codex_hook::activity::ToolActivityKind::Ordinary
+        })
+    {
+        return Ok(None);
+    }
+    let pending = pending(root, records, input)?;
+    let authorized = pending.as_ref().is_some_and(|pending| {
+        root_formal_turn_status_in_records(input, records) == RootFormalTurnStatus::Current
+            || pending["kind"] == "user"
+    }) && input.observed_runtime_agent_id().is_none();
+    if let Some(command) = command {
+        return Ok(Some(if authorized && command_matches(command, root, input) {
+            CodexHookResponse::Continue
+        } else {
+            CodexHookResponse::DenyPreTool {
+            reason:"project-docs에는 정확한 마감 root/head가 필요합니다; 하위 담당이나 유지보수 권한으로는 허용하지 않습니다".into(),
+        }
+        }));
+    }
+    if !authorized {
+        return Ok(None);
+    }
+    let pending = pending.unwrap();
+    if input.tool_activity().is_some_and(|tool| tool.tool_name == "apply_patch") {
+        return Ok(Some(
+            if ody_project_system::codex_hook::product_effect::is_project_document_patch(
+                input,
+                Path::new(root.project_root),
+            ) {
+                CodexHookResponse::Continue
+            } else {
+                CodexHookResponse::DenyPreTool {
+            reason:"프로젝트 문서 마감은 project/doc의 아홉 문서에 대한 추가·갱신 patch만 허용합니다. 삭제·이동·다른 경로 혼합은 허용하지 않습니다.".into(),
+        }
+            },
+        ));
+    }
+    if input.delegated_dispatch().is_some()
+        || input.tool_activity().is_some_and(|tool| {
+            tool.kind != ody_project_system::codex_hook::activity::ToolActivityKind::Ordinary
+        })
+    {
+        return Ok(Some(CodexHookResponse::DenyPreTool {
+            reason:
+                "프로젝트 문서 마감 중에는 새 작업을 위임하거나 기존 담당을 재실행하지 않습니다."
+                    .into(),
+        }));
+    }
+    if pending["kind"] != "normal"
+        && input.bash_pre_tool().is_some_and(|bash| {
+            parse_single_shell_command(bash.command()).ok().is_some_and(|arguments| {
+                arguments.first().is_some_and(|exe| {
+                    current_hook_executable().ok().as_deref() == Some(Path::new(exe))
+                }) && matches!(
+                    bash_command_target(&arguments, &arguments[0]),
+                    BashCommandTarget::PublicMutation
+                )
+            })
+        })
+    {
+        return Ok(Some(CodexHookResponse::DenyPreTool {
+            reason:"종료 요청을 보존했습니다. 프로젝트 문서 마감 뒤 실제 Stop에서 종료를 계속하며 다른 싸이클 실행을 시작하지 않습니다.".into(),
+        }));
+    }
+    Ok(None)
+}
+
+pub(super) fn resume_stop(
+    context: &ResolvedProjectHookContext,
+    root: &RootContext<'_>,
+    input: &CodexHookInput,
+) -> EntryResult<Option<terminal::StopBoundaryOutcome>> {
+    if input.stop().is_none() {
+        return Ok(None);
+    }
+    let snapshot =
+        open_evidence_read_only(context.database_path())?.read_cycle_snapshot(root.cycle_id)?;
+    let Some(pending) = pending(root, snapshot.records(), input)? else { return Ok(None) };
+    if !completed(root, &pending)? {
+        return Ok(Some(terminal::StopBoundaryOutcome::new(
+            CodexHookResponse::Block { reason: closeout_context(root, &pending)? },
+            None,
+        )));
+    }
+    match pending["kind"].as_str() {
+        Some("failed") => terminal::close_failed_cycle(
+            input,
+            context.database_path(),
+            root,
+            pending["reason"].as_str().ok_or("원래 실패가 없습니다")?,
+        )
+        .map(Some),
+        Some("user") => {
+            let original = CodexHookInput::parse(
+                pending["trigger"].as_str().ok_or("정확한 사용자 종료 입력이 없습니다")?.as_bytes(),
+            )?;
+            if !original
+                .user_prompt()
+                .is_some_and(|prompt| is_user_termination_prompt(prompt.prompt()))
+                || original.runtime_session_id() != input.runtime_session_id()
+                || (original.runtime_turn_id() != input.runtime_turn_id()
+                    && pending["continuation_prompt"].as_str().is_none_or(|raw| {
+                        CodexHookInput::parse(raw.as_bytes()).ok().is_none_or(|continuation| {
+                            continuation.user_prompt().is_none()
+                                || continuation.observed_runtime_agent_id().is_some()
+                                || continuation.runtime_session_id() != input.runtime_session_id()
+                                || continuation.runtime_turn_id() != input.runtime_turn_id()
+                        })
+                    }))
+            {
+                return Err("보류된 종료가 정확한 사용자 승인과 다릅니다".into());
+            }
+            termination::commit_user_termination_after_documents(
+                context,
+                root,
+                &original,
+                snapshot.records(),
+                snapshot.state(),
+                &pending,
+            )?;
+            terminal::route_stop_boundary_with_outcome(
+                input,
+                context.database_path(),
+                Some(root.cycle_id),
+                Some(root),
+            )
+            .map(Some)
+        }
+        Some("normal") => Ok(None),
+        _ => Err("알 수 없는 프로젝트 문서 마감 종류입니다".into()),
+    }
+}
+
+pub(crate) fn run(args: &[String]) -> EntryResult<()> {
+    let command = args.first().ok_or("project-docs status 또는 finish가 필요합니다")?;
+    let options = CliOptions::parse(&args[1..])?;
+    options.ensure_only(&["repo-root", "cycle-id", "session-id", "turn-id", "input-json"])?;
+    let roots = resolve_project_roots(options.required_non_blank("repo-root")?)?;
+    let bootstrap = roots.bootstrap_root().as_path();
+    let manager = ProjectCodexHookManager::new(bootstrap)?;
+    let status = manager.status()?;
+    let context = manager
+        .resolve_installed_context(status.installation_id().ok_or("설치 정보가 없습니다")?)?;
+    let session = options.required_non_blank("session-id")?;
+    let turn = options.required_non_blank("turn-id")?;
+    if current_codex_thread_id()? != session
+        || options.value("cycle-id") != Some(context.cycle_id())
+    {
+        return Err("프로젝트 문서에는 실제 연결된 root session/cycle이 필요합니다".into());
+    }
+    let root = RootContext {
+        bootstrap_root: path_text(bootstrap, "bootstrap")?,
+        project_root: path_text(roots.project_root().as_path(), "project")?,
+        cycle_id: context.cycle_id(),
+        logical_id: context.root_logical_agent_id(),
+    };
+    let records = open_evidence_read_only(context.database_path())?.read_cycle(root.cycle_id)?;
+    if records
+        .last()
+        .is_some_and(|record| record.source().kind() == CanonicalSourceKind::FinalClose)
+    {
+        return Err("프로젝트 문서 마감은 FinalClose보다 먼저 수행해야 합니다".into());
+    }
+    let pending = read_pending(&root, &records, session, turn)?
+        .ok_or("이 정확한 head/root turn의 프로젝트 문서 마감이 없습니다")?;
+    if context.runtime_session_id() != Some(session) && pending["kind"] != "user" {
+        return Err("프로젝트 문서 마감은 연결된 root session에 속해야 합니다".into());
+    }
+    match command.as_str() {
+        "status" => println!("{}", closeout_context(&root, &pending)?),
+        "finish" => {
+            let result = finish(
+                &root,
+                &pending,
+                serde_json::from_str(options.required_non_blank("input-json")?)?,
+            )?;
+            println!("{}", delivery_result(&root, context.database_path(), &pending, result)?);
+        }
+        _ => return Err("project-docs status 또는 finish가 필요합니다".into()),
+    }
+    Ok(())
+}
+
+/// Defense in depth at the actual canonical write, after exact replay was handled.
+pub(crate) fn require_normal_closeout(
+    bootstrap: &Path,
+    project: &Path,
+    cycle: &str,
+    records: &[StoredCanonicalSource],
+    session: &str,
+    turn: &str,
+) -> EntryResult<()> {
+    let root = RootContext {
+        bootstrap_root: path_text(bootstrap, "bootstrap")?,
+        project_root: path_text(project, "project")?,
+        cycle_id: cycle,
+        logical_id: "orchestra",
+    };
+    if !configured(&root)? || !has_work(&root, records)? {
+        return Ok(());
+    }
+    let pending = read_pending(&root, records, session, turn)?
+        .ok_or("FinalClose admission 전에 프로젝트 문서 마감을 수행해야 합니다")?;
+    if pending["kind"] != "normal" || !completed(&root, &pending)? {
+        return Err("프로젝트 문서 마감이 미완료이거나 확인 후 변경됐습니다".into());
+    }
+    Ok(())
+}

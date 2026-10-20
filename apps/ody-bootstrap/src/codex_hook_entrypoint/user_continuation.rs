@@ -386,7 +386,7 @@ pub(super) fn observe(
         })
     } else {
         Ok(CodexHookResponse::AddUserPromptContext {
-            context: "Ody 보충 입력 원문은 보관됐습니다. 현재 정식 권한 연결은 보류됐으며, 질문에 답하고 다음 제어 실행 전에 상태를 다시 확인하세요.".to_owned(),
+            context: "Ody 보충 입력 원문은 보관됐으며 정식 권한 연결은 보류됐습니다. 실행 중인 제어 요청이 있다면 먼저 그 실제 결과를 확인하세요. FinalClose 성공이면 상태 조회를 추가하지 말고 확정된 최종 응답을 전달하세요. 새 turn이나 ‘계속’으로 종료된 싸이클을 재개할 수 없습니다. 미종료 상태일 때만 다음 제어 실행 전에 기존 상태 조회로 최신 head와 argv를 확인하세요.".to_owned(),
         })
     }
 }

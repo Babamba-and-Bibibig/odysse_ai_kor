@@ -1,5 +1,8 @@
 //! Pure validation of immutable Stage 9 and Stage 10 close-stream graphs.
 
+mod failure_termination;
+pub(crate) use failure_termination::{exact_failure_termination_final_close, validate_failure_termination_source};
+
 use ody_domain::canonical_close::{
     CloseEvidenceError, FinalReportEvidence, NonSuccessTerminalEvidenceV1, ReportCloseEvidence,
     ReportCloseOutcome, Stage9CommittedReceiptV1, Stage9PublicationOutcomeEvidenceV1,
@@ -27,6 +30,15 @@ use crate::services::control_boundary_service::current_formal_root_record_is_exa
 
 pub(crate) const EXACT_USER_TERMINATION_MARKER_VALUE: &str = "작업_종료)";
 const FORMAL_CYCLE_START_MARKER: &str = "작업_시작)";
+
+/// The exact marker may have surrounding prose, but conflicting control markers
+/// must remain invalid at both ingress and durable replay.
+pub(crate) fn is_user_termination_prompt(prompt: &str) -> bool {
+    prompt.contains(EXACT_USER_TERMINATION_MARKER_VALUE)
+        && ![FORMAL_CYCLE_START_MARKER, "작업_계속)", "작업_복구)"]
+            .iter()
+            .any(|marker| prompt.contains(marker))
+}
 const MAX_TASK_CHARACTERS: usize = 160;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -387,7 +399,7 @@ pub(crate) fn validate_user_termination_source(
         != Some("UserPromptSubmit")
         || !session_id.is_some_and(exact_nonblank_text)
         || !turn_id.is_some_and(exact_nonblank_text)
-        || prompt.is_none_or(|prompt| prompt.trim() != EXACT_USER_TERMINATION_MARKER_VALUE)
+        || prompt.is_none_or(|prompt| !is_user_termination_prompt(prompt))
         || session_id != runtime.runtime_session_ref().value()
         || turn_id != runtime.runtime_turn_ref().value()
         || runtime.logical_agent_id().value() != Some("xavi-user")

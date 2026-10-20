@@ -42,7 +42,7 @@ pub fn identify(
 ) -> DelegatedLifecycleResult<Option<ReturnTarget>> {
     let stream = validate_records(records)?;
     let mut targets = Vec::new();
-    for reservation in &stream.reservations {
+    for reservation in stream.reservations.iter() {
         let injection = reservation.injection();
         if injection.expected_runtime_session_id() != observed.parent_session {
             continue;

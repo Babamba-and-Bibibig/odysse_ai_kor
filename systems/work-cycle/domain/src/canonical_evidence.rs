@@ -932,6 +932,15 @@ impl PersistedCycleAction {
                     .map_err(ReplayActionError::Transition)
             }
             Self::Judgment(action)
+                if action.kind == JudgmentKind::FailureTerminated
+                    && action.next == NextDecision::FinalClose =>
+            {
+                state
+                    .close_failed(action.rationale.clone())
+                    .map(|transition| transition.next_state())
+                    .map_err(ReplayActionError::Transition)
+            }
+            Self::Judgment(action)
                 if matches!(state.view(), CycleStateView::Active(attempt)
                     if attempt.stage() == CanonicalStage::Verification)
                     && action.kind == JudgmentKind::Failed
@@ -1769,6 +1778,7 @@ const fn judgment_kind_code(kind: JudgmentKind) -> u8 {
         JudgmentKind::InterruptedHandoffReady => 27,
         JudgmentKind::FinalCloseReady => 28,
         JudgmentKind::UserTerminated => 29,
+        JudgmentKind::FailureTerminated => 31,
         JudgmentKind::VerificationCorrectionRequired => 30,
     }
 }
@@ -1803,6 +1813,7 @@ fn decode_judgment_kind(code: u8) -> Result<JudgmentKind, EvidenceValidationErro
         27 => Ok(JudgmentKind::InterruptedHandoffReady),
         28 => Ok(JudgmentKind::FinalCloseReady),
         29 => Ok(JudgmentKind::UserTerminated),
+        31 => Ok(JudgmentKind::FailureTerminated),
         30 => Ok(JudgmentKind::VerificationCorrectionRequired),
         _ => Err(EvidenceValidationError::InvalidActionEncoding),
     }
@@ -2464,6 +2475,7 @@ mod tests {
             (JudgmentKind::FinalCloseReady, 28),
             (JudgmentKind::UserTerminated, 29),
             (JudgmentKind::VerificationCorrectionRequired, 30),
+            (JudgmentKind::FailureTerminated, 31),
         ];
         for (kind, expected_code) in judgment_codes {
             let action = codec_judgment(

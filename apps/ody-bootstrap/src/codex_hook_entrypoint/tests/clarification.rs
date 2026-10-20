@@ -470,218 +470,6 @@ fn execute(
 }
 
 #[test]
-fn case13_observed_answer_resumes_once_and_next_protected_judgment_runs() {
-    let directory = TestDirectory::new();
-    let fixture = seed_recovery_fixture(
-        &directory.0,
-        "case13-answer",
-        &"c3".repeat(32),
-        RecoveryFixtureState::UserClarification,
-    );
-    let manager = ProjectCodexHookManager::new(&fixture.bootstrap_root).unwrap();
-    let installed = manager.resolve_dispatch_target().unwrap().executable_path().to_path_buf();
-    let association = manager.resolve_installed_association(&fixture.installation_id).unwrap();
-    let history = c21_history_shape(&fixture);
-
-    let (initial_records, initial_state) = c18_snapshot(&fixture.canonical);
-    let question = answer("session-old", "turn-question", "현재 몇 Stage야?");
-    let question_raw = serde_json::to_vec(&question).unwrap();
-    let question_response = case4_run_hook(&fixture, &installed, question);
-    assert_eq!(case4_record_count(&fixture), 3, "{question_response}");
-    let (question_records, question_state) = c18_snapshot(&fixture.canonical);
-    assert_eq!(question_state, initial_state);
-    assert_eq!(&question_records[..initial_records.len()], initial_records.as_slice());
-    assert_eq!(question_records[2].source().payload(), question_raw);
-    assert_eq!(question_records[2].before_state(), question_records[2].after_state());
-    assert_eq!(
-        question_records[2].source().related_source_record_ids(),
-        [question_records[1].source().record_id()]
-    );
-    assert!(matches!(question_records[2].action(), Some(PersistedCycleAction::Control(action))
-        if action.kind() == PersistedControlKind::UserContinuation));
-    let waiting_stop = case4_run_hook(
-        &fixture,
-        &installed,
-        serde_json::json!({
-            "session_id": "session-old", "turn_id": "turn-old", "hook_event_name": "Stop",
-            "stop_hook_active": false,
-        }),
-    );
-    assert!(waiting_stop.get("decision").is_none(), "{waiting_stop}");
-
-    let event =
-        answer("session-old", "turn-answer", "호환 API를 사용하고 모델은 제공한 이름으로 연결해.");
-    let raw = serde_json::to_vec(&event).unwrap();
-    let response = case4_run_hook(&fixture, &installed, event);
-    let context: serde_json::Value =
-        serde_json::from_str(response["hookSpecificOutput"]["additionalContext"].as_str().unwrap())
-            .unwrap();
-    let digest = Sha256Digest::of_payload(&raw).to_string();
-    assert_eq!(context["candidate_sha256"], digest);
-    assert_eq!(context["waiting_question"], "clarification required");
-    assert_eq!(context["next_operation"]["operation"], "ResumeClarification");
-    assert_eq!(context["next_operation"]["view"], "actionable");
-    assert_eq!(context["next_operation"]["details_argv"].as_array().unwrap().last().unwrap(), "full");
-    assert_eq!(
-        context["next_operation"]["execution_requirement"],
-        "SameObservedClarificationRootTurn"
-    );
-    assert_eq!(case4_record_count(&fixture), 4);
-    let (answer_records, answer_state) = c18_snapshot(&fixture.canonical);
-    assert_eq!(answer_state, initial_state);
-    assert_eq!(&answer_records[..question_records.len()], question_records.as_slice());
-    assert_eq!(answer_records[3].source().payload(), raw);
-    assert_eq!(answer_records[3].before_state(), answer_records[3].after_state());
-    assert_eq!(
-        answer_records[3].source().related_source_record_ids(),
-        [answer_records[2].source().record_id()]
-    );
-    assert!(matches!(answer_records[3].action(), Some(PersistedCycleAction::Control(action))
-        if action.kind() == PersistedControlKind::UserContinuation));
-    assert_eq!(c21_history_shape(&fixture), history);
-    assert_eq!(
-        manager.resolve_installed_association(&fixture.installation_id).unwrap(),
-        association
-    );
-
-    let clarify = command(
-        &fixture,
-        &installed,
-        &[("--record-id", "answer-1"), ("--candidate-sha256", &digest)],
-        b"",
-    );
-    let admitted = pre(&fixture, &installed, "session-old", "turn-answer", &clarify, "answer-tool");
-    execute(&installed, &admitted, b"").unwrap();
-    let post = case4_run_hook(
-        &fixture,
-        &installed,
-        serde_json::json!({
-            "session_id": "session-old", "turn_id": "turn-answer", "hook_event_name": "PostToolUse",
-            "tool_name": "Bash", "tool_input": admitted["updatedInput"],
-            "tool_use_id": "answer-tool", "tool_response": {"exit_code": 0},
-        }),
-    );
-    assert_eq!(post, serde_json::json!({"systemMessage":"[Ody] 사용자 답변으로 작업 재개"}));
-    let evidence = CanonicalEvidenceService::new(
-        CanonicalEvidenceStoreFactory::new().open_read_only(&fixture.canonical).unwrap(),
-    );
-    let records = evidence.read_cycle("cycle-1").unwrap();
-    assert_eq!(records.len(), 5);
-    assert_eq!(records[4].source().payload(), raw);
-    assert_eq!(records[4].source().related_source_record_ids(), ["cycle-1-clarification-required"]);
-    assert!(
-        matches!(records[4].action(), Some(PersistedCycleAction::WaitResume(action)) if action.reason() == WaitReason::UserClarification)
-    );
-    assert!(stored_source_is_formal_turn(&records, 4));
-    assert!(
-        matches!(evidence.replay_cycle("cycle-1").unwrap().view(), CycleStateView::Active(attempt) if attempt.stage() == CanonicalStage::UserRequest && attempt.sequence().get() == 2)
-    );
-    let replay = pre(&fixture, &installed, "session-old", "turn-answer", &clarify, "answer-replay");
-    execute(&installed, &replay, b"").unwrap();
-    assert_eq!(case4_record_count(&fixture), 5);
-    let contract = NextOperationService::new(
-        CanonicalEvidenceStoreFactory::new().open_read_only(&fixture.canonical).unwrap(),
-    )
-    .inspect("cycle-1")
-    .unwrap();
-    assert_eq!(contract.operation(), Some(NextOperation::SubmitJudgment), "{contract:?}");
-    let judge = command(
-        &fixture,
-        &installed,
-        &[
-            ("--record-id", "answer-accepted"),
-            ("--kind", "request-accepted"),
-            ("--rationale", "answer supplies the required information"),
-        ],
-        &raw,
-    );
-    let judged_input =
-        pre(&fixture, &installed, "session-old", "turn-answer", &judge, "judge-answer");
-    execute(&installed, &judged_input, &raw).unwrap();
-    let judged_post = case4_run_hook(
-        &fixture,
-        &installed,
-        serde_json::json!({
-            "session_id":"session-old","turn_id":"turn-answer","hook_event_name":"PostToolUse",
-            "tool_name":"Bash","tool_input":judged_input["updatedInput"],
-            "tool_use_id":"judge-answer","tool_response":{"exit_code":0}
-        }),
-    );
-    assert_eq!(judged_post, serde_json::json!({"systemMessage":"[Ody] 오케스트라 판단 반영"}));
-    let replayed_prompt =
-        case4_run_hook(&fixture, &installed, serde_json::from_slice(&raw).unwrap());
-    // Exact prompt replay returns the current operation without reapplying the answer.
-    let replayed_context: serde_json::Value = serde_json::from_str(
-        replayed_prompt["hookSpecificOutput"]["additionalContext"].as_str().unwrap(),
-    ).unwrap();
-    assert_eq!(replayed_context["snapshot"]["head_order"], 6);
-    assert_eq!(replayed_context["operation"], "AppendOrchestraPlan");
-    let fully_replayed_prompt =
-        case4_run_hook(&fixture, &installed, serde_json::from_slice(&raw).unwrap());
-    assert_eq!(fully_replayed_prompt["hookSpecificOutput"], replayed_prompt["hookSpecificOutput"]);
-    assert_case13_submission_trace(&fixture, &raw);
-    assert!(
-        matches!(evidence.replay_cycle("cycle-1").unwrap().view(), CycleStateView::Active(attempt) if attempt.stage() == CanonicalStage::OrchestraPlan)
-    );
-    assert_eq!(case4_record_count(&fixture), 6);
-    assert_eq!(c21_history_shape(&fixture), history);
-    assert_eq!(
-        manager.resolve_installed_association(&fixture.installation_id).unwrap(),
-        association
-    );
-    let before_stop = c18_snapshot(&fixture.canonical);
-    let active_stop = case4_run_hook(
-        &fixture,
-        &installed,
-        serde_json::json!({
-            "session_id": "session-old", "turn_id": "turn-answer", "hook_event_name": "Stop",
-            "stop_hook_active": false,
-        }),
-    );
-    assert_eq!(active_stop["decision"], "block", "{active_stop}");
-    assert_eq!(c18_snapshot(&fixture.canonical), before_stop);
-    assert_eq!(
-        manager.resolve_installed_association(&fixture.installation_id).unwrap(),
-        association
-    );
-}
-
-fn assert_case13_submission_trace(fixture: &WaitingRecoveryFixture, answer: &[u8]) {
-    use ody_application::ports::raw_evidence_reader::RawEvidenceReader;
-    use ody_evidence_db::development_trace::sqlite_raw_evidence_reader::SqliteRawEvidenceReader;
-    let reader = SqliteRawEvidenceReader::open_read_only(
-        fixture.bootstrap_root.join(".xavi/development_trace.sqlite3"),
-    )
-    .unwrap();
-    let rows = reader.list_cycle("cycle-1").unwrap();
-    assert!(
-        rows.iter()
-            .filter(|row| row.kind_raw == "UserPromptSubmit")
-            .all(|row| row.role_name.as_deref() == Some("User"))
-    );
-    assert!(
-        rows.iter().all(|row| {
-            let metadata: serde_json::Value = serde_json::from_str(&row.metadata_json_raw).unwrap();
-            metadata["canonical_source_id"] != "answer-accepted"
-                || metadata["producer"] == "canonical_submission"
-        }),
-        "a judgment with the same body must never become a native user observation"
-    );
-    for (id, call) in [("answer-1", "answer-tool"), ("answer-accepted", "judge-answer")] {
-        let row = rows
-            .iter()
-            .find(|row| {
-                let metadata: serde_json::Value =
-                    serde_json::from_str(&row.metadata_json_raw).unwrap();
-                metadata["canonical_source_id"] == id && metadata["tool_use_id"] == call
-            })
-            .expect("protected submission must be linked to its actual command");
-        assert_eq!(row.user_turn_id.as_deref(), Some("turn-answer"));
-        assert_eq!(row.body.as_bytes(), answer);
-    }
-}
-
-#[test]
 fn case13_candidate_replacement_wrong_turn_and_new_session_require_exact_boundaries() {
     let directory = TestDirectory::new();
     let fixture = seed_recovery_fixture(
@@ -703,7 +491,7 @@ fn case13_candidate_replacement_wrong_turn_and_new_session_require_exact_boundar
     let mut external_answer = answer("session-new", "turn-new", "질문에 대한 답변입니다.");
     external_answer["cwd"] = serde_json::json!(directory.repository());
     let notice = case4_run_hook(&fixture, &installed, external_answer);
-    assert_eq!(notice, serde_json::json!({"systemMessage":"[Ody] 일반 입력 확인"}));
+    assert_eq!(notice, serde_json::json!({"systemMessage":"[Ody] 일반 입력 확인\n현재 단계: Stage 1/10 · 요청 접수 · 단계 실행 순번 1 · 대기"}));
     assert!(!candidate_path.exists());
 
     let event = answer("session-old", "turn-answer", "첫 번째 답변");
@@ -737,7 +525,7 @@ fn case13_candidate_replacement_wrong_turn_and_new_session_require_exact_boundar
     }
     let admitted =
         pre(&fixture, &installed, "session-old", "turn-answer", &clarify, "candidate-changed");
-    case4_run_hook(
+    let replacement_notice = case4_run_hook(
         &fixture,
         &installed,
         answer("session-old", "turn-later", "지금은 다른 작업을 해줘."),
@@ -753,7 +541,7 @@ fn case13_candidate_replacement_wrong_turn_and_new_session_require_exact_boundar
         pre(&fixture, &installed, "session-old", "turn-answer", &clarify, "invalid-candidate")["permissionDecision"],
         "deny"
     );
-    assert_eq!(case4_record_count(&fixture), 4);
+    assert_eq!(case4_record_count(&fixture), 4, "replacement intake: {replacement_notice}");
 
     case4_run_hook(
         &fixture,
@@ -861,7 +649,7 @@ fn case6_late_prompt_cannot_supersede_a_later_explicit_approval_turn() {
     let lock = admission_store.try_cycle_control_lock().unwrap();
     let held = case4_run_hook(&fixture, &installed, a.clone());
     assert!(
-        held["hookSpecificOutput"]["additionalContext"].as_str().unwrap().contains("보관됐습니다"),
+        held["hookSpecificOutput"]["additionalContext"].as_str().unwrap().contains("원문은 보관됐으며 정식 권한 연결은 보류됐습니다"),
         "{held}"
     );
     assert_eq!(c18_snapshot(&fixture.canonical), before);
@@ -892,192 +680,6 @@ fn case6_late_prompt_cannot_supersede_a_later_explicit_approval_turn() {
     assert!(matches!(last.action(), Some(PersistedCycleAction::Control(action))
         if action.kind() == PersistedControlKind::UserContinuation));
     assert!(after_c.0.iter().all(|record| record.source().payload() != a_raw));
-}
-
-#[test]
-fn case6_delayed_continuation_requires_new_head_but_keeps_the_stage4_judgment() {
-    let directory = TestDirectory::new();
-    let fixture = seed_stage4_recovery_fixture(
-        &directory.0,
-        Stage4RecoveryPhase::ResultReceivedUnjudged,
-        None,
-    );
-    let manager = ProjectCodexHookManager::new(&fixture.bootstrap_root).unwrap();
-    let installed = manager.resolve_dispatch_target().unwrap().executable_path().to_path_buf();
-    let (before, state) = c18_snapshot(&fixture.canonical);
-    let DurableDelegatedLifecycleView::ResultReceivedUnjudged(result) =
-        DelegatedLifecycleService::project_snapshot(&before, state).unwrap()
-    else {
-        panic!("fixture must have the exact Stage 4 return")
-    };
-    let payload = result.exact_payload();
-    let values = [
-        ("--record-id", "case6-stage4-accepted"),
-        ("--kind", "accepted-for-codegen"),
-        ("--rationale", "the preserved result remains accepted"),
-    ];
-    let stale_command = command(&fixture, &installed, &values, payload);
-    let prompt = answer("session-old", "turn-case6-delayed", "추가 검토 질문");
-    let raw = serde_json::to_vec(&prompt).unwrap();
-    let admission_store = ody_project_system::codex_hook::BashAdmissionStore::new(
-        &fixture.bootstrap_root,
-        "cycle-1",
-    )
-    .unwrap();
-    let lock = admission_store.try_cycle_control_lock().unwrap();
-    case4_run_hook(&fixture, &installed, prompt);
-    assert_eq!(c18_snapshot(&fixture.canonical), (before.clone(), state));
-    drop(lock);
-
-    let stale = pre(
-        &fixture,
-        &installed,
-        "session-old",
-        "turn-case6-delayed",
-        &stale_command,
-        "case6-stale-judgment",
-    );
-    assert_eq!(stale["permissionDecision"], "deny", "{stale}");
-    let (connected, connected_state) = c18_snapshot(&fixture.canonical);
-    assert_eq!(connected_state, state);
-    assert_eq!(connected.len(), before.len() + 1);
-    assert_eq!(connected.last().unwrap().source().payload(), raw);
-    assert!(
-        matches!(connected.last().unwrap().action(), Some(PersistedCycleAction::Control(action))
-        if action.kind() == PersistedControlKind::UserContinuation)
-    );
-    let current = NextOperationService::new(
-        CanonicalEvidenceStoreFactory::new().open_read_only(&fixture.canonical).unwrap(),
-    )
-    .inspect("cycle-1")
-    .unwrap();
-    assert_eq!(current.operation(), Some(NextOperation::SubmitJudgment));
-    let fresh_command = command(&fixture, &installed, &values, payload);
-    let admitted = pre(
-        &fixture,
-        &installed,
-        "session-old",
-        "turn-case6-delayed",
-        &fresh_command,
-        "case6-current-judgment",
-    );
-    execute(&installed, &admitted, payload).unwrap();
-    let (_, after_state) = c18_snapshot(&fixture.canonical);
-    assert_eq!(after_state.attempt().unwrap().stage(), CanonicalStage::Implementation);
-}
-
-#[test]
-fn case6_continuation_retires_pending_but_preserves_unknown_judgment_effect() {
-    for (uncertain, turn) in [
-        (false, "turn-stage4-owner"),
-        (false, "turn-case6-new-owner"),
-        (true, "turn-stage4-owner"),
-        (true, "turn-case6-new-owner"),
-    ] {
-        let directory = TestDirectory::new();
-        let fixture = seed_stage4_recovery_fixture(
-            &directory.0,
-            Stage4RecoveryPhase::ResultReceivedUnjudged,
-            None,
-        );
-        let manager = ProjectCodexHookManager::new(&fixture.bootstrap_root).unwrap();
-        let installed = manager.resolve_dispatch_target().unwrap().executable_path().to_path_buf();
-        let (records, state) = c18_snapshot(&fixture.canonical);
-        let DurableDelegatedLifecycleView::ResultReceivedUnjudged(result) =
-            DelegatedLifecycleService::project_snapshot(&records, state).unwrap()
-        else {
-            panic!("fixture must have the exact return")
-        };
-        let payload = result.exact_payload();
-        let values = [
-            ("--record-id", "case6-pending-accepted"),
-            ("--kind", "accepted-for-codegen"),
-            ("--rationale", "the returned result was reviewed"),
-        ];
-        let old_command = command(&fixture, &installed, &values, payload);
-        let issued = pre(
-            &fixture,
-            &installed,
-            "session-old",
-            "turn-stage4-owner",
-            &old_command,
-            "case6-old-judgment",
-        );
-        assert_eq!(issued["permissionDecision"], "allow", "{issued}");
-        let protected =
-            parse_single_shell_command(issued["updatedInput"]["command"].as_str().unwrap())
-                .unwrap();
-        let option =
-            |flag: &str| protected.windows(2).find(|pair| pair[0] == flag).unwrap()[1].clone();
-        let admission_id = option("--admission-id");
-        let token = option("--admission-token");
-        let store = ody_project_system::codex_hook::BashAdmissionStore::new(
-            &fixture.bootstrap_root,
-            "cycle-1",
-        )
-        .unwrap();
-        if uncertain {
-            store.begin_execution(&admission_id, &token).unwrap();
-            store.mark_indeterminate(&admission_id).unwrap();
-        }
-        let prompt = answer("session-old", turn, "판단 전 보충");
-        case4_run_hook(&fixture, &installed, prompt);
-        let (after, after_state) = c18_snapshot(&fixture.canonical);
-        assert_eq!(after_state, state);
-        assert_eq!(after.len(), records.len() + 1);
-        assert!(
-            matches!(after.last().unwrap().action(), Some(PersistedCycleAction::Control(action))
-            if action.kind() == PersistedControlKind::UserContinuation)
-        );
-        let state_suffix = if uncertain { "partial-or-unknown" } else { "pre-effect-rejected" };
-        assert!(
-            store
-                .admissions_directory()
-                .join(format!("{admission_id}.{state_suffix}.json",))
-                .exists()
-        );
-        let raw_contract = NextOperationService::new(
-            CanonicalEvidenceStoreFactory::new().open_read_only(&fixture.canonical).unwrap(),
-        )
-        .inspect("cycle-1")
-        .unwrap();
-        assert_eq!(raw_contract.operation(), Some(NextOperation::SubmitJudgment));
-        let constrained = super::super::constrain_next_operation(
-            raw_contract,
-            &fixture.bootstrap_root,
-            &fixture.canonical,
-        )
-        .unwrap();
-        assert_eq!(
-            constrained.operation(),
-            if uncertain { None } else { Some(NextOperation::SubmitJudgment) }
-        );
-        let current_command = command(&fixture, &installed, &values, payload);
-        let current =
-            pre(&fixture, &installed, "session-old", turn, &current_command, "case6-new-judgment");
-        assert_eq!(
-            current["permissionDecision"],
-            if uncertain { "deny" } else { "allow" },
-            "{current}"
-        );
-        if !uncertain {
-            let root = RootContext {
-                cycle_id: "cycle-1",
-                bootstrap_root: fixture.bootstrap_root.to_str().unwrap(),
-                project_root: fixture.project_root.to_str().unwrap(),
-                logical_id: "orchestra",
-            };
-            super::super::user_continuation::attach_pending(
-                &fixture.canonical,
-                &root,
-                &fixture.installation_id,
-                "session-old",
-            )
-            .unwrap();
-            // A repeated attachment scan must preserve the new head's fresh Pending command.
-            execute(&installed, &current, payload).unwrap();
-        }
-    }
 }
 
 #[test]

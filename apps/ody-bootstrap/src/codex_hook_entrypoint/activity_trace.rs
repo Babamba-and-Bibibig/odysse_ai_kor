@@ -8,6 +8,7 @@ use ody_domain::raw_evidence::{RawEvidenceAppend, RawEvidenceInput};
 use ody_evidence_db::development_trace::sqlite_raw_evidence_writer::SqliteRawEvidenceWriter;
 
 mod app_server;
+mod progress_report;
 use app_server::root_collection_admission;
 
 /// Retains an early Start receipt without claiming which dispatch created the child.
@@ -133,6 +134,8 @@ pub(super) struct ActivityTrace {
     scope_only: bool,
     root_logical_id: String,
     admission_prompt: Option<String>,
+    pub(super) cycle_state: Option<CycleState>,
+    pub(super) report_started_at: Option<u128>,
 }
 
 /// Display the observed request and its result together. This is a projection of the
@@ -309,8 +312,7 @@ pub(super) fn observe_unlinked_conversation_receipt(
     let roots = resolve_hook_project_roots(options.required_non_blank("repo-root")?)?;
     let context = manager.resolve_installed_context(installation)?;
     validate_resolved_context_roots(&context, bootstrap_root, roots.project_root().as_path())?;
-    let snapshot = open_evidence_read_only(context.database_path())?
-        .read_cycle_snapshot(context.cycle_id())?;
+    let snapshot = context.snapshot();
     if user_prompt
         && snapshot.records().iter().any(|record| {
             record.source().kind() == CanonicalSourceKind::UserBoundary
@@ -390,8 +392,7 @@ impl ActivityTrace {
             roots.bootstrap_root().as_path(),
             roots.project_root().as_path(),
         )?;
-        let evidence = open_evidence_read_only(context.database_path())?;
-        let snapshot = evidence.read_cycle_snapshot(context.cycle_id())?;
+        let snapshot = context.snapshot();
         let exact = formal_activity_source(snapshot.records(), input)?;
         // The Bound workspace remains observable before a session acquires root authority.
         // This anchor is for trace only, never tool authorization.
@@ -438,6 +439,10 @@ impl ActivityTrace {
             scope_only: exact.is_none(),
             root_logical_id: context.root_logical_agent_id().to_owned(),
             admission_prompt: root_collection_admission(snapshot.records(), input)?,
+            cycle_state: Some(snapshot.state()),
+            report_started_at: snapshot.records().first().and_then(|row| {
+                row.source().captured_at().strip_prefix("unix-nanos:")?.parse().ok()
+            }),
         }))
     }
 
@@ -830,6 +835,8 @@ pub(super) fn record_command_sources(
         scope_only: false,
         root_logical_id: context.root_logical_agent_id().to_owned(),
         admission_prompt: None,
+        cycle_state: None,
+        report_started_at: None,
     };
     let mut replayed = true;
     let mut notice = None;

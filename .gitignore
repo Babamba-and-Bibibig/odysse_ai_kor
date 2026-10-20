@@ -10,6 +10,15 @@
 !/skills/ody_skills/
 /skills/ody_skills/*
 !/skills/ody_skills/SKILL.md
+!/skills/ody_skills/references/
+/skills/ody_skills/references/*
+!/skills/ody_skills/references/browser-verification.md
+!/skills/ody-maintenance-docs/
+/skills/ody-maintenance-docs/*
+!/skills/ody-maintenance-docs/SKILL.md
+!/skills/ody-maintenance-docs/references/
+/skills/ody-maintenance-docs/references/*
+!/skills/ody-maintenance-docs/references/document-system.md
 !/skills/mcp/
 /skills/mcp/*
 !/skills/mcp/README.md

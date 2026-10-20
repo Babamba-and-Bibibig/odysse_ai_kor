@@ -207,11 +207,9 @@ impl CanonicalSourceCommit {
                     "중단 판단에는 중단 제어 조건이 필요합니다",
                 ));
             }
-            PersistedCycleAction::Judgment(judgment)
-                if judgment.kind() == JudgmentKind::UserTerminated =>
-            {
+            PersistedCycleAction::Judgment(judgment) if judgment.kind().is_termination() => {
                 return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
-                    "사용자 종료에는 전용 마감 조건이 필요합니다",
+                    "종료 중단에는 전용 종료 관문이 필요합니다",
                 ));
             }
             PersistedCycleAction::Judgment(_) => {}
@@ -329,7 +327,7 @@ impl CanonicalSourceCommit {
             PersistedCycleAction::Judgment(judgment)
                 if matches!(
                     judgment.kind(),
-                    JudgmentKind::InterruptReceived | JudgmentKind::UserTerminated
+                    JudgmentKind::InterruptReceived | JudgmentKind::UserTerminated | JudgmentKind::FailureTerminated
                 )
         ) {
             return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
@@ -434,6 +432,26 @@ impl CanonicalSourceCommit {
         {
             return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
                 "사용자 종료에는 미종료에서 FinalClose로 가는 정형 동작 하나가 필요합니다",
+            ));
+        }
+        Self::with_action_internal(expected_previous_order, before, after, source, action)
+    }
+
+    pub(crate) fn failure_termination_with_action(
+        expected_previous_order: u64,
+        before: CycleState,
+        after: CycleState,
+        source: CanonicalSourceEnvelope,
+        action: PersistedCycleAction,
+    ) -> Result<Self, CanonicalCommitValidationError> {
+        if !matches!(&action, PersistedCycleAction::Judgment(judgment)
+            if judgment.kind() == JudgmentKind::FailureTerminated
+            && judgment.next() == ody_domain::canonical_cycle::NextDecision::FinalClose)
+            || source.kind() != CanonicalSourceKind::FinalClose
+            || after.view() != CycleStateView::FinalClose
+        {
+            return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
+                "실패 종료에는 정확히 일치하는 종료 action이 필요합니다",
             ));
         }
         Self::with_action_internal(expected_previous_order, before, after, source, action)
@@ -681,6 +699,21 @@ fn validate_direct_lineage_with_authority(
     prior: &[StoredCanonicalSource],
     authority: Option<&RecoveryAuthority>,
 ) -> Result<(), CanonicalCommitValidationError> {
+    if matches!(record.action(), Some(PersistedCycleAction::Judgment(action)) if action.kind() == JudgmentKind::FailureTerminated)
+    {
+        let evidence = ody_domain::canonical_close::FailureTerminationEvidenceV1::decode(
+            record.source().payload(),
+        )
+        .map_err(|_| lineage_mismatch("잘못된 실패 종료 payload입니다"))?;
+        return crate::services::close_lifecycle_service::validate_failure_termination_source(
+            prior,
+            crate::services::canonical_evidence_service::replay_ordered_records(prior)
+                .map_err(|_| lineage_mismatch("잘못된 실패 종료 prefix입니다"))?,
+            record.source(),
+            &evidence,
+        )
+        .map_err(|_| lineage_mismatch("실패 종료의 계보 또는 runtime 출처가 잘못됐습니다"));
+    }
     if crate::services::code_change_evidence::is_record(record) {
         return crate::services::code_change_evidence::validate_record(record, prior)
             .map_err(|_| lineage_mismatch("코드 근거의 계보 또는 내용이 유효하지 않습니다"));
@@ -1063,7 +1096,7 @@ fn checkpoint_from_durable_prefix(records: &[StoredCanonicalSource]) -> Option<C
         if matches!(
             record.action(),
             Some(PersistedCycleAction::Judgment(action))
-                if action.kind() == JudgmentKind::UserTerminated
+                if action.kind().is_termination()
         ) {
             pending_permission = None;
             continue;
@@ -1123,7 +1156,7 @@ fn checkpoint_from_durable_prefix(records: &[StoredCanonicalSource]) -> Option<C
                         return false;
                     };
                     match record.source().related_source_record_ids() {
-                        related if action.kind() == JudgmentKind::UserTerminated => {
+                        related if action.kind().is_termination() => {
                             related.iter().any(|related| related == candidate.source().record_id())
                         }
                         [related] => related == candidate.source().record_id(),
@@ -1948,6 +1981,29 @@ fn validate_judgment_source(
         before.attempt().ok_or(CanonicalCommitValidationError::SourceSemanticMismatch(
             "판단 원문에는 활성 싸이클 시도가 필요합니다",
         ))?;
+    if judgment.kind() == JudgmentKind::FailureTerminated {
+        let evidence =
+            ody_domain::canonical_close::FailureTerminationEvidenceV1::decode(source.payload())
+                .map_err(|_| {
+                    CanonicalCommitValidationError::SourceSemanticMismatch(
+                        "잘못된 실패 종료 근거입니다",
+                    )
+                })?;
+        if source.stage() != attempt.stage()
+            || source.role() != CanonicalRole::Orchestra
+            || source.kind() != CanonicalSourceKind::FinalClose
+            || !evidence.matches_state(before)
+            || source.cycle_id() != evidence.cycle_id()
+            || source.related_source_record_ids() != evidence.reviewed_source_record_ids()
+            || evidence.reason() != judgment.rationale()
+            || evidence.judgment() != (judgment.kind(), judgment.next())
+        {
+            return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
+                "실패 종료 source와 action이 다릅니다",
+            ));
+        }
+        return Ok(());
+    }
     if judgment.kind() == JudgmentKind::UserTerminated {
         return validate_user_termination_judgment_source(
             before,
@@ -2119,7 +2175,7 @@ fn validate_control_source(
     }
     let expected = match kind {
         PersistedControlKind::CodeChangeEvidence => {
-            if payload != crate::services::code_change_evidence::projection(source.payload()) {
+            if payload != crate::services::code_change_evidence::projection_from_hash(source.payload_hash()) {
                 return Err(lineage_mismatch("코드 근거의 파생 표현이 정확한 바이트와 다릅니다"));
             }
             (CanonicalRole::Codegen, CanonicalSourceKind::RuntimeBoundary)

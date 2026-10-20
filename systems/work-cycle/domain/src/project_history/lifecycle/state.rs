@@ -532,6 +532,39 @@ impl ProjectHistoryLifecycleV1 {
         )
     }
 
+    /// Creates a failure terminal preparation for the latest nonterminal cycle.
+    ///
+    /// # Errors
+    /// Returns an error unless the latest logical cycle is active, paused, or published; the exact
+    /// reason is nonblank; and the canonical `FinalClose` follows the current segment entry.
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_failure_terminated_terminal(
+        &self,
+        captured_at: &str,
+        runtime_session_id: &str,
+        runtime_turn_id: &str,
+        prepared_id: &str,
+        final_close_anchor: CanonicalAnchorV1,
+        frozen_final_text: &str,
+        reason: &str,
+    ) -> Result<LifecycleEventV1, ProjectHistoryLifecycleError> {
+        validate_text("frozen_final_text", frozen_final_text)?;
+        let segment = self.current_segment()?;
+        let prepared = TerminalPreparedV1::new_failure_terminated(
+            prepared_id,
+            segment.logical_cycle_id(),
+            final_close_anchor,
+            Sha256Digest::of_payload(frozen_final_text.as_bytes()),
+            reason,
+        )?;
+        self.build_event(
+            captured_at,
+            runtime_session_id,
+            runtime_turn_id,
+            MutationV1::Prepare { segment_id: segment.segment_id().to_owned(), prepared },
+        )
+    }
+
     /// Creates structural terminal binding from the durable terminal preparation.
     ///
     /// # Errors
@@ -1159,7 +1192,8 @@ impl ProjectHistoryLifecycleV1 {
                             }))
                     }
                     TerminalPreparationBasisV1::NonSuccess { .. }
-                    | TerminalPreparationBasisV1::UserTerminated { .. } => {
+                    | TerminalPreparationBasisV1::UserTerminated { .. }
+                    | TerminalPreparationBasisV1::FailureTerminated { .. } => {
                         let mut inputs = snapshot.inputs().iter().filter(|input| {
                             input.database().cycle_id() == bound.logical_cycle_id()
                         });
@@ -1225,7 +1259,8 @@ impl ProjectHistoryLifecycleV1 {
                     && blocking_judgment_anchor.cycle_order()
                         < prepared.final_close_anchor().cycle_order()
             }
-            TerminalPreparationBasisV1::UserTerminated { .. } => {
+            TerminalPreparationBasisV1::UserTerminated { .. }
+            | TerminalPreparationBasisV1::FailureTerminated { .. } => {
                 let latest_cycle = self.state.logical_cycles().last();
                 let entry = self.state.segment_entry_anchors().last();
                 let exact_detected_final_close_entry = entry.is_some_and(|entry| {

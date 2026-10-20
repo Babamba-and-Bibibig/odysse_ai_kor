@@ -1267,6 +1267,70 @@ fn case9_snapshot_memo_rejects_changed_records_and_never_leaks_between_reads() {
 }
 
 #[test]
+fn case20_growing_prefix_projection_matches_independent_reads_without_replaying_old_rows() {
+    use crate::services::delegated_lifecycle_service::{
+        DelegatedLifecycleService, DelegatedValidationMemoFrame,
+    };
+    let (records, _, _) = close_fixture::build_final_close_after_two_recoveries();
+    let expected = (0..=records.len()).map(|end| {
+        let independent = records[..end].to_vec();
+        let state = replay_ordered_records(&independent).unwrap();
+        let projection = format!("{:?}", DelegatedLifecycleService::project_snapshot(&independent, state));
+        (state, projection)
+    }).collect::<Vec<_>>();
+    let memo = DelegatedValidationMemoFrame::enter(&records);
+    for (end, (state, projection)) in expected.iter().enumerate() {
+        assert_eq!(
+            format!("{:?}", DelegatedLifecycleService::project_snapshot(&records[..end], *state)),
+            *projection, "prefix {end} must retain its independent validation result",
+        );
+    }
+    let evaluations = memo.delegated_row_evaluations();
+    assert!(evaluations <= records.len() * 2, "{evaluations} evaluations for {} rows", records.len());
+    // Revisiting an older prefix must retain its original projection after extending history.
+    for (end, (state, projection)) in expected.iter().enumerate().rev() {
+        assert_eq!(format!("{:?}", DelegatedLifecycleService::project_snapshot(&records[..end], *state)), *projection);
+    }
+    assert_eq!(memo.delegated_row_evaluations(), evaluations);
+}
+
+#[test]
+fn case20_cached_prefix_rejects_corrupt_extension_without_poisoning_prior_projection() {
+    use crate::services::delegated_lifecycle_service::{
+        DelegatedLifecycleError, DelegatedLifecycleService, DelegatedValidationMemoFrame,
+    };
+    let (records, _, _) = close_fixture::build_final_close_after_two_recoveries();
+    let last = records.len() - 1;
+    let original = &records[last];
+    let state = replay_ordered_records(&records).unwrap();
+    let before_state = replay_ordered_records(&records[..last]).unwrap();
+    let expected = format!("{:?}", DelegatedLifecycleService::project_snapshot(&records[..last], before_state));
+    let wrong_fingerprint = CycleStateFingerprint::of(CycleState::start());
+    assert_ne!(wrong_fingerprint, original.before_state());
+    assert_ne!(wrong_fingerprint, original.after_state());
+    for (order, before, after) in [
+        (NonZeroU64::new(original.order().get() + 1).unwrap(), original.before_state(), original.after_state()),
+        (original.order(), wrong_fingerprint, original.after_state()),
+        (original.order(), original.before_state(), wrong_fingerprint),
+    ] {
+        let mut corrupted = records.clone();
+        corrupted[last] = StoredCanonicalSource::new(
+            order, original.source().clone(), before, after, original.action().cloned(),
+        );
+        let _memo = DelegatedValidationMemoFrame::enter(&corrupted);
+        assert_eq!(format!("{:?}", DelegatedLifecycleService::project_snapshot(&corrupted[..last], before_state)), expected);
+        for _ in 0..2 {
+            assert!(matches!(
+                DelegatedLifecycleService::project_snapshot(&corrupted, state),
+                Err(DelegatedLifecycleError::PersistedLifecycleInvalid(_)),
+            ));
+        }
+        assert_eq!(format!("{:?}", DelegatedLifecycleService::project_snapshot(&corrupted[..last], before_state)), expected);
+        assert_eq!(replay_ordered_records(&records).unwrap(), state);
+    }
+}
+
+#[test]
 fn final_close_appends_after_two_exact_recovery_handoffs() {
     let (records, stale_source, latest_source) =
         close_fixture::build_final_close_after_two_recoveries();

@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+pub(crate) use super::close_stream_validation::validate_failure_termination_source;
+
 use ody_domain::canonical_close::{
     CloseEvidenceError, FinalReportEvidence, NonSuccessTerminalEvidenceV1, ReportCloseEvidence,
     Stage9CommittedReceiptV1, Stage9PublicationOutcomeEvidenceV1, UserTerminationEvidenceV1,
@@ -35,8 +37,14 @@ use crate::services::delegated_lifecycle_service::{
     validate_current_accepted_stage9_reporter,
 };
 
-/// The only exact user prompt admitted as a work-cycle termination request.
+/// The exact marker required within a user work-cycle termination request.
 pub const EXACT_USER_TERMINATION_MARKER: &str = EXACT_USER_TERMINATION_MARKER_VALUE;
+
+/// Shares the termination marker and conflict rules with durable source validation.
+#[must_use]
+pub fn is_user_termination_prompt(prompt: &str) -> bool {
+    crate::services::close_stream_validation::is_user_termination_prompt(prompt)
+}
 
 /// Read-only exact phase of normal Stage 9 close and structural Stage 10 close.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -220,6 +228,43 @@ pub struct CloseLifecycleService {
 }
 
 impl CloseLifecycleService {
+    /// Closes a failed attempt from its exact root Stop while retaining the entire prior stream.
+    /// # Errors
+    /// Rejects stale heads, waits, mismatched root provenance and malformed failure evidence.
+    pub fn final_close_failed(
+        &self,
+        state: CycleState,
+        expected_previous_order: u64,
+        source: CanonicalSourceEnvelope,
+    ) -> CloseLifecycleResult<JudgmentAppend> {
+        use ody_domain::canonical_close::FailureTerminationEvidenceV1;
+        let records = self.evidence.read_cycle(source.cycle_id())?;
+        let prefix = mutation_prefix(&records, &source, expected_previous_order)?;
+        if replay_ordered_records(prefix)? != state {
+            return Err(CloseLifecycleError::PersistedStateMismatch);
+        }
+        let evidence = FailureTerminationEvidenceV1::decode(source.payload())?;
+        validate_failure_termination_source(prefix, state, &source, &evidence)?;
+        Ok(self.evidence.append_failure_termination_close(
+            state,
+            expected_previous_order,
+            source,
+            evidence.reason(),
+        )?)
+    }
+
+    /// Reads exact failure closure independently of Stage 9 publication or user termination.
+    /// # Errors
+    /// Rejects malformed terminal source, action, prefix or runtime provenance.
+    pub fn validate_exact_failure_termination_final_close(
+        &self,
+        cycle_id: &str,
+    ) -> CloseLifecycleResult<ody_domain::canonical_close::FailureTerminationEvidenceV1> {
+        Ok(super::close_stream_validation::exact_failure_termination_final_close(
+            &self.evidence.read_cycle(cycle_id)?,
+        )?)
+    }
+
     /// Creates the close lifecycle from the existing exact-evidence store port.
     #[must_use]
     pub fn new(store: impl CanonicalEvidenceStore + 'static) -> Self {

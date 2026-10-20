@@ -849,8 +849,7 @@ impl CycleReportSummary {
             input.stages.iter().any(|timeline| timeline.stage() == CanonicalStage::FinalReport);
         match input.status {
             CycleReportStatus::Complete
-            | CycleReportStatus::CompleteWithDisclosures
-            | CycleReportStatus::Failed => {
+            | CycleReportStatus::CompleteWithDisclosures => {
                 if !final_close_observed {
                     return Err(ProjectReportValidationError::CompleteCycleMissingFinalClose);
                 }
@@ -866,6 +865,12 @@ impl CycleReportSummary {
             CycleReportStatus::Interrupted if final_close_observed => {
                 return Err(ProjectReportValidationError::InterruptedCycleHasFinalClose);
             }
+            // A failed attempt can terminate before report publication or Stage 10.
+            // Its observed terminal source remains mandatory; success requirements do not apply.
+            CycleReportStatus::Failed if !final_close_observed => {
+                return Err(ProjectReportValidationError::CompleteCycleMissingFinalClose);
+            }
+            CycleReportStatus::Failed => {}
             CycleReportStatus::Interrupted
             | CycleReportStatus::Blocked
             | CycleReportStatus::Incomplete => {}

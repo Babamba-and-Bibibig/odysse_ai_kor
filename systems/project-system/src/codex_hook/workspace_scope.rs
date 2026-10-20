@@ -118,7 +118,7 @@ pub fn pre(
             WorkspaceMode::Maintenance => {
                 "Ody 유지보수 영역(외부 조사 포함)과 project/ 읽기. 프로젝트 쓰기·실행은 허용하지 않으며 외부 쓰기는 기존 실행 권한 적용"
             }
-            WorkspaceMode::WorkCycle => "project/ 이하의 프로젝트 작업, Ody DB·공통 문서·정식 검사 근거 읽기, 현재 root의 공식 문서 patch. DB 쓰기는 Ody 정식 저장 경로만 허용",
+            WorkspaceMode::WorkCycle => "project/ 이하의 프로젝트 작업, Ody DB·공통 문서·정식 검사 근거 읽기. 현재 root가 ody_doc/03_defects_and_cases.md의 기존 내용을 보존하며 Ody 하네스·작업싸이클 설계 문제를 추가하는 patch만 허용. Case 수정·삭제·재작성·이동과 03_case_history.md를 포함한 다른 Ody 문서 쓰기는 금지. DB 쓰기는 Ody 정식 저장 경로만 허용",
         };
         let mut notice = format!(
             "[Ody · {}] 경로 접근 거부: {reason}. 허용 범위: {allowed}. 모드를 자동 전환하지 않습니다.",
@@ -421,16 +421,32 @@ impl Scope<'_> {
                 skip_value = true;
                 continue;
             }
+            // Search -o emits matches, and -C takes a context count. Neither
+            // is the generic output path / Git directory option below.
+            if options && !require_path && matches!(name, "rg" | "grep") {
+                if value == "-o" {
+                    continue;
+                }
+                if matches!(value, "-A" | "-B" | "-C" | "--after-context" | "--before-context" | "--context") {
+                    skip_value = true;
+                    continue;
+                }
+                if ["--after-context=", "--before-context=", "--context="]
+                    .iter().any(|prefix| value.starts_with(prefix))
+                {
+                    continue;
+                }
+            }
             if options && !require_path && name == "rg" {
                 if value == "--" {
                     options = false;
                     continue;
                 }
-                if matches!(value, "-m" | "--max-count") {
+                if matches!(value, "-m" | "--max-count" | "-M" | "--max-columns") {
                     skip_value = true;
                     continue;
                 }
-                if value.starts_with("--max-count=") {
+                if value.starts_with("--max-count=") || value.starts_with("--max-columns=") {
                     continue;
                 }
                 if matches!(value, "-e" | "--regexp" | "--files")
@@ -602,7 +618,10 @@ impl Scope<'_> {
         {
             self.check(cwd, &executable.value, false)?;
         }
-        if self.mode == WorkspaceMode::WorkCycle && read && targets > 0 {
+        // These filters read stdin when no file is supplied. Their cwd is not
+        // an implicit work target (unlike ls, or rg with a terminal stdin).
+        let stdin_reader = reads_stdin_data_only(name, args);
+        if self.mode == WorkspaceMode::WorkCycle && read && (targets > 0 || stdin_reader) {
             let workdir = resolve(&command_cwd, ".")?;
             if !workdir.starts_with(self.bootstrap_root) {
                 return Err(workdir.display().to_string());
@@ -743,6 +762,52 @@ fn readonly_sqlite_database(args: &[Word]) -> Option<usize> {
 }
 
 /// Explicit link following can leave a permitted skill directory while reading it.
+/// A cwd exception requires actual stdin data, not unchecked file operands or
+/// a stdin list of files (shasum --check / wc --files0-from).
+fn reads_stdin_data_only(name: &str, args: &[Word]) -> bool {
+    let (flags, value_flags, value_options): (&str, &str, &[&str]) = match name {
+        "cat" => ("AbBenstTuvE", "", &[]),
+        "head" => ("qv", "cn", &["--bytes", "--lines"]),
+        "tail" => ("fFqvr", "bcn", &["--bytes", "--lines"]),
+        "wc" => ("clmwL", "", &[]),
+        "nl" => ("p", "bdfhilnsvw", &[]),
+        "shasum" => ("0bptU", "a", &["--algorithm"]),
+        _ => return false,
+    };
+    let mut args = args.iter();
+    let mut options = true;
+    while let Some(word) = args.next() {
+        if !word.literal { return false; }
+        let value = word.value.as_str();
+        if value == "-" { continue; }
+        if !options { return false; }
+        if value == "--" { options = false; continue; }
+        let (option, attached) = value.split_once('=').map_or((value, false), |(key, _)| (key, true));
+        if value_options.contains(&option) {
+            if !attached && !args.next().is_some_and(|value| value.literal) { return false; }
+            continue;
+        }
+        if matches!(value, "--help" | "--version")
+            || name == "wc" && matches!(value, "--bytes" | "--chars" | "--lines" | "--words" | "--max-line-length")
+        { continue; }
+        let Some(short) = value.strip_prefix('-').filter(|flags| !flags.is_empty()) else {
+            return false;
+        };
+        if matches!(name, "head" | "tail") && short.bytes().all(|byte| byte.is_ascii_digit()) {
+            continue;
+        }
+        for (index, flag) in short.char_indices() {
+            if flags.contains(flag) { continue; }
+            if !value_flags.contains(flag) { return false; }
+            if index + flag.len_utf8() == short.len()
+                && !args.next().is_some_and(|value| value.literal)
+            { return false; }
+            break;
+        }
+    }
+    true
+}
+
 fn reader_follows_links(name: &str, args: &[Word]) -> bool {
     if !matches!(name, "rg" | "grep" | "ls") { return false; }
     let mut args = args.iter();
@@ -1183,7 +1248,7 @@ mod tests {
         };
         let command = |tail: &str| format!("cd -- '{}' && {tail}", project.display());
         for delegate in [false, true] {
-            for path in &history[..2] {
+            for path in &history {
                 let read = command(&format!("cat '{}' | python3 -c 'import sys; print(sys.stdin.read())'", root.join(path).display()));
                 assert!(invoke(read.clone(), &history, delegate).is_none(), "{read}");
                 assert!(invoke(read, &[], delegate).is_some(), "extension must not bypass evidence authority");
@@ -1216,6 +1281,48 @@ mod tests {
         let CodexHookResponse::DenyPreTool { reason } = denied.control_response() else { panic!("expected denial") };
         assert!(reason.contains("거부된 명령: python3") && reason.contains("적용 cwd:"));
         assert!(invoke(command(&format!("cat '{}/ody_doc/03_defects_and_cases.md' | python3 -c 'import sys; print(sys.stdin.read())'", root.display())), &[], false).is_none());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn case15_missing_declared_evidence_is_readable_without_opening_undeclared_paths() {
+        let temp = std::env::temp_dir().join(format!("ody-case15-missing-read-{}", std::process::id()));
+        std::fs::create_dir_all(temp.join("project")).unwrap();
+        let root = std::fs::canonicalize(&temp).unwrap();
+        let project = root.join("project");
+        let files = vec![".xavi/validation/cycle/stage8-attempt13/preparation.json".to_owned()];
+        let scope = Scope { bootstrap_root: &root, project_root: &project,
+            mode: WorkspaceMode::WorkCycle, evidence_files: &[], evidence_read_files: &files,
+            runtime_directories: &[], is_verification_delegate: false,
+            skill_roots: vec![], plugin_cache: None, cargo: None };
+        let target = root.join(&files[0]);
+        for create_parent in [false, true] {
+            if create_parent { std::fs::create_dir_all(target.parent().unwrap()).unwrap(); }
+            for path in [target.display().to_string(), format!("../{}", files[0])] {
+                for reader in ["ls -l", "stat", "wc -c", "cat"] {
+                    let command = format!("{reader} '{path}'");
+                    assert!(scope.shell(&command, &project).is_ok(), "{command}");
+                }
+                assert!(scope.shell(&format!("echo changed > '{path}'"), &project).is_err());
+            }
+        }
+        assert!(!target.exists());
+        assert!(scope.shell(&format!("ls -l '{}'", target.parent().unwrap().display()), &project).is_err());
+        for path in [files[0].replace("attempt13", "attempt14"), files[0].replace("preparation", "other")] {
+            assert!(scope.shell(&format!("cat '../{path}'"), &project).is_err());
+        }
+        std::fs::create_dir(&target).unwrap();
+        assert!(scope.shell(&format!("ls -l '{}'", target.display()), &project).is_err());
+        std::fs::remove_dir(&target).unwrap();
+        #[cfg(unix)] {
+            std::os::unix::fs::symlink(root.join("missing-outside-file"), &target).unwrap();
+            assert!(scope.shell(&format!("cat '{}'", target.display()), &project).is_err());
+            std::fs::remove_file(&target).unwrap();
+            let parent = target.parent().unwrap();
+            std::fs::remove_dir(parent).unwrap();
+            std::os::unix::fs::symlink(root.join("missing-outside-directory"), parent).unwrap();
+            assert!(scope.shell(&format!("cat '{}'", target.display()), &project).is_err());
+        }
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -1439,6 +1546,38 @@ mod tests {
     }
 
     #[test]
+    fn case17_stdin_filters_do_not_hide_file_operands_or_file_lists() {
+        let temp = std::env::temp_dir().join(format!("ody-case17-stdin-{}", std::process::id()));
+        std::fs::create_dir_all(temp.join("project")).unwrap();
+        let root = std::fs::canonicalize(&temp).unwrap();
+        let project = root.join("project");
+        std::fs::write(root.join("123"), "private file").unwrap();
+        std::fs::write(root.join("-private"), "private file").unwrap();
+        let mut mismatches = Vec::new();
+        for (command, allowed) in [
+            ("cat", true), ("cat -- -", true), ("head -n 3", true),
+            ("tail -n 3", true), ("wc -lc", true), ("nl -ba", true),
+            ("shasum -a 256", true), ("shasum --algorithm=256", true),
+            ("cat 123", false), ("wc -- -private", false),
+            ("head -n 3 123", false), ("tail -n 3 123", false),
+            ("nl 123", false), ("shasum -a 256 123", false),
+            ("shasum -c", false), ("shasum --check", false),
+            ("wc --files0-from=-", false),
+        ] {
+            let event = CodexHookInput::parse(serde_json::to_vec(&json!({
+                "session_id":"s", "turn_id":"t", "hook_event_name":"PreToolUse",
+                "tool_name":"Bash", "tool_use_id":"stdin", "cwd":root,
+                "tool_input":{"command":command},
+            })).unwrap()).unwrap();
+            let admitted = pre(&event, &root, &project, WorkspaceMode::WorkCycle,
+                &[], &[], &[], false).is_none();
+            if admitted != allowed { mismatches.push((command, allowed, admitted)); }
+        }
+        std::fs::remove_dir_all(temp).unwrap();
+        assert!(mismatches.is_empty(), "(command, expected, actual): {mismatches:?}");
+    }
+
+    #[test]
     fn modes_check_targets_documents_commands_and_resolved_aliases() {
         let root = std::env::temp_dir().join(format!(
             "ody-scope-{}-{}",
@@ -1492,6 +1631,29 @@ mod tests {
                 true,
             ),
             (WorkspaceMode::WorkCycle, &root, "cat ody_doc/sub_agent/test/starter.md", true),
+            (WorkspaceMode::WorkCycle, &root, "sed -n '1,20p' starter.md | wc -lc", true),
+            (WorkspaceMode::WorkCycle, &root, "cat starter.md | head -n 3 | wc -c", true),
+            (WorkspaceMode::WorkCycle, &root, "wc -lc -", true),
+            (WorkspaceMode::WorkCycle, &root, "sed -n '1,20p' systems/new.rs | wc -lc", false),
+            (WorkspaceMode::WorkCycle, &root, "cat starter.md | wc -lc > copy.md", false),
+            (WorkspaceMode::WorkCycle, &root, "cat starter.md | wc -lc && touch copy.md", false),
+            (WorkspaceMode::WorkCycle, &root, "ls", false),
+            (WorkspaceMode::WorkCycle, &root, "rg needle", false),
+            (WorkspaceMode::WorkCycle, &root, "rg -n -o 'attempt/8' starter.md", true),
+            (WorkspaceMode::WorkCycle, &root, "rg -C 3 'attempt/8' starter.md", true),
+            (WorkspaceMode::WorkCycle, &root, "rg --context=3 -o 'attempt/8' starter.md", true),
+            (WorkspaceMode::WorkCycle, &root, "rg -n --max-columns 400 --max-columns-preview -e '^##' starter.md", true),
+            (WorkspaceMode::WorkCycle, &root, "rg --max-columns=400 -e '^##' starter.md", true),
+            (WorkspaceMode::WorkCycle, &root, "rg -M 400 '^##' starter.md", true),
+            (WorkspaceMode::WorkCycle, &root, "rg -M400 -e '^##' starter.md", true),
+            (WorkspaceMode::WorkCycle, &root, "rg --max-columns 400 -e '^##' systems/new.rs", false),
+            (WorkspaceMode::WorkCycle, &root, "rg --max-columns=400 -e '^##' starter.md > copy.md", false),
+            (WorkspaceMode::WorkCycle, &root, "rg -e '^##' -- --max-columns 400 starter.md", false),
+            (WorkspaceMode::WorkCycle, &root, "grep -C 3 -o 'attempt/8' starter.md", true),
+            (WorkspaceMode::WorkCycle, &root, "rg -n -o 'attempt/8' systems/new.rs", false),
+            (WorkspaceMode::WorkCycle, &root, "rg -C 3 needle systems/new.rs", false),
+            (WorkspaceMode::WorkCycle, &root, "rg -o -e needle starter.md > copy.md", false),
+            (WorkspaceMode::WorkCycle, &project, "tool -o ../copy.md", false),
             (WorkspaceMode::WorkCycle, &root, "shasum -a 256 .xavi/codex-hooks/delegated-inputs/prompt.txt", true),
             (WorkspaceMode::WorkCycle, &root, "shasum --algorithm 256 starter.md", true),
             (WorkspaceMode::WorkCycle, &project, "shasum -a 256 ../starter.md", true),
@@ -1537,6 +1699,12 @@ mod tests {
             ),
             (WorkspaceMode::WorkCycle, &project, "cargo test --manifest-path ../Cargo.toml", false),
             (WorkspaceMode::WorkCycle, &project, "echo result >../result.txt", false),
+            (WorkspaceMode::WorkCycle, &project, "printf text > ../starter.md", false),
+            (WorkspaceMode::WorkCycle, &project, "tee ../starter.md", false),
+            (WorkspaceMode::WorkCycle, &project, "rm ../starter.md", false),
+            (WorkspaceMode::WorkCycle, &project, "mv ../starter.md ./starter.md", false),
+            (WorkspaceMode::WorkCycle, &project, "cat ../starter.md && touch ../starter.md", false),
+            (WorkspaceMode::Maintenance, &root, "printf text > starter.md", true),
             (WorkspaceMode::WorkCycle, &project, "echo '/outside/is/text'", true),
             (WorkspaceMode::WorkCycle, &project, "$READER ../systems/new.rs", false),
             (WorkspaceMode::WorkCycle, &project, "python3 -c 'print(1)'", true),

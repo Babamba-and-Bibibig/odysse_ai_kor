@@ -125,6 +125,17 @@ pub(crate) fn persist_terminal_prepared(
                 authorization,
             )
         }
+        FinalCloseBasis::FailureTerminated { reason } => {
+            TerminalPreparedInputV1::new_failure_terminated(
+                captured_at,
+                final_close.runtime_session_id,
+                final_close.runtime_turn_id,
+                prepared_id,
+                final_close.anchor,
+                final_close.final_text,
+                reason,
+            )
+        }
     };
     let receipt = ProjectHistoryTerminalService::new(store)
         .reconcile_terminal_prepared(&project_id, &terminal)?;
@@ -194,6 +205,17 @@ fn persist_recoverable_terminal_delivery_prepared(
                 final_close.anchor,
                 final_close.final_text,
                 authorization,
+            )
+        }
+        FinalCloseBasis::FailureTerminated { reason } => {
+            TerminalPreparedInputV1::new_failure_terminated(
+                captured_at,
+                input.runtime_session_id,
+                input.runtime_turn_id,
+                prepared_id,
+                final_close.anchor,
+                final_close.final_text,
+                reason,
             )
         }
     };
@@ -328,15 +350,12 @@ pub(crate) fn persist_terminal_bound(
         return Err("종료 Stop에 저장된 종료 준비가 없습니다".into());
     };
     let prepared_id = final_close.prepared_id();
-    let recoverable_delivery = final_close.basis.supports_delivery_recovery();
-    let exact_recoverable_basis = !recoverable_delivery
-        || final_close.basis.matches_recoverable_prepared_basis(prepared.basis());
     if prepared.logical_cycle_id() != input.logical_cycle_id
         || prepared.prepared_id() != prepared_id.as_str()
         || prepared.final_close_anchor() != &final_close.anchor
         || prepared.frozen_final_text_sha256()
             != Sha256Digest::of_payload(final_close.final_text.as_bytes())
-        || !exact_recoverable_basis
+        || !final_close.basis.matches_exact_prepared_basis(prepared.basis())
     {
         return Err("기존 종료 준비가 정식 FinalClose와 다릅니다".into());
     }
@@ -380,6 +399,9 @@ enum FinalCloseBasis {
     },
     UserTerminated {
         authorization: String,
+    },
+    FailureTerminated {
+        reason: String,
     },
 }
 
@@ -432,6 +454,10 @@ impl FinalCloseBasis {
                 Self::FinalReport { publication_id: expected, .. },
                 TerminalPreparationBasisV1::Published { publication_id: stored },
             ) => expected == stored,
+            (
+                Self::FailureTerminated { reason: expected },
+                TerminalPreparationBasisV1::FailureTerminated { reason: stored },
+            ) => expected == stored,
             _ => self.matches_recoverable_prepared_basis(basis),
         }
     }
@@ -481,7 +507,18 @@ fn read_final_close(
         Some(PersistedCycleAction::Judgment(action))
             if action.kind() == JudgmentKind::UserTerminated
     );
-    let (final_text, basis) = if user_terminated {
+    let failure_terminated = matches!(stored.action(), Some(PersistedCycleAction::Judgment(action))
+        if action.kind() == JudgmentKind::FailureTerminated);
+    let (final_text, basis) = if failure_terminated {
+        let failed = CloseLifecycleService::new(
+            CanonicalEvidenceStoreFactory::new().open_read_only(canonical_database)?,
+        )
+        .validate_exact_failure_termination_final_close(logical_cycle_id)?;
+        (
+            failed.user_summary_input().to_owned(),
+            FinalCloseBasis::FailureTerminated { reason: failed.reason().to_owned() },
+        )
+    } else if user_terminated {
         let terminated = CloseLifecycleService::new(
             CanonicalEvidenceStoreFactory::new().open_read_only(canonical_database)?,
         )

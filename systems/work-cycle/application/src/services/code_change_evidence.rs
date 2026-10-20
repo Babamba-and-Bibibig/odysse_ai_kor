@@ -66,7 +66,7 @@ pub struct FileMeaning {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Evidence {
+pub(super) struct Evidence {
     schema: String,
     event: String,
     injection_record_id: String,
@@ -79,8 +79,13 @@ struct Evidence {
 
 /// Short canonical action projection; the full artifact occurs only in the source payload.
 pub fn projection(payload: &[u8]) -> Vec<u8> {
+    projection_from_hash(Sha256Digest::of_payload(payload))
+}
+
+/// Reuses an immutable envelope's already verified payload digest during replay.
+pub(crate) fn projection_from_hash(payload_hash: Sha256Digest) -> Vec<u8> {
     let mut bytes = vec![1];
-    bytes.extend_from_slice(Sha256Digest::of_payload(payload).as_bytes());
+    bytes.extend_from_slice(payload_hash.as_bytes());
     bytes
 }
 
@@ -90,10 +95,16 @@ pub fn is_record(record: &StoredCanonicalSource) -> bool {
         if action.kind() == PersistedControlKind::CodeChangeEvidence)
 }
 
-fn data(record: &StoredCanonicalSource) -> Result<Evidence> {
+fn data(record: &StoredCanonicalSource) -> Result<std::rc::Rc<Evidence>> {
     if !is_record(record) {
         return Err("원본이 프로그램 생성 코드 근거가 아닙니다".into());
     }
+    super::delegated_lifecycle_service::DelegatedValidationMemoFrame::decoded_code_evidence(
+        record, || decode_data(record),
+    )
+}
+
+fn decode_data(record: &StoredCanonicalSource) -> Result<Evidence> {
     let body: Evidence = serde_json::from_slice(record.source().payload())?;
     if body.schema != SCHEMA {
         return Err("알 수 없는 코드 근거 스키마입니다".into());
@@ -124,8 +135,8 @@ pub fn before_files(
         {
             continue;
         }
-        for file in body.files {
-            if files.insert(file.path.clone(), file).is_some() {
+        for file in &body.files {
+            if files.insert(file.path.clone(), file.clone()).is_some() {
                 return Err("최초 before 근거를 두 번 포착했습니다".into());
             }
         }
@@ -469,7 +480,7 @@ pub fn short_return(
 /// Selective read for root/review: metadata by default, one file's hunks on explicit selection.
 pub fn read(record: &StoredCanonicalSource, path: Option<&str>) -> Result<Value> {
     let body = data(record)?;
-    let changes = body.changes.ok_or("capture에는 완료된 diff가 없습니다")?;
+    let changes = body.changes.as_ref().ok_or("capture에는 완료된 diff가 없습니다")?;
     if let Some(path) = path {
         return changes["files"]
             .as_array()
@@ -479,7 +490,7 @@ pub fn read(record: &StoredCanonicalSource, path: Option<&str>) -> Result<Value>
             .cloned()
             .ok_or_else(|| "이 근거에 해당 경로가 없습니다".into());
     }
-    let mut summary = changes;
+    let mut summary = changes.clone();
     for file in summary["files"].as_array_mut().ok_or("파일 목록이 없습니다")? {
         file.as_object_mut().ok_or("유효하지 않은 파일입니다")?.remove("hunks");
     }
@@ -730,6 +741,16 @@ mod tests {
         let state = CycleStateFingerprint::of(CycleState::start());
         let records = vec![StoredCanonicalSource::new(NonZeroU64::MIN, source, state, state, None)];
         let calls = Cell::new(0);
+        let decodes = Cell::new(0);
+        let decode = || {
+            decodes.set(decodes.get() + 1);
+            serde_json::from_value::<Evidence>(json!({
+                "schema":SCHEMA, "event":"capture", "injection_record_id":"instruction",
+                "binding_record_id":"binding", "attempt_sequence":1,
+                "files":[{"path":"src/lib.rs","bytes_hex":"6162"}],
+                "before_sources":[], "changes":null
+            }))
+        };
         let validate = || {
             calls.set(calls.get() + 1);
             Ok::<(), ()>(())
@@ -745,11 +766,24 @@ mod tests {
             let other = DelegatedValidationMemoFrame::enter(&independent[..0]);
             assert!(other.code_evidence(&independent[0], || Err::<(), ()>(())).is_err());
             assert!(prefix.code_evidence(&independent[0], || Err::<(), ()>(())).is_err());
+            // Failed decodes cannot seed the shared immutable snapshot cache.
+            assert!(DelegatedValidationMemoFrame::decoded_code_evidence(
+                &records[0], || Err::<Evidence, _>("decode failed"),
+            ).is_err());
+            let first = DelegatedValidationMemoFrame::decoded_code_evidence(&records[0], decode).unwrap();
+            let same = DelegatedValidationMemoFrame::decoded_code_evidence(&records[0], decode).unwrap();
+            assert!(std::rc::Rc::ptr_eq(&first, &same));
+            assert_eq!(first.files[0].bytes().unwrap(), Some(b"ab".to_vec()));
+            let separate = DelegatedValidationMemoFrame::decoded_code_evidence(&independent[0], decode).unwrap();
+            assert!(!std::rc::Rc::ptr_eq(&first, &separate));
+            assert_eq!(decodes.get(), 2);
         }
         let _root = DelegatedValidationMemoFrame::enter(&records);
         let prefix = DelegatedValidationMemoFrame::enter(&records[..0]);
         prefix.code_evidence(&records[0], validate).unwrap();
         assert_eq!(calls.get(), 2);
+        DelegatedValidationMemoFrame::decoded_code_evidence(&records[0], decode).unwrap();
+        assert_eq!(decodes.get(), 3, "an independent read must decode again");
     }
 
     fn file(path: &str, bytes: Option<&[u8]>) -> SnapshotFile {

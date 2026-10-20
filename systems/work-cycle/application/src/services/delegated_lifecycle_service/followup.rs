@@ -224,8 +224,8 @@ impl DelegatedLifecycleService {
             &data,
             state,
             prior,
-            &mut validated.results,
-            &mut validated.followups,
+            std::rc::Rc::make_mut(&mut validated.results),
+            std::rc::Rc::make_mut(&mut validated.followups),
         )?;
         Ok(self.evidence.append_control_action(
             state,
@@ -253,8 +253,8 @@ pub fn validate_record(
         &data,
         validated.final_state,
         prior,
-        &mut validated.results,
-        &mut validated.followups,
+        std::rc::Rc::make_mut(&mut validated.results),
+        std::rc::Rc::make_mut(&mut validated.followups),
     )
 }
 
@@ -262,8 +262,8 @@ pub(super) fn collect(
     record: &StoredCanonicalSource,
     state: CycleState,
     prior: &[StoredCanonicalSource],
-    results: &mut Vec<ResultReceivedUnjudged>,
-    chains: &mut Vec<PendingDelegatedFollowup>,
+    results: &mut std::rc::Rc<Vec<ResultReceivedUnjudged>>,
+    chains: &mut std::rc::Rc<Vec<PendingDelegatedFollowup>>,
 ) -> DelegatedLifecycleResult<()> {
     if let Some(data) =
         super::super::runtime_recovery_service::decode(record).map_err(|e| invalid(e.0))?
@@ -275,6 +275,7 @@ pub(super) fn collect(
             )
             .map_err(|e| invalid(e.0))?
     {
+        let chains = std::rc::Rc::make_mut(chains);
         for chain in chains.iter_mut().filter(|chain| {
             !chain.complete() && chain.bound().binding_record_id() == bound.binding_record_id()
         }) {
@@ -299,11 +300,12 @@ pub(super) fn collect(
         });
     }
     if let Some(data) = decode(record)? {
-        collect_source(record.source(), &data, state, prior, results, chains)?;
+        collect_source(record.source(), &data, state, prior,
+            std::rc::Rc::make_mut(results), std::rc::Rc::make_mut(chains))?;
     }
     // An actual late final cancels only the unused continuation of that exact turn.
     if is_return(record) {
-        for chain in chains.iter_mut().filter(|chain| {
+        for chain in std::rc::Rc::make_mut(chains).iter_mut().filter(|chain| {
             chain.interruption_id.is_some() && chain.pre.is_none() && !chain.complete()
         }) {
             if results.iter().any(|result| {
@@ -656,7 +658,7 @@ pub fn observed(
     }) {
         return Ok(Vec::new());
     }
-    Ok(validate_records(records)?.followups.clone())
+    Ok(validate_records(records)?.followups.as_ref().clone())
 }
 
 /// Read-only acceptance result after exact lineage and return-contract validation.
@@ -725,8 +727,8 @@ pub fn completed_return<'a>(
         &evidence,
         validated.final_state,
         prefix,
-        &mut validated.results,
-        &mut validated.followups,
+        std::rc::Rc::make_mut(&mut validated.results),
+        std::rc::Rc::make_mut(&mut validated.followups),
     ) {
         Ok(()) => CompletedFollowupDisposition::ReceivableUnjudged,
         Err(DelegatedLifecycleError::FollowupWouldReplaceActualFailure) => {

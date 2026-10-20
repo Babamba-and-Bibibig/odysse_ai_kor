@@ -14,6 +14,8 @@ use crate::canonical_cycle::{
 use crate::canonical_evidence::Sha256Digest;
 
 mod non_success_terminal;
+mod failure_termination;
+pub use failure_termination::FailureTerminationEvidenceV1;
 mod publication_outcome;
 mod user_termination;
 

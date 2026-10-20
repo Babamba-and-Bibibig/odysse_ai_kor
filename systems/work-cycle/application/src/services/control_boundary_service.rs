@@ -1704,7 +1704,7 @@ fn pending_permission(
 ) -> ControlBoundaryResult<Option<PendingPermission>> {
     let mut pending = None::<PendingPermission>;
     for (position, record) in records.iter().enumerate() {
-        if is_user_termination_record(record) {
+        if is_terminal_interruption_record(record) {
             pending = None;
             continue;
         }
@@ -1790,6 +1790,9 @@ pub fn validate_runtime_recovery_controls(
 }
 
 fn close_final_is_exact(records: &[StoredCanonicalSource]) -> bool {
+    if super::close_stream_validation::exact_failure_termination_final_close(records).is_ok() {
+        return true;
+    }
     if exact_user_termination_final_close(records).is_ok() {
         return true;
     }
@@ -1829,7 +1832,7 @@ fn pending_interruption(records: &[StoredCanonicalSource]) -> ControlBoundaryRes
     let mut pending = None::<String>;
     for (position, record) in records.iter().enumerate() {
         if let Some(interruption_id) = pending.as_deref() {
-            if is_user_termination_record(record) {
+            if is_terminal_interruption_record(record) {
                 pending = None;
                 continue;
             }
@@ -1995,7 +1998,7 @@ fn compact_continuity(
             _ => None,
         };
         if pending.is_some() {
-            if is_user_termination_record(record) {
+            if is_terminal_interruption_record(record) {
                 pending = None;
                 continue;
             }
@@ -2475,6 +2478,13 @@ fn formal_owner_source_is_exact(
     source: &CanonicalSourceEnvelope,
     grammar: FormalOwnerPromptGrammar,
 ) -> bool {
+    // Reject unrelated records before parsing their potentially large code/return payloads.
+    // These are the same mandatory owner predicates checked below, not a new authority rule.
+    if source.role() != CanonicalRole::User
+        || source.kind() != CanonicalSourceKind::UserBoundary
+    {
+        return false;
+    }
     const FORMAL_CYCLE_START_MARKER: &str = "작업_시작)";
     const FORMAL_CYCLE_PLAN_DECISION_MARKER: &str = "작업_계속)";
     const FORMAL_CYCLE_RECOVERY_MARKER: &str = "작업_복구)";
@@ -2547,9 +2557,7 @@ fn formal_owner_source_is_exact(
             source.related_source_record_ids() == [predecessor.source().record_id().to_owned()]
         }
     };
-    source.role() == CanonicalRole::User
-        && source.kind() == CanonicalSourceKind::UserBoundary
-        && payload.get("hook_event_name").and_then(serde_json::Value::as_str)
+    payload.get("hook_event_name").and_then(serde_json::Value::as_str)
             == Some("UserPromptSubmit")
         && session_id.is_some_and(exact_nonblank_text)
         && turn_id.is_some_and(exact_nonblank_text)
@@ -2587,11 +2595,11 @@ fn exact_nonblank_text(value: &str) -> bool {
     !value.trim().is_empty() && !value.contains('\0')
 }
 
-fn is_user_termination_record(record: &StoredCanonicalSource) -> bool {
+fn is_terminal_interruption_record(record: &StoredCanonicalSource) -> bool {
     matches!(
         record.action(),
         Some(PersistedCycleAction::Judgment(action))
-            if action.kind() == JudgmentKind::UserTerminated
+            if action.kind().is_termination()
                 && action.next() == NextDecision::FinalClose
     ) && record.source().kind() == CanonicalSourceKind::FinalClose
 }
@@ -3711,7 +3719,7 @@ fn judgment_disposes_return(record: &StoredCanonicalSource, return_id: &str) -> 
         return false;
     };
     match record.source().related_source_record_ids() {
-        related if action.kind() == JudgmentKind::UserTerminated => {
+        related if action.kind().is_termination() => {
             related.iter().any(|related| related == return_id)
         }
         [related] => related == return_id,

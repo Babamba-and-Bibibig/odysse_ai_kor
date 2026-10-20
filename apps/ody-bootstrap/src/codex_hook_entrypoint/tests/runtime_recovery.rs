@@ -1239,6 +1239,17 @@ pub(super) fn finish_current(
     body: &str,
     judgment: &str,
 ) -> String {
+    finish_current_with_payload(fixture, injection, id,
+        || format!("{}\n{body}", injection.delegated_return_correlation_line()), judgment)
+}
+
+fn finish_current_with_payload(
+    fixture: &WaitingRecoveryFixture,
+    injection: &CompleteDelegatedInjection,
+    id: &str,
+    make_payload: impl FnOnce() -> String,
+    judgment: &str,
+) -> String {
     let agent = format!(
         "019f8575-4b98-74a3-a569-8a2d8f89{:02}{:02}",
         injection.attempt().stage().number(),
@@ -1256,7 +1267,7 @@ pub(super) fn finish_current(
     let mut stop = json!({"session_id":injection.expected_runtime_session_id(),"turn_id":turn,"agent_id":agent,
         "agent_type":"default","hook_event_name":"SubagentStart"});
     c13_hook(fixture, stop.clone());
-    let payload = format!("{}\n{body}", injection.delegated_return_correlation_line());
+    let payload = make_payload();
     stop["hook_event_name"] = json!("SubagentStop");
     stop["last_assistant_message"] = json!(payload);
     stop["stop_hook_active"] = json!(false);
@@ -1340,13 +1351,10 @@ fn case15_stage7_retry_preserves_strict_input_and_stage8_fail_pass_cutoff() {
     assert!(std::str::from_utf8(replacement.exact_prompt()).unwrap().contains(&current_work));
     assert_eq!(replacement.attempt().sequence().get(), original.attempt().sequence().get() + 1);
     assert!(replacement.stage_work_input().contains(failure.return_record_id()));
-    let body = format!(
-        "XAVI_STAGE_CODE_CHANGE_SET_V1\n{}",
-        json!({"schema":"xavi.stage-code-change-set.v1","outcome":"no-change",
-        "unavailable_reason":null,"correction_bases":[{"kind":"stage8-verification","verification_attempt_sequence":state.attempt().unwrap().sequence().get(),
-        "verification_return_record_id":failure.return_record_id()}],"files":[]})
-    );
-    finish_current(&fixture, &replacement, "correction-replacement", &body, "accepted-for-test");
+    // New reservations require the current V3 capture/seal reference, while the
+    // original FAIL and historical V1 sources remain unchanged.
+    finish_current_with_payload(&fixture, &replacement, "correction-replacement",
+        || case12::seed_return(&fixture, CanonicalStage::Correction), "accepted-for-test");
     let test = reserve_current(
         &fixture,
         "case15_verification_replacement",

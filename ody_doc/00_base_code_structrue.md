@@ -34,11 +34,15 @@ Ody는 개발 작업 절차를 지원하는 시스템이며 실행 명령은 `od
 
 한 세션은 여러 싸이클에 참여할 수 있고 한 싸이클은 여러 세션에 걸칠 수 있다. 구간은 실제 인계이며 새 사용자 과제가 아니다. 시각·폴더명 대신 영속 순서와 정확한 기록 연결을 사용한다. 재생의 원래 세션·턴과 늦은 반환의 원래 시도 소속을 보존한다.
 
-일반 흐름은 사용자 입력 → 입력 훅/접수 → 정식 요청과 현재 동작 → 루트의 명시적 계획/판단 → 보호 명령 → Stage 4~9 위임·실제 반환 검토 → 보고서 발행 → Stage 10 FinalClose → 실제 루트 Stop/이력 결속 → 사용자 종료와 연결 해제다. 각각은 별개의 사건과 영수증이다.
+정상 흐름은 사용자 입력 → 훅/접수와 실제 프로젝트 starter 소비 → 정식 요청·현재 동작 → root 계획/판단 → 보호 명령 → Stage4~9 위임·실제 반환 검토 → 발행 → 필요한 프로젝트 문서 마감 → Stage10 FinalClose·고정 최종 전달 → 실제 root Stop → History kind7/8 결속 → 자동 연결 해제다. 추가 종료 표식은 필요 없다. [치명적 오류 예외](01_full_implementation_plan.md)에 해당하면 실제 현재 formal root Stop의 실패 종료가 원래 미완료·실패 근거와 필요한 프로젝트 문서 마감·이력 결속·해제를 처리한다. 각각 별개 사건·영수증이며 정상 대기·복구 가능한 오류·단순 timeout은 임의 종료 권한이 아니다.
 
 최초 설치는 사용자 환경의 `.xavi/` 상태와 `.codex/` 훅 설정을 생성한다. 이 자료는 소스 자산이 아니다. 기존 저장·실행 관문 이름은 호환 계약으로 유지한다. `start.command`는 필수 도구·소스·출력 경로를 확인하고 사용자 PC에서 `cargo build --release --locked`를 실행한 뒤 기존 설치 계획·적용·상태 조회 경로를 사용한다. Rust 1.88 이상과 C 컴파일러 등 필요한 OS 도구는 사용자가 준비한다. 사전 빌드 실행파일·도구체인을 공급하거나 자동 설치하지 않는다. 빌드 실패 시 설치 설정을 바꾸지 않으며 배포자의 신원·DB를 가져오지 않는다. 설치 영수증·고정 실행 관문·실행파일 갱신·실제 호스트 적재를 구분한다.
 
-스킬·MCP는 Codex의 기본 확장을 사용한다. [skills/link.py](../skills/link.py)는 `skills/<name>/SKILL.md`가 있는 폴더를 표준 `.agents/skills/<name>`에 연결하며 기존 항목과 공유 디렉터리 연결을 보존한다. `start.command`는 빌드 성공 뒤 이를 실행한다. 개인 스킬·MCP 설정·인증은 공개 배포에 포함하지 않으며 갱신 때 보존한다. 표준 등록은 [스킬 안내](../skills/README.md), 작업싸이클 운용은 [ody-job-cycle](../skills/ody_skills/SKILL.md)을 따른다. 별도 로더·레지스트리는 두지 않는다.
+스킬·MCP는 Codex의 기본 확장을 사용한다. [skills/link.py](../skills/link.py)는 `skills/<name>/SKILL.md`가 있는 폴더를 표준 `.agents/skills/<name>`에 연결하며 기존 항목과 공유 디렉터리 연결을 보존한다. `start.command`는 빌드 성공 뒤 이를 실행한다. 개인 스킬·MCP 설정·인증은 공개 배포에 포함하지 않으며 갱신 때 보존한다. 표준 등록은 [스킬 안내](../skills/README.md), 작업싸이클 운용은 [ody-job-cycle](../skills/ody_skills/SKILL.md)을 따른다. 별도 로더·레지스트리는 두지 않는다. 필수 Ody 시작·마감은 루트 [starter](../starter.md#문서와-시작)·[ender](../ender.md)가 직접 소유한다. [ody-maintenance-docs](../skills/ody-maintenance-docs/SKILL.md)는 Case 정리·이관·계획 통합·참조 정비의 상세 작업을 맡으며 제품 문서는 관리하지 않는다.
+
+작업싸이클에서 Ody 문서는 읽기 전용이다. 현재 root가 `ody_doc/03_defects_and_cases.md`의 기존 내용을 보존하며 문제점만 추가하는 patch만 예외다. 기존 Case 수정·삭제·상태 변경·다른 Ody 문서·이력·별도 계획·혼합 경로·alias는 예외가 아니다.
+
+`project_documents`는 정확한 `project/doc/` 아홉 문서를 다루고 본문 판단·갱신은 오케스트라가 수행한다. 시작 영수증은 cycle별이며 구형 영수증은 원래 cycle에서만 호환한다. 마감은 원래 종료 의도·owner·head를 보존하고 현재 ender 본문을 전달하며 아홉 파일의 판정·이유·해시와 02 실제 갱신을 확인해 trace 영수증을 저장한다. 바뀐 ender는 정확한 owner 인자의 `project-docs status`로 다시 소비한다. 이후 파일 변경은 완료 확인을 무효화하며 문서 완료 자체는 FinalClose가 아니다. 실제 보충 입력은 정식 인계·원래 종료 권위·이전 owner 회수를 유지한다. [05-19](05_read_before_path_that.md#guard-05-19)를 따른다.
 
 일반모드·작업싸이클 모드 모두 원래 저장 위치의 Ody DB에서 현재·과거·종료된 싸이클의 저장 원문을 읽을 수 있다. 에이전트의 직접 DB·sidecar 쓰기는 금지하며 원장 변경은 Ody의 정식 저장·admission 경로가 소유한다. 조회는 종료된 싸이클의 재개나 현재 단계·담당의 실행 권한을 만들지 않는다.
 

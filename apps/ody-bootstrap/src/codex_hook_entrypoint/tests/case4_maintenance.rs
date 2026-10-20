@@ -42,6 +42,25 @@ fn case4_report_root_reads_prior_declared_evidence_without_execution_authority()
             );
         }
     }
+    fs::write(fixture.bootstrap_root.join("starter.md"), "common document").unwrap();
+    for (index, (command, allowed)) in [
+        (format!("sed -n '1,20p' '{}/starter.md' | wc -lc", fixture.bootstrap_root.display()), true),
+        (format!("rg -n -o 'heading/path' '{}/starter.md'", fixture.bootstrap_root.display()), true),
+        (format!("rg -C 3 'heading/path' '{}/starter.md'", fixture.bootstrap_root.display()), true),
+        (format!("rg -n -o heading '{}/systems/private.rs'", fixture.bootstrap_root.display()), false),
+        (format!("cat '{}/starter.md' | wc -lc > '{}/copy.md'", fixture.bootstrap_root.display(), fixture.bootstrap_root.display()), false),
+        ("cat 123".to_owned(), false),
+        ("wc -- -private".to_owned(), false),
+        ("shasum --check".to_owned(), false),
+        ("wc --files0-from=-".to_owned(), false),
+    ].into_iter().enumerate() {
+        let response = c13_hook(&fixture, json!({
+            "session_id":"session-old", "turn_id":"turn-stage4-owner",
+            "hook_event_name":"PreToolUse", "cwd":fixture.bootstrap_root, "tool_name":"Bash",
+            "tool_use_id":format!("case17-document-{index}"), "tool_input":{"command":command},
+        }));
+        assert_eq!(response["hookSpecificOutput"]["permissionDecision"] != "deny", allowed, "{command}: {response}");
+    }
     for command in [
         format!("echo changed > '{}'", fixture.bootstrap_root.join(&files[0]).display()),
         "cargo test".to_owned(),

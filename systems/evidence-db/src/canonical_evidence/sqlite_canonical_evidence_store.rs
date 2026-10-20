@@ -1015,12 +1015,12 @@ fn validate_pending_control_gate(
         Some(PersistedCycleAction::Judgment(action))
             if action.kind() == JudgmentKind::InterruptReceived
     );
-    let incoming_user_termination = matches!(
+    let incoming_termination = matches!(
         command.action(),
         Some(PersistedCycleAction::Judgment(action))
-            if action.kind() == JudgmentKind::UserTerminated
+            if action.kind().is_termination()
     );
-    if incoming_user_termination {
+    if incoming_termination {
         return Ok(());
     }
     let exact_interruption_judgment = match interruption_pending {
@@ -1321,10 +1321,10 @@ fn validate_ordered_cycle(
             Some(PersistedCycleAction::Judgment(action))
                 if action.kind() == JudgmentKind::InterruptReceived
         );
-        let user_termination = matches!(
+        let termination = matches!(
             record.action(),
             Some(PersistedCycleAction::Judgment(action))
-                if action.kind() == JudgmentKind::UserTerminated
+                if action.kind().is_termination()
         );
         let interrupt_relation_matches = match interruption_pending.as_deref() {
             Some(id) if interrupt_judgment => interruption_relation_matches(
@@ -1334,7 +1334,7 @@ fn validate_ordered_cycle(
             )?,
             _ => false,
         };
-        if !user_termination {
+        if !termination {
             validate_historical_control_gate(
                 (permission_pending, compact_pending, interruption_pending.as_deref()),
                 (control_kind, interrupt_judgment, interrupt_relation_matches),
@@ -1360,7 +1360,7 @@ fn validate_ordered_cycle(
         if interrupt_judgment {
             interruption_pending = None;
         }
-        if user_termination {
+        if termination {
             permission_pending = false;
             compact_pending = false;
             interruption_pending = None;

@@ -39,6 +39,7 @@ fn case14_duplicate_agent_is_rejected_before_execution_and_corrected_dispatch_re
     let logical_index = argv.iter().position(|arg| arg == "--logical-agent-id").unwrap() + 1;
     let before = c21_f_bytes(&fixture);
     let mut committed = None;
+    let mut stage_notices = 0;
     for (call, logical, success) in [
         ("duplicate-agent", earlier.logical_agent_id(), false),
         ("corrected-agent", "case14_verifier", true),
@@ -67,12 +68,17 @@ fn case14_duplicate_agent_is_rejected_before_execution_and_corrected_dispatch_re
             assert!(error.contains("logical agent identity"), "{error}");
             assert_eq!(c21_f_bytes(&fixture), before);
         }
-        case4_run_hook(&fixture, &installed, json!({
+        let post = case4_run_hook(&fixture, &installed, json!({
             "session_id":"session-old", "turn_id":"turn-stage4-owner",
             "hook_event_name":"PostToolUse", "tool_name":"Bash", "tool_use_id":call,
             "tool_input":rewritten, "tool_response":{"exit_code":if success {0} else {1}},
         }));
+        if let Some(notice) = post["systemMessage"].as_str() {
+            assert!(notice.contains("\n현재 단계: Stage 8/10"), "{post}");
+            stage_notices += 1;
+        }
     }
+    assert!(stage_notices > 0, "actual Post responses must display the current stage");
     assert_eq!(c18_snapshot(&fixture.canonical).0.len(), records.len() + 1);
     assert_eq!(case4_admission_state_count(&fixture, ".pre-effect-rejected.json"), 1);
     assert_eq!(case4_admission_state_count(&fixture, ".fresh.json"), 1);
@@ -103,7 +109,11 @@ fn case14_verification_dispatch_delivers_execution_guidance_and_preserves_replay
         "compare identities and hashes inside tool code",
         "never reconstruct raw bytes from model-visible tool output",
         "wait on its existing native session for completion or the next required checkpoint",
-        "host Bash hook may omit",
+        "루트 전용 starter/00-05 시작 절차는 반복하지 마세요",
+        "outer 60000ms, exec_command 30000ms, empty write_stdin 50000ms",
+        "실행 중인 native 대기 주위에 1초 미만 functions.wait 폴링을 중첩하지 마세요",
+        "요청하지 않은 제품 README/status/history 동기화를 추가하지 마세요",
+        "호스트 Bash 훅은 생략할 수 있습니다",
         "prepare and use the exact current attempt",
         "request the required host execution permission up front",
         "one bounded verification driver at a fixed path",
@@ -111,7 +121,7 @@ fn case14_verification_dispatch_delivers_execution_guidance_and_preserves_replay
         "preserves the first-failure stop and live-review checkpoints",
         "intended product URL and verification session",
         "when using CDP, select an explicit target",
-        "다른 브라우저 프로토콜은 자체 세션 또는 페이지 신원을 사용한다",
+        "other browser protocols use their own session or page identity",
         "목적 문서 또는 동일 문서 전환을 관측",
         "기존 제목이나 고정 대기는 준비 완료의 근거가 아니다",
         "native session에서 실시간 검수 stdin을 열린 상태로 유지",
@@ -217,7 +227,7 @@ fn case14_stored_return_judgment_uses_empty_stdin_and_preserves_exact_replay() {
 }
 
 #[test]
-fn case14_root_stop_after_interim_turn_still_blocks_without_replaying_work() {
+fn case15_unlinked_root_stop_waits_for_input_but_connected_questions_keep_work_active() {
     let directory = TestDirectory::new();
     let fixture =
         seed_stage4_recovery_fixture(&directory.0, Stage4RecoveryPhase::RuntimeBound, None);
@@ -227,8 +237,8 @@ fn case14_root_stop_after_interim_turn_still_blocks_without_replaying_work() {
             "session_id":"session-old", "turn_id":"interim-question-turn",
             "hook_event_name":"Stop", "stop_hook_active":active,
         }));
-        assert_eq!(output["decision"], "block", "{output}");
-        assert!(output["reason"].as_str().unwrap().contains("Stage 4"), "{output}");
+        assert!(output.get("decision").is_none(), "{output}");
+        assert!(output["systemMessage"].as_str().unwrap().contains("정식 실행 turn"), "{output}");
         assert_eq!(c21_f_bytes(&fixture), before, "Stop must not replay delegated work");
     }
     for (session, turn, agent) in [
@@ -263,6 +273,13 @@ fn case14_root_stop_after_interim_turn_still_blocks_without_replaying_work() {
     }));
     assert_eq!(stop["decision"], "block", "{stop}");
     assert_eq!(c21_f_bytes(&fixture), after_question);
+    // An older admitted turn is superseded, not a new turn awaiting its first input.
+    let stale = c13_hook(&fixture, json!({
+        "session_id":"session-old", "turn_id":"turn-stage4-owner",
+        "hook_event_name":"Stop", "stop_hook_active":true,
+    }));
+    assert_eq!(stale["decision"], "block", "{stale}");
+    assert_eq!(c21_f_bytes(&fixture), after_question);
 }
 
 #[test]
@@ -273,7 +290,7 @@ fn case14_delivered_cycle_release_preserves_followup_work_and_allows_maintenance
     let before = c21_f_bytes(&terminal.hook);
     let end = serde_json::to_vec(&serde_json::json!({
         "session_id":"session-old", "turn_id":"later-maintenance-turn",
-        "hook_event_name":"UserPromptSubmit", "prompt":FORMAL_CYCLE_END_MARKER,
+        "hook_event_name":"UserPromptSubmit", "prompt":"종료하면 문서 수정해줘, 작업_종료) 이어서 진행해",
     }))
     .unwrap();
     let output = String::from_utf8(run_waiting_recovery_prompt(&terminal.hook, &end)).unwrap();
@@ -299,6 +316,10 @@ fn case14_delivered_cycle_release_preserves_followup_work_and_allows_maintenance
         (
             "apply_patch",
             serde_json::json!({"patch":"*** Begin Patch\n*** Update File: systems/report-frontend/web/app.js\n@@\n-old\n+new\n*** End Patch"}),
+        ),
+        (
+            "apply_patch",
+            serde_json::json!({"patch":"*** Begin Patch\n*** Update File: starter.md\n@@\n-old\n+new\n*** End Patch"}),
         ),
     ] {
         let raw = serde_json::to_vec(&serde_json::json!({
@@ -365,10 +386,13 @@ fn case14_delivered_cycle_release_preserves_followup_work_and_allows_maintenance
 }
 
 #[test]
-fn case14_cycle_scope_allows_common_document_reads_but_blocks_ody_writes_for_root_and_child() {
+fn case14_cycle_scope_allows_only_current_root_case_additions_and_common_document_reads() {
     let directory = TestDirectory::new();
     let fixture = seed_stage4_recovery_fixture(&directory.0, Stage4RecoveryPhase::RuntimeBound, None);
     let before = c21_f_bytes(&fixture);
+    fs::create_dir_all(fixture.bootstrap_root.join("ody_doc")).unwrap();
+    let case_path = fixture.bootstrap_root.join("ody_doc/03_defects_and_cases.md");
+    fs::write(&case_path, "original case record").unwrap();
     for agent in [None, Some("019f8575-4b98-74a3-a569-8a2d8f89b28d")] {
         for (tool, input, denied) in [
             ("Read", json!({"file_path":fixture.bootstrap_root.join("ody_doc/sub_agent/planning/starter.md")}), false),
@@ -378,6 +402,24 @@ fn case14_cycle_scope_allows_common_document_reads_but_blocks_ody_writes_for_roo
             ("Bash", json!({"command":"shasum -a 256 starter.md > copy.md"}), true),
             ("Read", json!({"file_path":fixture.bootstrap_root.join("apps/ody-bootstrap/src/main.rs")}), true),
             ("Write", json!({"file_path":fixture.bootstrap_root.join("starter.md"),"content":"changed"}), true),
+            ("apply_patch", json!({"patch":"*** Begin Patch\n*** Update File: starter.md\n@@\n-old\n+new\n*** End Patch"}), true),
+            ("apply_patch", json!({"patch":"*** Begin Patch\n*** Add File: Case_23_plan.md\n+new\n*** End Patch"}), true),
+            ("apply_patch", json!({"patch":"*** Begin Patch\n*** Update File: ody_doc/03_case_history.md\n@@\n-old\n+new\n*** End Patch"}), true),
+            ("apply_patch", json!({"patch":"*** Begin Patch\n*** Update File: ody_doc/03_defects_and_cases.md\n@@\n-original case record\n+rewritten case record\n*** End Patch"}), true),
+            ("apply_patch", json!({"patch":"*** Begin Patch\n*** Delete File: ody_doc/03_defects_and_cases.md\n*** End Patch"}), true),
+            ("apply_patch", json!({"patch":"*** Begin Patch\n*** Add File: ody_doc/03_defects_and_cases.md\n+replaced case record\n*** End Patch"}), true),
+            ("apply_patch", json!({"patch":"*** Begin Patch\n*** Update File: ody_doc/03_defects_and_cases.md\n*** Move to: ody_doc/03_defects_and_cases.md\n@@\n original case record\n+new issue\n*** End Patch"}), true),
+            ("apply_patch", json!({"patch":"*** Begin Patch\n*** Update File: ody_doc/05_read_before_path_that.md\n@@\n-old\n+new\n*** End Patch"}), true),
+            ("apply_patch", json!({"patch":"*** Begin Patch\n*** Update File: ody_doc/../ody_doc/03_defects_and_cases.md\n@@\n-old\n+new\n*** End Patch"}), true),
+            ("apply_patch", json!({"patch":"*** Begin Patch\n*** Update File: ody_doc/03_defects_and_cases.md\n@@\n-old\n+new\n*** Update File: starter.md\n@@\n-old\n+new\n*** End Patch"}), true),
+            ("apply_patch", json!({"patch":"*** Begin Patch\n*** Update File: ody_doc/03_defects_and_cases.md\n*** Move to: project/case.md\n@@\n-old\n+new\n*** End Patch"}), true),
+            ("apply_patch", json!({"patch":"*** Begin Patch\n*** Delete File: starter.md\n*** End Patch"}), true),
+            ("apply_patch", json!({"patch":"*** Begin Patch\n*** Update File: starter.md\n*** Move to: project/starter.md\n@@\n-old\n+new\n*** End Patch"}), true),
+            ("apply_patch", json!({"patch":"*** Begin Patch\n*** Update File: starter.md\n@@\n-old\n+new\n*** Update File: project/README.md\n@@\n-old\n+new\n*** End Patch"}), true),
+            ("Bash", json!({"command":"printf new > starter.md"}), true),
+            ("Bash", json!({"command":"printf new > ody_doc/03_defects_and_cases.md"}), true),
+            ("Bash", json!({"command":"rm starter.md"}), true),
+            ("Bash", json!({"command":"mv starter.md project/starter.md"}), true),
             ("Bash", json!({"command":"cargo test -p ody-bootstrap", "workdir":fixture.bootstrap_root}), true),
         ] {
             let response = c13_hook(&fixture, json!({
@@ -387,6 +429,50 @@ fn case14_cycle_scope_allows_common_document_reads_but_blocks_ody_writes_for_roo
             }));
             assert_eq!(response["hookSpecificOutput"]["permissionDecision"] == "deny", denied, "{response}");
             if denied { assert!(response["systemMessage"].as_str().unwrap().contains("작업싸이클")); }
+        }
+    }
+    for (session, agent, denied) in [
+        ("session-old", None, false),
+        ("session-old", Some("019f8575-4b98-74a3-a569-8a2d8f89b28d"), true),
+        ("unrelated-session", None, true),
+    ] {
+        for target in ["ody_doc/03_defects_and_cases.md", case_path.to_str().unwrap()] {
+            let response = c13_hook(&fixture, json!({
+                "session_id":session, "turn_id":"turn-stage4-owner", "agent_id":agent,
+                "hook_event_name":"PreToolUse", "tool_name":"apply_patch",
+                "tool_use_id":format!("case23-exact-case-{session}-{agent:?}-{target}"),
+                "tool_input":{"patch":format!("*** Begin Patch\n*** Update File: {target}\n@@\n original case record\n+## New harness issue\n+- Observed problem and original failure evidence\n*** End Patch")},
+            }));
+            assert_eq!(response["hookSpecificOutput"]["permissionDecision"] == "deny", denied, "{response}");
+        }
+    }
+    #[cfg(unix)]
+    {
+        let alias = fixture.bootstrap_root.join("case-alias.md");
+        std::os::unix::fs::symlink(&case_path, &alias).unwrap();
+        let hardlink = fixture.bootstrap_root.join("case-hardlink.md");
+        fs::hard_link(&case_path, &hardlink).unwrap();
+        for target in [alias.as_path(), case_path.as_path()] {
+            let response = c13_hook(&fixture, json!({
+                "session_id":"session-old", "turn_id":"turn-stage4-owner",
+                "hook_event_name":"PreToolUse", "tool_name":"apply_patch",
+                "tool_use_id":format!("case23-case-alias-{}",target.display()),
+                "tool_input":{"patch":format!("*** Begin Patch\n*** Update File: {}\n@@\n original case record\n+new harness issue\n*** End Patch", target.display())},
+            }));
+            assert_eq!(response["hookSpecificOutput"]["permissionDecision"], "deny", "{response}");
+        }
+    }
+    assert_eq!(fs::read_to_string(&case_path).unwrap(), "original case record");
+    for agent in [None, Some("019f8575-4b98-74a3-a569-8a2d8f89b28d")] {
+        for tool in ["request_user_input_async", "collaboration.wait_agent"] {
+            let response = c13_hook(&fixture, json!({
+                "session_id":"session-old", "turn_id":"turn-stage4-owner", "agent_id":agent,
+                "hook_event_name":"PreToolUse", "tool_name":tool,
+                "tool_use_id":format!("case23-dialogue-{agent:?}-{tool}"),
+                "tool_input":if tool == "collaboration.wait_agent" { json!({"timeout_ms":180000}) }
+                    else { json!({"questions":[{"title":"작업 범위를 확인합니다."}]}) },
+            }));
+            assert_eq!(response["hookSpecificOutput"]["permissionDecision"] == "deny", agent.is_some(), "{response}");
         }
     }
     for command in ["cycle status", "report status", "hook status", "trace list"] {
@@ -416,7 +502,7 @@ fn case14_undelivered_terminal_still_requires_its_exact_frozen_summary() {
     let terminal = seed_c21_f_final_close_fixture(&directory.0, "case14-undelivered", INSTALLATION);
     let end = serde_json::to_vec(&serde_json::json!({
         "session_id":"session-old", "turn_id":"later-end-turn",
-        "hook_event_name":"UserPromptSubmit", "prompt":FORMAL_CYCLE_END_MARKER,
+        "hook_event_name":"UserPromptSubmit", "prompt":"작업_종료) 현재 결과를 보존해줘",
     }))
     .unwrap();
     let output = String::from_utf8(run_waiting_recovery_prompt(&terminal.hook, &end)).unwrap();

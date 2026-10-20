@@ -8,9 +8,9 @@ use ody_application::services::control_boundary_service::{
 };
 use ody_project_system::codex_hook::product_effect::ProductEffectObservation;
 
-/// Documentation and user communication do not execute project work or replay delegation.
+/// Case recording and user communication do not execute project work or replay delegation.
 /// Keep them usable by the durable current root even when a delegated record is invalid.
-pub(super) fn root_document_or_dialogue(
+pub(super) fn root_case_or_dialogue(
     input: &CodexHookInput,
     bootstrap_root: &Path,
     project_root: &Path,
@@ -19,13 +19,13 @@ pub(super) fn root_document_or_dialogue(
     if !input.is_pre_tool_use() {
         return Ok(None);
     }
-    let document = ody_project_system::codex_hook::product_effect::is_management_document_patch(input, bootstrap_root);
     let dialogue = input.tool_activity().is_some_and(|tool| {
         matches!(tool.tool_name,
             "request_user_input" | "request_user_input_async" | "clock.sleep" | "clocksleep"
                 | "collaboration.wait_agent" | "collaborationwait_agent")
     });
-    if !document && !dialogue {
+    let case_addition = ody_project_system::codex_hook::product_effect::is_case_document_addition(input, bootstrap_root);
+    if !dialogue && !case_addition {
         return Ok(None);
     }
     let database = bootstrap_root.join(".xavi/cycles").join(cycle_id).join("canonical.sqlite3");
@@ -40,7 +40,7 @@ pub(super) fn root_document_or_dialogue(
     Ok(Some(if allowed {
         CodexHookResponse::Continue
     } else {
-        CodexHookResponse::DenyPreTool { reason: "Ody 문서와 사용자 대화에는 저장된 현재 루트가 필요합니다. 프로젝트 실행 권한은 부여되지 않습니다".to_owned() }
+        CodexHookResponse::DenyPreTool { reason: "Ody Case 기록과 사용자 대화에는 영속 상태의 현재 root가 필요합니다; 프로젝트 실행 권한은 부여하지 않습니다".to_owned() }
     }))
 }
 

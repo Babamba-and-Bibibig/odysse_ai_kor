@@ -182,3 +182,36 @@ fn case7_current_host_interruption_read_only() {
         evidence["thread"]["status"]["type"], evidence["turn"]["status"]
     );
 }
+
+#[test]
+fn case15_approval_wait_requires_exact_parent_and_latest_active_turn() {
+    let observed = json!({"thread":{"id":"child","parentThreadId":"parent",
+        "source":{"subAgent":{"thread_spawn":{"parent_thread_id":"parent"}}},
+        "status":{"type":"active","activeFlags":["waitingOnApproval"]},
+        "turns":[{"id":"turn","status":"inProgress","items":[]}]}});
+    let select = |value: &Value| select_worker_turn(value, "child", "parent", "turn");
+    assert_eq!(select(&observed).unwrap(), Some(WorkerTurnObservation::WaitingOnApproval));
+    assert!(select_interrupted_turn(&observed, "child", "parent", "turn").unwrap().is_none());
+    for (pointer, replacement) in [
+        ("/thread/status/type", json!("idle")),
+        ("/thread/status/activeFlags", json!([])),
+        ("/thread/status/activeFlags", json!(["waitingOnUserInput"])),
+        ("/thread/turns/0/status", json!("completed")),
+        ("/thread/turns/0/status", json!("interrupted")),
+    ] {
+        let mut changed = observed.clone();
+        *changed.pointer_mut(pointer).unwrap() = replacement;
+        assert!(select(&changed).unwrap().is_none());
+    }
+    for pointer in ["/thread/id", "/thread/parentThreadId",
+        "/thread/source/subAgent/thread_spawn/parent_thread_id", "/thread/turns/0/id"] {
+        let mut changed = observed.clone();
+        *changed.pointer_mut(pointer).unwrap() = json!("other");
+        assert!(select(&changed).is_err());
+    }
+    let mut later = observed.clone();
+    later["thread"]["turns"].as_array_mut().unwrap().push(json!({"id":"later","status":"inProgress"}));
+    assert!(select(&later).unwrap().is_none());
+    later["thread"]["turns"][1] = observed["thread"]["turns"][0].clone();
+    assert!(select(&later).is_err());
+}

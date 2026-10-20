@@ -88,6 +88,8 @@ fn case16_verification_relative_paths_use_effective_cwd_and_current_actor() {
                 for (tail, expected) in [
                     (format!("mkdir -p '{base}/tmp' '{base}/execution'"), current),
                     (format!("shasum -a 256 '{base}/execution/terminal.stdout'"), reader),
+                    (format!("ls -l '{base}/execution/terminal.stdout' '{base}/execution/result.json'"), reader),
+                    (format!("cat '{base}/execution/result.json'"), reader),
                     (format!("cat '{base}/execution/terminal.stdout' | python3 -c 'import sys;print(sys.stdin.read())'"), reader),
                     (format!("printf new > '{base}/execution/result.json'"), current),
                     (format!("printf new > '{base}/execution/terminal.stdout'"), false),
@@ -99,7 +101,8 @@ fn case16_verification_relative_paths_use_effective_cwd_and_current_actor() {
                 ] {
                     // Compare cwd/path forms for valid work; exercise each rejection once.
                     if (!current || !expected) && (!relative || !explicit_cd) { continue; }
-                    if !current && !tail.starts_with("shasum ")
+                    if !current && !tail.starts_with("shasum ") && !tail.starts_with("ls -l ")
+                        && tail != format!("cat '{base}/execution/result.json'")
                         && tail != format!("mkdir -p '{base}/tmp' '{base}/execution'")
                         && tail != format!("printf new > '{base}/execution/result.json'") { continue; }
                     call += 1;
@@ -121,6 +124,64 @@ fn case16_verification_relative_paths_use_effective_cwd_and_current_actor() {
     assert_eq!(fs::read_to_string(retained).unwrap(), "original FAIL/UNRUN evidence");
     assert!(!fixture.bootstrap_root.join(evidence).join("execution/result.json").exists());
     assert!(failures.is_empty(), "{} mismatches; first: {:?}", failures.len(), failures.first());
+}
+
+#[test]
+#[ignore = "explicit read-only regression against the closed Case15 original ledger"]
+fn case15_original_stage8_initial_and_followup_keep_exact_declared_read_authority() {
+    use crate::codex_hook_entrypoint::{product_effect, root_formal_turn_status_in_records, RootFormalTurnStatus};
+    use ody_project_system::codex_hook::workspace_scope::{self, WorkspaceMode};
+    let root = PathBuf::from(std::env::var_os("ODY_CASE15_DECLARED_ROOT").unwrap());
+    let database = PathBuf::from(std::env::var_os("ODY_CASE15_DECLARED_DB").unwrap());
+    let cycle = std::env::var("ODY_CASE15_DECLARED_CYCLE").unwrap();
+    let before = fs::read(&database).unwrap();
+    let snapshot = CanonicalEvidenceService::new(CanonicalEvidenceStoreFactory.open_read_only(&database).unwrap())
+        .read_cycle_snapshot(&cycle).unwrap();
+    assert!(snapshot.state().is_terminal());
+    let parent = "01a13f76-9388-7442-b62a-b72871fad5b1";
+    let agent = "01a140a4-23f0-75f1-8c53-2e9582fbe042";
+    for (head, child_turn, root_turn) in [
+        (97usize, "01a140a4-2433-7180-be1c-2163135f0e3c", "01a14040-3b8c-7670-bb27-fb49ba27cac4"),
+        (103usize, "01a14282-9d15-7781-9ba2-a76453387c50", "01a141a3-5c43-7bf3-bd97-59e1ba34a190"),
+    ] {
+        let next = &snapshot.records()[head];
+        let state = snapshot.replay_before_source(next.order(), next.source().record_id()).unwrap();
+        let records = &snapshot.records()[..head];
+        let readable = DelegatedLifecycleService::verification_evidence_read_files(records).unwrap();
+        let missing = format!(".xavi/validation/{cycle}/stage8-attempt13/preparation.json");
+        assert!(readable.contains(&missing));
+        assert!(!root.join(&missing).exists());
+        // A dispatched followup learns its new turn from the provider. Its old
+        // predecessor is stale; an invented new turn is not a negative fixture.
+        let stale_turn = if head == 103 { "01a140a4-2433-7180-be1c-2163135f0e3c" } else { root_turn };
+        for (actor, turn, allowed) in [(Some(agent), child_turn, true), (None, root_turn, true),
+            (Some("unrelated-agent"), child_turn, false), (Some(agent), stale_turn, false)] {
+            let mut actor_input = json!({"session_id":parent,"turn_id":turn,"hook_event_name":"PreToolUse",
+                "tool_name":"Bash","tool_use_id":"case15-original-read","cwd":root,
+                "tool_input":{"command":"ls -l","workdir":root.join("project")}});
+            if let Some(actor) = actor { actor_input["agent_id"] = json!(actor); }
+            let input = CodexHookInput::parse(serde_json::to_vec(&actor_input).unwrap()).unwrap();
+            let current = if actor.is_none() {
+                root_formal_turn_status_in_records(&input, records) == RootFormalTurnStatus::Current
+            } else {
+                product_effect::current_child(&input, records, state).unwrap().is_some()
+            };
+            assert_eq!(current, allowed, "head {head}, actor {actor:?}, turn {turn}");
+            for path in [root.join(&missing).to_string_lossy().into_owned(), format!("../{missing}")] {
+                for tool in ["ls -l", "stat", "wc -c", "cat"] {
+                    let mut value = actor_input.clone();
+                    value["tool_input"]["command"] = json!(format!("{tool} '{path}'"));
+                    let input = CodexHookInput::parse(serde_json::to_vec(&value).unwrap()).unwrap();
+                    let paths = if current { readable.as_slice() } else { &[] };
+                    assert_eq!(workspace_scope::pre(&input, &root, &root.join("project"),
+                        WorkspaceMode::WorkCycle, &[], paths, &[], false).is_none(), allowed,
+                        "head {head}, actor {actor:?}: {tool} {path}");
+                }
+            }
+        }
+        println!("original head {head}: exact root/child declarations readable; unrelated identities denied");
+    }
+    assert_eq!(fs::read(database).unwrap(), before, "closed original ledger is immutable");
 }
 
 #[test]

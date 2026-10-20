@@ -239,6 +239,7 @@ fn decode_judgment(value: &str) -> CycleCatalogReadResult<JudgmentKind> {
         "interrupted-handoff-ready" => Ok(JudgmentKind::InterruptedHandoffReady),
         "final-close-ready" => Ok(JudgmentKind::FinalCloseReady),
         "user-terminated" => Ok(JudgmentKind::UserTerminated),
+        "failure-terminated" => Ok(JudgmentKind::FailureTerminated),
         "verification-correction-required" => Ok(JudgmentKind::VerificationCorrectionRequired),
         _ => Err(integrity("정식 판단 전송 값을 지원하지 않습니다")),
     }

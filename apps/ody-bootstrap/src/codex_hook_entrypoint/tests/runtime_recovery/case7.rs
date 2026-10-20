@@ -1,5 +1,5 @@
 use super::*;
-use crate::codex_hook_entrypoint::{EntryResult, followup, recover_returns};
+use crate::codex_hook_entrypoint::{EntryResult, followup, recover_returns, terminal};
 use ody_application::services::delegated_lifecycle_service::followup as lifecycle;
 use ody_application::services::runtime_recovery_service;
 use ody_domain::canonical_recovery::runtime::RuntimeRecoveryEvent;
@@ -47,7 +47,8 @@ fn recover(fixture: &WaitingRecoveryFixture, sessions: &Path) -> String {
         &c18_root(fixture),
         true,
         sessions,
-        Some(&observe),
+        Some(&|agent, parent, turn| observe(agent, parent, turn)
+            .map(|value| value.map(ody_project_system::codex_app_server::WorkerTurnObservation::Interrupted))),
     )
     .unwrap()
 }
@@ -479,7 +480,9 @@ fn case15_failed_host_without_native_completion_remains_unresolved_and_resumes_s
                     "error":{"message":"Selected model is at capacity."},"items":[]} ]}}), agent, parent, turn)
     };
     assert!(recover_returns::run_with_observer(&fixture.canonical, &c18_root(&fixture), true,
-        &sessions, Some(&failed)).unwrap().contains("중단"));
+        &sessions, Some(&move |agent, parent, turn| failed(agent, parent, turn)
+            .map(|value| value.map(ody_project_system::codex_app_server::WorkerTurnObservation::Interrupted))))
+        .unwrap().contains("중단"));
     let (rows, state) = c18_snapshot(&fixture.canonical);
     assert!(runtime_recovery_service::current_execution_end(&rows, state).unwrap().is_none());
     assert!(submit_review(&fixture, &review_payload(&fixture,"RetryStage","Ended"), "false-end").is_err());
@@ -494,7 +497,7 @@ fn case15_failed_host_without_native_completion_remains_unresolved_and_resumes_s
 }
 
 #[test]
-fn case15_failed_native_completion_does_not_promote_its_partial_final() {
+fn case22_failed_native_completion_preserves_available_recovery_and_partial_final() {
     let directory = TestDirectory::new();
     let fixture = seed_stage4_recovery_fixture(&directory.0, Stage4RecoveryPhase::DispatchPostObserved, None);
     let (sessions, child, _) = native_fixture(&fixture, Stage4RecoveryPhase::DispatchPostObserved);
@@ -515,6 +518,20 @@ fn case15_failed_native_completion_does_not_promote_its_partial_final() {
     let next = NextOperationService::new(CanonicalEvidenceStoreFactory.open_read_only(&fixture.canonical).unwrap())
         .inspect("cycle-1").unwrap();
     assert_eq!(next.operation(), Some(NextOperation::RuntimeRecovery));
+    for repeat in [false, true] {
+        let stop = c21_f_stop_input("session-old", "turn-stage4-owner", repeat, None);
+        let outcome = terminal::route_stop_after_recovery(&stop, &fixture.canonical, &c18_root(&fixture),
+            recover_returns::inspect_with_observer(&fixture.canonical, &c18_root(&fixture), true, &sessions, None).unwrap()).unwrap();
+        assert!(outcome.release_authority().is_none());
+        assert!(matches!(outcome.into_response().control_response(), CodexHookResponse::Block { .. }));
+        assert_eq!(c18_snapshot(&fixture.canonical), (records.clone(), state));
+    }
+    assert_eq!(c21_f_terminal_event_counts(&fixture), (0, 0));
+    submit_review(&fixture, &review_payload(&fixture, "RetryStage", "Ended"), "review-failed-completion").unwrap();
+    let (after_review, retry) = c18_snapshot(&fixture.canonical);
+    assert_eq!(retry.attempt().unwrap().sequence().get(), state.attempt().unwrap().sequence().get() + 1);
+    assert!(!after_review.iter().any(lifecycle::is_return));
+    assert_eq!(fs::read(&child).unwrap(), original);
 }
 
 #[test]
@@ -571,7 +588,7 @@ fn case15_late_failure_before_continuation_dispatch_requires_a_new_review() {
 }
 
 #[test]
-fn case15_stop_waits_for_user_only_after_reviewed_recovery_actually_fails() {
+fn case18_stop_closes_only_after_reviewed_recovery_actually_fails() {
     let directory = TestDirectory::new();
     let (fixture, sessions, _) = incomplete(&directory);
     let root = c18_root(&fixture);
@@ -594,25 +611,284 @@ fn case15_stop_waits_for_user_only_after_reviewed_recovery_actually_fails() {
     assert_eq!(c18_snapshot(&fixture.canonical), before);
     submit_review(&fixture, &review_payload(&fixture, "Continue", "Unresolved"), "review-unavailable-runtime").unwrap();
     let reviewed = c18_snapshot(&fixture.canonical);
-    for repeat in [false, true] {
-        let outcome = crate::codex_hook_entrypoint::terminal::route_stop_after_recovery(
-            &stop("session-old", None, repeat), &fixture.canonical, &root, inspect()).unwrap();
+    for (session, agent) in [("unrelated", None), ("session-old", Some(CHILD))] {
+        let outcome = terminal::route_stop_after_recovery(&stop(session, agent, false), &fixture.canonical, &root, inspect()).unwrap();
         assert!(outcome.release_authority().is_none());
-        let response = outcome.into_response();
-        assert!(!matches!(response.control_response(), CodexHookResponse::Block { .. }), "{response:?}");
-        assert!(format!("{response:?}").contains("사용자 선택"));
         assert_eq!(c18_snapshot(&fixture.canonical), reviewed);
     }
-    for (session, agent) in [("unrelated", None), ("session-old", Some(CHILD))] {
-        let response = crate::codex_hook_entrypoint::terminal::route_stop_after_recovery(
-            &stop(session, agent, false), &fixture.canonical, &root, inspect()).unwrap().into_response();
-        assert!(!format!("{response:?}").contains("사용자 선택"));
-    }
     // A successful inspection after a review is still normal unfinished work.
-    let response = crate::codex_hook_entrypoint::terminal::route_stop_after_recovery(
-        &stop("session-old", None, true), &fixture.canonical, &root,
-        recover_returns::inspect_with_observer(&fixture.canonical, &root, true, &sessions, None).unwrap())
-        .unwrap().into_response();
+    let response = terminal::route_stop_after_recovery(&stop("session-old", None, true), &fixture.canonical, &root,
+        recover_returns::inspect_with_observer(&fixture.canonical, &root, true, &sessions, None).unwrap()).unwrap().into_response();
     assert!(matches!(response.control_response(), CodexHookResponse::Block { .. }), "{response:?}");
     assert_eq!(c18_snapshot(&fixture.canonical), reviewed);
+    let mut closed = None;
+    for repeat in [false, true] {
+        let outcome = terminal::route_stop_after_recovery(&stop("session-old", None, repeat), &fixture.canonical, &root, inspect()).unwrap();
+        assert_eq!(outcome.release_authority(), Some(StopReleaseAuthority::FinalClose));
+        let (records, state) = c18_snapshot(&fixture.canonical);
+        assert_eq!(state.view(), CycleStateView::FinalClose);
+        assert_eq!(&records[..reviewed.0.len()], reviewed.0.as_slice());
+        assert_eq!(records.len(), reviewed.0.len() + 1);
+        if let Some(bytes) = &closed { assert_eq!(&c21_f_bytes(&fixture), bytes); }
+        closed = Some(c21_f_bytes(&fixture));
+    }
+}
+
+fn waiting_for_approval(agent: &str, parent: &str, turn: &str)
+    -> EntryResult<Option<ody_project_system::codex_app_server::WorkerTurnObservation>> {
+    ody_project_system::codex_app_server::select_worker_turn(&json!({"thread":{
+        "id":agent,"parentThreadId":parent,
+        "source":{"subAgent":{"thread_spawn":{"parent_thread_id":parent}}},
+        "status":{"type":"active","activeFlags":["waitingOnApproval"]},
+        "turns":[{"id":turn,"status":"inProgress","items":[]}]
+    }}), agent, parent, turn)
+}
+
+#[test]
+fn case18_failure_close_excludes_superseded_root_turns() {
+    let directory = TestDirectory::new();
+    let (fixture, sessions, _) = incomplete(&directory);
+    let root = c18_root(&fixture);
+    c13_hook(&fixture, json!({"session_id":"session-old","turn_id":"new-user-turn",
+        "hook_event_name":"UserPromptSubmit","prompt":"현재 진행 상황을 알려줘"}));
+    submit_review(&fixture, &review_payload(&fixture, "Continue", "Unresolved"),
+        "review-after-new-user-input").unwrap();
+    let before = c21_f_bytes(&fixture);
+    for (turn, may_wait) in [("turn-stage4-owner", false), ("new-user-turn", true)] {
+        for repeat in [false, true] {
+            let value = json!({"session_id":"session-old", "turn_id":turn,
+                "hook_event_name":"Stop","stop_hook_active":repeat});
+            let input = CodexHookInput::parse(serde_json::to_vec(&value).unwrap()).unwrap();
+            let inspection = recover_returns::inspect_with_observer(&fixture.canonical, &root,
+                true, &sessions.join("missing-original-source"), None).unwrap();
+            if c18_snapshot(&fixture.canonical).1.view() != CycleStateView::FinalClose { assert!(inspection.failed); }
+            let outcome = terminal::route_stop_after_recovery(&input, &fixture.canonical,
+                &root, inspection).unwrap();
+            assert_eq!(outcome.release_authority().is_some(), may_wait);
+            let response = outcome.into_response();
+            assert_eq!(matches!(response.control_response(), CodexHookResponse::Continue), may_wait, "turn={turn:?}, repeat={repeat}: {response:?}");
+            if may_wait {
+                assert_eq!(c18_snapshot(&fixture.canonical).1.view(), CycleStateView::FinalClose);
+                assert_eq!(c21_f_terminal_event_counts(&fixture), (1, 1));
+            } else {
+                assert_eq!(c21_f_bytes(&fixture), before);
+            }
+        }
+    }
+}
+
+#[test]
+fn case22_exact_host_approval_wait_blocks_final_without_completion_or_release() {
+    let directory = TestDirectory::new();
+    let (fixture, sessions, _) = incomplete(&directory);
+    let command = "ps -axo pid,ppid,lstart,command";
+    let pre = json!({"session_id":"session-old","turn_id":CHILD_TURN,"agent_id":CHILD,
+        "hook_event_name":"PreToolUse","tool_name":"Bash","tool_use_id":"host-process-read",
+        "tool_input":{"command":command,"description":"Read existing worker processes"}});
+    c13_hook(&fixture, pre.clone());
+    let mut permission = pre.clone();
+    permission["hook_event_name"] = json!("PermissionRequest");
+    permission.as_object_mut().unwrap().remove("tool_use_id");
+    c13_hook(&fixture, permission.clone());
+    // Exact repeated receipts do not manufacture a second command or decision.
+    c13_hook(&fixture, permission);
+    let root = c18_root(&fixture);
+    let inspect = || recover_returns::inspect_with_observer(&fixture.canonical, &root, true,
+        &sessions, Some(&waiting_for_approval)).unwrap();
+    let stop = |session: &str, turn: &str, agent: Option<&str>, repeat| {
+        let mut value = json!({"session_id":session,"turn_id":turn,
+            "hook_event_name":"Stop","stop_hook_active":repeat});
+        if let Some(agent) = agent { value["agent_id"] = json!(agent); }
+        CodexHookInput::parse(serde_json::to_vec(&value).unwrap()).unwrap()
+    };
+    let before = c21_f_bytes(&fixture);
+    for repeat in [false, true, true] {
+        let inspection = inspect();
+        assert!(!inspection.failed);
+        assert!(inspection.approval_wait_head.is_some());
+        assert!(inspection.notice.contains(command), "{}", inspection.notice);
+        assert!(inspection.notice.contains("host-process-read"));
+        let outcome = terminal::route_stop_after_recovery(
+            &stop("session-old", "turn-stage4-owner", None, repeat),
+            &fixture.canonical, &root, inspection).unwrap();
+        assert!(outcome.release_authority().is_none());
+        let response = outcome.into_response();
+        assert!(matches!(response.control_response(), CodexHookResponse::Block { .. }), "{response:?}");
+        assert!(format!("{response:?}").contains("현재 담당의 실제 호스트 승인 대기"));
+        assert_eq!(c21_f_bytes(&fixture), before);
+    }
+    for (session, agent) in [("unrelated", None), ("session-old", Some(CHILD))] {
+        let response = terminal::route_stop_after_recovery(
+            &stop(session, "turn-stage4-owner", agent, false),
+            &fixture.canonical, &root, inspect()).unwrap().into_response();
+        assert!(!format!("{response:?}").contains("현재 담당의 실제 호스트 승인 대기"));
+    }
+    let no_host_observation = recover_returns::inspect_with_observer(&fixture.canonical, &root,
+        true, &sessions, None).unwrap();
+    assert!(no_host_observation.approval_wait_head.is_none());
+    let response = terminal::route_stop_after_recovery(
+        &stop("session-old", "turn-stage4-owner", None, true), &fixture.canonical, &root,
+        no_host_observation).unwrap().into_response();
+    assert!(matches!(response.control_response(), CodexHookResponse::Block { .. }));
+
+    let mut post = pre.clone();
+    post["hook_event_name"] = json!("PostToolUse");
+    post["tool_response"] = json!({"exit_code":0});
+    c13_hook(&fixture, post);
+    let after_post = inspect();
+    assert!(after_post.approval_wait_head.is_some());
+    assert!(after_post.notice.contains("도구 결과가 이미 있어"), "{}", after_post.notice);
+    assert!(!after_post.notice.contains(command), "completed request must not be presented as pending");
+
+    // The same command in two real calls remains ambiguous; never pick the first.
+    let mut second = pre;
+    second["tool_use_id"] = json!("another-process-read");
+    c13_hook(&fixture, second);
+    assert!(inspect().notice.contains("요청 상세 연결 미확인"));
+    let old_inspection = inspect();
+    c13_hook(&fixture, json!({"session_id":"session-old","turn_id":"new-user-turn",
+        "hook_event_name":"UserPromptSubmit","prompt":"현재 상태를 알려줘"}));
+    let after_input = c21_f_bytes(&fixture);
+    let response = terminal::route_stop_after_recovery(
+        &stop("session-old", "new-user-turn", None, true), &fixture.canonical, &root,
+        old_inspection).unwrap().into_response();
+    assert!(matches!(response.control_response(), CodexHookResponse::Block { .. }));
+    assert_eq!(c21_f_bytes(&fixture), after_input);
+}
+
+#[test]
+fn case15_approval_wait_does_not_bypass_available_recovery() {
+    let directory = TestDirectory::new();
+    let (fixture, sessions, _) = incomplete(&directory);
+    recover(&fixture, &sessions);
+    let root = c18_root(&fixture);
+    let before = c21_f_bytes(&fixture);
+    let inspection = recover_returns::inspect_with_observer(&fixture.canonical, &root,
+        true, &sessions, Some(&waiting_for_approval)).unwrap();
+    assert!(inspection.approval_wait_head.is_some());
+    let contract = NextOperationService::new(CanonicalEvidenceStoreFactory.open_read_only(&fixture.canonical).unwrap())
+        .inspect("cycle-1").unwrap();
+    assert_eq!(contract.operation(), Some(NextOperation::RuntimeRecovery));
+    let input = CodexHookInput::parse(serde_json::to_vec(&json!({"session_id":"session-old",
+        "turn_id":"turn-stage4-owner","hook_event_name":"Stop","stop_hook_active":true})).unwrap()).unwrap();
+    let outcome = terminal::route_stop_after_recovery(&input, &fixture.canonical, &root,
+        inspection).unwrap();
+    assert!(outcome.release_authority().is_none());
+    assert!(matches!(outcome.into_response().control_response(), CodexHookResponse::Block { .. }));
+    assert_eq!(c21_f_bytes(&fixture), before);
+}
+
+#[test]
+fn case22_stdin_approval_details_use_observed_request_identity_without_new_pre() {
+    let directory = TestDirectory::new();
+    let (fixture, sessions, _) = incomplete(&directory);
+    let root = c18_root(&fixture);
+    let pre = json!({"session_id":"session-old", "turn_id":CHILD_TURN, "agent_id":CHILD,
+        "hook_event_name":"PreToolUse", "tool_name":"Bash", "tool_use_id":"original-exec",
+        "tool_input":{"command":"node visual-driver.cjs"}});
+    c13_hook(&fixture, pre.clone());
+    let request = |id: &str| json!({"session_id":"session-old", "turn_id":CHILD_TURN, "agent_id":CHILD,
+        "hook_event_name":"PermissionRequest", "tool_name":"write_stdin", "tool_input":{
+            "session_id":68100, "chars":"PASS reviewed images\n", "parent_call_id":"original-exec",
+            "approval_id":id, "sandbox_permissions":"require_escalated"}});
+    c13_hook(&fixture, request("stdin-first"));
+    c13_hook(&fixture, request("stdin-second"));
+    c13_hook(&fixture, request("stdin-second"));
+    let before = c21_f_bytes(&fixture);
+    let inspection = recover_returns::inspect_with_observer(&fixture.canonical, &root, true,
+        &sessions, Some(&waiting_for_approval)).unwrap();
+    assert!(inspection.approval_wait_head.is_some());
+    for expected in ["2건", "write_stdin", "stdin-second", "original-exec", "68100", "현재 미결 UI 항목인지는 확인되지"] {
+        assert!(inspection.notice.contains(expected), "{expected}: {}", inspection.notice);
+    }
+    assert!(!inspection.notice.contains("stdin-first"));
+    assert_eq!(c21_f_bytes(&fixture), before);
+    let rows = recover_returns::trace_rows(&root).unwrap();
+    let unrelated = recover_returns::approval_wait_notice(&rows, "other-parent", CHILD, CHILD_TURN);
+    assert!(!unrelated.contains("stdin-second"));
+    let mut damaged = rows.clone();
+    damaged.iter_mut().find(|row| row.kind_raw == "PermissionRequest").unwrap().content_hash = Some("invalid".into());
+    let notice = recover_returns::approval_wait_notice(&damaged, "session-old", CHILD, CHILD_TURN);
+    assert!(notice.contains("hash 미확인"));
+    assert!(!notice.contains("stdin-second"));
+    let mut post = pre;
+    post["hook_event_name"] = json!("PostToolUse");
+    post["tool_response"] = json!({"exit_code":0});
+    c13_hook(&fixture, post);
+    let rows = recover_returns::trace_rows(&root).unwrap();
+    let notice = recover_returns::approval_wait_notice(&rows, "session-old", CHILD, CHILD_TURN);
+    assert!(notice.contains("원래 실행의 도구 결과가 이미 있어"));
+    assert!(!notice.contains("stdin-second"));
+}
+
+#[test]
+fn case15_followup_approval_wait_yields_to_actual_completion() {
+    let directory = TestDirectory::new();
+    let (fixture, sessions, child) = incomplete(&directory);
+    recover(&fixture, &sessions);
+    let pending = continued(&fixture, "review-before-host-wait");
+    let pre = admit(&fixture, &pending, "followup-before-host-wait");
+    append_followup(&sessions, &child, &pre, "resumed-approval-turn", 20, None);
+    let root = c18_root(&fixture);
+    let before_wait = c21_f_bytes(&fixture);
+    let waiting = recover_returns::inspect_with_observer(&fixture.canonical, &root,
+        true, &sessions, Some(&|agent, parent, turn| {
+            assert_eq!((agent, parent, turn), (CHILD, "session-old", "resumed-approval-turn"));
+            waiting_for_approval(agent, parent, turn)
+        })).unwrap();
+    assert!(!waiting.failed, "{}", waiting.notice);
+    assert!(waiting.approval_wait_head.is_some());
+    assert_eq!(c21_f_bytes(&fixture), before_wait);
+
+    let final_text = format!("{}\nCompleted remaining work after the host response",
+        pending.bound().reservation().injection().delegated_return_correlation_line());
+    let mut lines = read_lines(&child);
+    lines.extend([
+        json!({"type":"response_item","timestamp":"2026-09-14T00:00:30.000Z",
+            "payload":{"type":"message","role":"assistant","phase":"final_answer",
+                "content":[{"type":"output_text","text":final_text}]}}),
+        json!({"type":"event_msg","timestamp":"2026-09-14T00:00:31.000Z",
+            "payload":{"type":"task_complete","turn_id":"resumed-approval-turn"}}),
+    ]);
+    write_jsonl(&child, &lines);
+    let completed = recover_returns::inspect_with_observer(&fixture.canonical, &root,
+        true, &sessions, Some(&|_, _, _| panic!("actual completion must not re-observe approval waiting"))).unwrap();
+    assert!(!completed.failed, "{}", completed.notice);
+    assert!(completed.approval_wait_head.is_none());
+    let (records, state) = c18_snapshot(&fixture.canonical);
+    let DurableDelegatedLifecycleView::ResultReceivedUnjudged(result) =
+        DelegatedLifecycleService::project_snapshot(&records, state).unwrap()
+    else { panic!("completed followup must await its own review"); };
+    assert_eq!(result.child_runtime_turn_id(), "resumed-approval-turn");
+    assert_eq!(result.exact_payload(), final_text.as_bytes());
+    let before_stop = c21_f_bytes(&fixture);
+    let input = CodexHookInput::parse(serde_json::to_vec(&json!({"session_id":"session-old",
+        "turn_id":"turn-stage4-owner","hook_event_name":"Stop","stop_hook_active":true})).unwrap()).unwrap();
+    let outcome = terminal::route_stop_after_recovery(&input, &fixture.canonical, &root,
+        waiting).unwrap();
+    assert!(outcome.release_authority().is_none());
+    assert!(matches!(outcome.into_response().control_response(), CodexHookResponse::Block { .. }));
+    assert_eq!(c21_f_bytes(&fixture), before_stop);
+}
+
+#[test]
+fn case15_unlinked_root_can_report_interruption_before_any_recovery_review() {
+    let directory = TestDirectory::new();
+    let (fixture, sessions, _) = incomplete(&directory);
+    recover(&fixture, &sessions);
+    let contract = NextOperationService::new(CanonicalEvidenceStoreFactory.open_read_only(&fixture.canonical).unwrap())
+        .inspect("cycle-1").unwrap();
+    assert!(contract.operation().is_some(), "the blocked root can still see a recovery operation");
+    let before = c21_f_bytes(&fixture);
+    for repeat in [false, true, true] {
+        let output = c13_hook(&fixture, json!({"session_id":"session-old","turn_id":"daemon-unlinked-turn",
+            "hook_event_name":"Stop","stop_hook_active":repeat}));
+        assert!(output.get("decision").is_none(), "{output}");
+        assert!(output["systemMessage"].as_str().unwrap().contains("정식 실행 turn"));
+        assert_eq!(c21_f_bytes(&fixture), before);
+    }
+    let output = c13_hook(&fixture, json!({"session_id":"session-old","turn_id":"turn-stage4-owner",
+        "hook_event_name":"Stop","stop_hook_active":true}));
+    assert_eq!(output["decision"], "block");
+    assert_eq!(c21_f_bytes(&fixture), before);
 }

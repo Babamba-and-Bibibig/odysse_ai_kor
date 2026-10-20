@@ -1293,6 +1293,9 @@ fn status_revalidates_the_canonical_snapshot_after_tampering() {
         Some(ProjectHookBoundCycleState::Nonterminal)
     );
     assert!(manager.resolve_active_context(installed.installation_id(), "wrong-session").is_err());
+    let prior_context = manager.resolve_active_context(installed.installation_id(), "session-one").unwrap();
+    let prior_state = prior_context.cycle_state();
+    let prior_source = prior_context.snapshot().records()[0].source().clone();
     // Deliberately corrupt only this test database, bypassing its append-only write guard.
     // Changing bytes without advancing the head must not reuse a previous successful read.
     rusqlite::Connection::open(&database)
@@ -1306,6 +1309,10 @@ fn status_revalidates_the_canonical_snapshot_after_tampering() {
     assert_eq!(status.state(), ProjectHookState::ContextInvalid);
     assert_eq!(status.bound_cycle_state(), None);
     assert!(manager.resolve_active_context(installed.installation_id(), "session-one").is_err());
+    // Holding an observation snapshot neither changes its bytes nor makes a later
+    // authority/context resolution accept a tampered independent read.
+    assert_eq!(prior_context.cycle_state(), prior_state);
+    assert_eq!(prior_context.snapshot().records()[0].source(), &prior_source);
 }
 
 #[cfg(unix)]

@@ -176,8 +176,18 @@ pub enum JudgmentKind {
     FinalCloseReady,
     /// Exact user authority requested a truthful terminal close from a closable nonterminal state.
     UserTerminated,
+    /// A recorded failure prevented completion; no user termination was manufactured.
+    FailureTerminated,
     /// Stage 8 verification failed and requires a new Stage 7 correction attempt.
     VerificationCorrectionRequired,
+}
+
+impl JudgmentKind {
+    /// A terminal barrier preserves pending work without accepting a delegated result.
+    #[must_use]
+    pub const fn is_termination(self) -> bool {
+        matches!(self, Self::UserTerminated | Self::FailureTerminated)
+    }
 }
 
 /// A provider-neutral reason for waiting on user input in this first state-core slice.
@@ -473,6 +483,21 @@ impl CycleState {
             },
             next_state: Self::from_view(CycleStateView::FinalClose),
         })
+    }
+
+    /// Closes an unfinished attempt after a validated failure at the actual root Stop.
+    /// # Errors
+    /// Rejects user waits, completed handoffs, terminal states and blank rationale.
+    pub fn close_failed(
+        self,
+        rationale: impl Into<String>,
+    ) -> Result<StateTransition, TransitionError> {
+        if matches!(self.view, CycleStateView::Waiting { .. }) {
+            return Err(TransitionError::StateDoesNotAcceptJudgment);
+        }
+        let mut transition = self.close_user_requested(rationale)?;
+        transition.judgment.kind = JudgmentKind::FailureTerminated;
+        Ok(transition)
     }
 
     /// Rehydrates the one historical Stage 8 `Failed / RemainBlocked` action.

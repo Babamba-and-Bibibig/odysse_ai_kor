@@ -4,11 +4,11 @@ use std::error::Error;
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
-use ody_application::services::canonical_evidence_service::CanonicalEvidenceService;
+use ody_application::services::canonical_evidence_service::{CanonicalCycleSnapshot, CanonicalEvidenceService};
 use ody_application::services::control_boundary_service::ControlBoundaryService;
-use ody_domain::canonical_cycle::CycleStateView;
+use ody_domain::canonical_cycle::{CycleState, CycleStateView};
 use ody_evidence_db::CanonicalEvidenceStoreFactory;
 
 use crate::project_codex_hook_config::{
@@ -382,9 +382,24 @@ pub struct ResolvedProjectHookContext {
     cycle_id: String,
     root_logical_agent_id: String,
     runtime_session_id: Option<String>,
+    snapshot: Arc<CanonicalCycleSnapshot>,
 }
 
 impl ResolvedProjectHookContext {
+    /// The state from the same canonical snapshot that established this context.
+    /// This is a display projection, not permission to reuse a stale execution authority.
+    #[must_use]
+    pub fn cycle_state(&self) -> CycleState {
+        self.snapshot.state()
+    }
+
+    /// The immutable records already validated while resolving this context.
+    /// Reuse within the same observation; a later control operation must resolve anew.
+    #[must_use]
+    pub fn snapshot(&self) -> &CanonicalCycleSnapshot {
+        &self.snapshot
+    }
+
     /// Returns the canonical Bootstrap root for compatibility with existing callers.
     #[must_use]
     pub fn repository_root(&self) -> &Path {
@@ -1292,6 +1307,7 @@ impl ProjectCodexHookManager {
                 cycle_id: cycle_id.to_owned(),
                 root_logical_agent_id: PREPARED_ROOT_LOGICAL_AGENT_ID.to_owned(),
                 runtime_session_id: None,
+                snapshot: Arc::new(snapshot),
             });
         }
         if !allow_terminal && snapshot.state().is_terminal() {
@@ -1307,6 +1323,7 @@ impl ProjectCodexHookManager {
             cycle_id: cycle_id.to_owned(),
             root_logical_agent_id: authority.root_logical_agent_id().to_owned(),
             runtime_session_id: Some(authority.runtime_session_id().to_owned()),
+            snapshot: Arc::new(snapshot),
         })
     }
 

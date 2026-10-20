@@ -378,7 +378,7 @@ impl DelegatedLifecycleService {
     ) -> DelegatedLifecycleResult<Vec<String>> {
         let validated = validate_records(records)?;
         let mut files = std::collections::BTreeSet::new();
-        for reservation in &validated.reservations {
+        for reservation in validated.reservations.iter() {
             let injection = reservation.injection();
             if injection.attempt().stage() == CanonicalStage::Verification {
                 files.extend(crate::services::control_boundary_service::verification_evidence_files(
@@ -1108,15 +1108,15 @@ impl DelegatedLifecycleService {
 struct ValidatedDelegatedStream {
     final_state: CycleState,
     last_order: u64,
-    reservations: Vec<DispatchReservation>,
+    reservations: Rc<Vec<DispatchReservation>>,
     replaced_injections: Vec<String>,
-    pre_observations: Vec<ObservedDelegatedDispatch>,
-    runtime_starts: Vec<ObservedRuntimeStart>,
-    early_stops: Vec<ObservedEarlyStop>,
-    pending_dispatches: Vec<PendingDelegatedDispatch>,
-    bindings: Vec<RuntimeBoundDispatch>,
-    results: Vec<ResultReceivedUnjudged>,
-    followups: Vec<followup::PendingDelegatedFollowup>,
+    pre_observations: Rc<Vec<ObservedDelegatedDispatch>>,
+    runtime_starts: Rc<Vec<ObservedRuntimeStart>>,
+    early_stops: Rc<Vec<ObservedEarlyStop>>,
+    pending_dispatches: Rc<Vec<PendingDelegatedDispatch>>,
+    bindings: Rc<Vec<RuntimeBoundDispatch>>,
+    results: Rc<Vec<ResultReceivedUnjudged>>,
+    followups: Rc<Vec<followup::PendingDelegatedFollowup>>,
 }
 
 impl ValidatedDelegatedStream {
@@ -1266,8 +1266,11 @@ struct DelegatedValidationMemo {
     replay_states: Vec<((usize, usize), CycleState)>,
     recovery_authorities: Vec<((usize, usize), RecoveryAuthority)>,
     code_evidence_validations: Vec<(usize, usize)>,
+    decoded_code_evidence: Vec<(usize, Rc<super::code_change_evidence::Evidence>)>,
     #[cfg(test)]
     evaluation_counts: (usize, usize),
+    #[cfg(test)]
+    delegated_row_evaluations: usize,
 }
 
 thread_local! {
@@ -1283,6 +1286,37 @@ pub(crate) struct DelegatedValidationMemoFrame<'a> {
 }
 
 impl<'a> DelegatedValidationMemoFrame<'a> {
+    /// Reuse decoded bytes only while the owning immutable root snapshot is borrowed.
+    /// A candidate/independent allocation and a failed decode are never retained.
+    pub(super) fn decoded_code_evidence<E>(
+        record: &StoredCanonicalSource,
+        decode: impl FnOnce() -> Result<super::code_change_evidence::Evidence, E>,
+    ) -> Result<Rc<super::code_change_evidence::Evidence>, E> {
+        let key = DELEGATED_VALIDATION_MEMO.with(|memo| {
+            let memo = memo.borrow();
+            let address = record as *const StoredCanonicalSource as usize;
+            let offset = address.checked_sub(memo.snapshot.0)?;
+            let width = std::mem::size_of::<StoredCanonicalSource>();
+            (memo.depth > 0 && offset % width == 0 && offset / width < memo.snapshot.1)
+                .then_some(address)
+        });
+        if let Some(key) = key
+            && let Some(decoded) = DELEGATED_VALIDATION_MEMO.with(|memo| {
+                memo.borrow().decoded_code_evidence.iter()
+                    .find(|(stored, _)| *stored == key).map(|(_, value)| Rc::clone(value))
+            })
+        {
+            return Ok(decoded);
+        }
+        let decoded = Rc::new(decode()?);
+        if let Some(key) = key {
+            DELEGATED_VALIDATION_MEMO.with(|memo| {
+                memo.borrow_mut().decoded_code_evidence.push((key, Rc::clone(&decoded)));
+            });
+        }
+        Ok(decoded)
+    }
+
     pub(crate) fn enter(records: &'a [StoredCanonicalSource]) -> Self {
         let key = (records.as_ptr() as usize, records.len());
         let cacheable = DELEGATED_VALIDATION_MEMO.with(|memo| {
@@ -1327,6 +1361,18 @@ impl<'a> DelegatedValidationMemoFrame<'a> {
             memo.entries
                 .iter()
                 .find(|(candidate, _)| *candidate == self.key)
+                .map(|(_, validated)| Rc::clone(validated))
+        })
+    }
+
+    fn longest_cached_prefix(&self) -> Option<Rc<ValidatedDelegatedStream>> {
+        if !self.cacheable {
+            return None;
+        }
+        DELEGATED_VALIDATION_MEMO.with(|memo| {
+            memo.borrow().entries.iter()
+                .filter(|(key, _)| key.0 == self.key.0 && key.1 < self.key.1)
+                .max_by_key(|(key, _)| key.1)
                 .map(|(_, validated)| Rc::clone(validated))
         })
     }
@@ -1409,6 +1455,11 @@ impl<'a> DelegatedValidationMemoFrame<'a> {
         DELEGATED_VALIDATION_MEMO.with(|memo| memo.borrow().evaluation_counts)
     }
 
+    #[cfg(test)]
+    pub(crate) fn delegated_row_evaluations(&self) -> usize {
+        DELEGATED_VALIDATION_MEMO.with(|memo| memo.borrow().delegated_row_evaluations)
+    }
+
     fn store(&self, validated: &Rc<ValidatedDelegatedStream>) {
         if !self.cacheable {
             return;
@@ -1445,7 +1496,7 @@ fn validate_records(
     if let Some(validated) = memo_frame.cached() {
         return Ok(validated);
     }
-    let validated = Rc::new(validate_records_uncached(records)?);
+    let validated = Rc::new(validate_records_uncached(records, memo_frame.longest_cached_prefix())?);
     memo_frame.store(&validated);
     Ok(validated)
 }
@@ -1453,19 +1504,27 @@ fn validate_records(
 #[allow(clippy::too_many_lines)]
 fn validate_records_uncached(
     records: &[StoredCanonicalSource],
+    previous: Option<Rc<ValidatedDelegatedStream>>,
 ) -> DelegatedLifecycleResult<ValidatedDelegatedStream> {
-    let mut state = CycleState::start();
-    let mut last_order = 0_u64;
-    let mut reservations = Vec::<DispatchReservation>::new();
-    let mut pre_observations = Vec::<ObservedDelegatedDispatch>::new();
-    let mut runtime_starts = Vec::<ObservedRuntimeStart>::new();
-    let mut early_stops = Vec::<ObservedEarlyStop>::new();
-    let mut pending_dispatches = Vec::<PendingDelegatedDispatch>::new();
-    let mut bindings = Vec::<RuntimeBoundDispatch>::new();
-    let mut results = Vec::<ResultReceivedUnjudged>::new();
-    let mut followups = Vec::<followup::PendingDelegatedFollowup>::new();
+    // Only an exact prefix of this borrowed allocation can reach this branch.
+    // Share unchanged collections; copy only the collection receiving a new observation.
+    // Followup changes cannot mutate an older prefix's projection.
+    let ValidatedDelegatedStream {
+        final_state: mut state, mut last_order, mut reservations, mut pre_observations,
+        mut runtime_starts, mut early_stops, mut pending_dispatches, mut bindings,
+        mut results, mut followups, ..
+    } = previous.map_or_else(|| ValidatedDelegatedStream {
+        final_state: CycleState::start(), last_order: 0, reservations: Rc::default(),
+        replaced_injections: Vec::new(), pre_observations: Rc::default(),
+        runtime_starts: Rc::default(), early_stops: Rc::default(), pending_dispatches: Rc::default(),
+        bindings: Rc::default(), results: Rc::default(), followups: Rc::default(),
+    }, |previous| (*previous).clone());
+    let first_unvalidated = usize::try_from(last_order)
+        .map_err(|_| DelegatedLifecycleError::PersistedLifecycleInvalid("prefix 순서 값이 범위를 초과했습니다"))?;
 
-    for (position, record) in records.iter().enumerate() {
+    for (position, record) in records.iter().enumerate().skip(first_unvalidated) {
+        #[cfg(test)]
+        DELEGATED_VALIDATION_MEMO.with(|memo| memo.borrow_mut().delegated_row_evaluations += 1);
         if super::code_change_evidence::is_record(record) {
             super::code_change_evidence::validate_record(record, &records[..position])
                 .map_err(|_| DelegatedLifecycleError::PersistedLifecycleInvalid("유효하지 않은 프로그램 생성 코드 근거입니다"))?;
@@ -1502,10 +1561,10 @@ fn validate_records_uncached(
 
         match record.source().kind() {
             CanonicalSourceKind::InjectionBundle => {
-                collect_injection(record, state, &records[..position], &mut reservations)?;
+                collect_injection(record, state, &records[..position], Rc::make_mut(&mut reservations))?;
             }
             CanonicalSourceKind::RuntimeIdentityBinding => {
-                collect_binding(record, &pending_dispatches, &early_stops, &mut bindings)?;
+                collect_binding(record, &pending_dispatches, &early_stops, Rc::make_mut(&mut bindings))?;
                 if let Some(bound) = bindings.last() {
                     super::runtime_recovery_service::validate_binding(bound, &records[..position])
                         .map_err(|error| {
@@ -1514,7 +1573,7 @@ fn validate_records_uncached(
                 }
             }
             CanonicalSourceKind::AgentReturn => {
-                collect_return(record, &bindings, &mut results)?;
+                collect_return(record, &bindings, Rc::make_mut(&mut results))?;
             }
             _ => {}
         }
@@ -1525,7 +1584,7 @@ fn validate_records_uncached(
                         record,
                         &records[..position],
                         &reservations,
-                        &mut pre_observations,
+                        Rc::make_mut(&mut pre_observations),
                     )?;
                 }
                 DelegatedDispatchPhase::PostToolUse => {
@@ -1534,8 +1593,8 @@ fn validate_records_uncached(
                         &pre_observations,
                         &runtime_starts,
                         &early_stops,
-                        &mut pending_dispatches,
-                        &mut bindings,
+                        Rc::make_mut(&mut pending_dispatches),
+                        Rc::make_mut(&mut bindings),
                     )?;
                 }
             }
@@ -1545,7 +1604,7 @@ fn validate_records_uncached(
                 record,
                 &pre_observations,
                 &pending_dispatches,
-                &mut runtime_starts,
+                Rc::make_mut(&mut runtime_starts),
             )?;
         }
         if matches!(record.action(), Some(PersistedCycleAction::DelegatedEarlyStop(_))) {
@@ -1554,7 +1613,7 @@ fn validate_records_uncached(
                 &pre_observations,
                 &pending_dispatches,
                 &runtime_starts,
-                &mut early_stops,
+                Rc::make_mut(&mut early_stops),
             )?;
         }
 
@@ -1564,7 +1623,7 @@ fn validate_records_uncached(
             if followups.iter().any(|p| {
                 !p.complete() && p.bound().reservation().injection().attempt().matches_state(state)
             }) && !matches!(record.action(), Some(PersistedCycleAction::Judgment(action))
-                    if matches!(action.kind(), JudgmentKind::InterruptReceived | JudgmentKind::UserTerminated))
+                    if matches!(action.kind(), JudgmentKind::InterruptReceived | JudgmentKind::UserTerminated | JudgmentKind::FailureTerminated))
                 && !OperationalInterruptionJudgment::has_codec_magic(record.source().payload())
                 && !super::runtime_recovery_service::is_retry(record)
             {
@@ -1581,9 +1640,9 @@ fn validate_records_uncached(
             } else if matches!(
                 record.action(),
                 Some(PersistedCycleAction::Judgment(action))
-                    if action.kind() == JudgmentKind::UserTerminated
+                    if action.kind().is_termination()
             ) {
-                // The dedicated canonical close gate validates the typed XUT1 payload and complete
+                // The dedicated canonical close gate validates the typed XUT1/XFT1 payload and complete
                 // reviewed prefix. It is a structural terminal barrier, not a delegated result.
             } else if super::runtime_recovery_service::is_retry(record) {
                 super::runtime_recovery_service::validate_retry(record, &records[..position])
@@ -2140,15 +2199,15 @@ fn validate_persisted_operational_interruption_judgment(
     let current = ValidatedDelegatedStream {
         final_state: state,
         last_order: 0,
-        reservations: reservations.to_vec(),
+        reservations: reservations.to_vec().into(),
         replaced_injections: initial_review::replaced_injection_ids(prefix)?,
-        pre_observations: pre_observations.to_vec(),
-        runtime_starts: runtime_starts.to_vec(),
-        early_stops: early_stops.to_vec(),
-        pending_dispatches: pending_dispatches.to_vec(),
-        bindings: bindings.to_vec(),
-        results: results.to_vec(),
-        followups: followups.to_vec(),
+        pre_observations: pre_observations.to_vec().into(),
+        runtime_starts: runtime_starts.to_vec().into(),
+        early_stops: early_stops.to_vec().into(),
+        pending_dispatches: pending_dispatches.to_vec().into(),
+        bindings: bindings.to_vec().into(),
+        results: results.to_vec().into(),
+        followups: followups.to_vec().into(),
     };
     let view = current.view(state)?;
     let boundary = operational_boundary(&view)?;
@@ -2219,7 +2278,7 @@ fn judgment_disposes_return(record: &StoredCanonicalSource, return_id: &str) -> 
         return false;
     };
     match record.source().related_source_record_ids() {
-        related if action.kind() == JudgmentKind::UserTerminated => {
+        related if action.kind().is_termination() => {
             related.iter().any(|related| related == return_id)
         }
         [related] => related == return_id,

@@ -1112,11 +1112,19 @@ fn reserve_dispatch_with(
     let (expected_output, cautions, key_information, success_criteria, stop_criteria) =
         delegated_execution_contract(attempt.stage(), reporter_contract_version)?;
     let cautions = format!(
-        "{cautions}; work-cycle shell commands must explicitly start with cd to ProjectRoot \
-         (BootstrapRoot/project) for the subject program: the host Bash hook may omit the \
-         exec tool's workdir; common Ody documents and role instructions are read-only; Ody \
-         databases, reports, instructions/returns and verification records stay in BootstrapRoot \
-         and use their existing authorized Ody operations, never move them into the subject project"
+        "{cautions}; 정식으로 위임받은 담당은 role_starter_path 전체와 \
+         현재 작업 지시를 읽고 루트 전용 starter/00-05 시작 절차는 반복하지 마세요; 자체 명령만 \
+         대기 중이면 기존 native session을 기다리고 바깥 functions.exec yield를 \
+         내부 대기보다 길게 두세요(현재 도구 예: outer 60000ms, exec_command 30000ms, empty write_stdin 50000ms); \
+         실행 중인 native 대기 주위에 1초 미만 functions.wait 폴링을 중첩하지 마세요; \
+         짧은 stdin 전송과 실제 검수 checkpoint에는 짧은 대기가 필요할 수 있습니다; \
+         실제 새 출력을 확인하고 필수 live 검수를 자동 통과시키지 마세요; \
+         요청하지 않은 제품 README/status/history 동기화를 추가하지 마세요; 코드나 문구 변경에도 \
+         필수 Ody 기록과 요청된 문서는 유지합니다; 작업싸이클의 shell 명령은 \
+         대상 프로그램의 ProjectRoot(BootstrapRoot/project)로 cd하는 명령으로 명시적으로 시작해야 합니다; \
+         호스트 Bash 훅은 생략할 수 있습니다: exec 도구의 workdir; 공통 Ody 문서와 역할 지침은 읽기 전용입니다; \
+         Ody DB·보고서·지시/반환·검증 기록은 BootstrapRoot에 유지하고 \
+         기존에 허용된 Ody 동작만 사용하며 대상 프로젝트로 옮기지 마세요"
     );
     let cautions = if matches!(attempt.stage(), CanonicalStage::Implementation | CanonicalStage::Correction) {
         let root = bootstrap_root.as_deref().or_else(|| Path::new(authority.repository_root()).parent())
@@ -2400,6 +2408,9 @@ fn final_close_with_input(
     };
     let base_evidence = FinalReportEvidence::new(state, final_input.clone())?;
     let turn_id = durable_root_turn(prefix, &authority)?;
+    crate::codex_hook_entrypoint::project_documents::require_normal_closeout(
+        bootstrap_root, project_root, cycle_id, prefix, authority.runtime_session_id(), turn_id,
+    )?;
     let base_source = source(
         record_id,
         cycle_id,

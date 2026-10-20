@@ -80,7 +80,12 @@ pub(crate) fn read(database: &Path, cycle_id: &str) -> SummaryResult<CycleSummar
                 Some(PersistedCycleAction::Judgment(action))
                     if action.kind() == JudgmentKind::UserTerminated
             );
-            if user_terminated {
+            let failure_terminated = matches!(records.last().and_then(|record| record.action()),
+                Some(PersistedCycleAction::Judgment(action)) if action.kind() == JudgmentKind::FailureTerminated);
+            if failure_terminated {
+                let verified = close.validate_exact_failure_termination_final_close(cycle_id)?;
+                (Some("failed"), Some(verified.user_summary_input().to_owned()))
+            } else if user_terminated {
                 let verified = close.validate_exact_user_termination_final_close(cycle_id)?;
                 (Some("user_terminated"), Some(verified.user_summary_input().to_owned()))
             } else {

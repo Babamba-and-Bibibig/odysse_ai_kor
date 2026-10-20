@@ -83,6 +83,8 @@ fn current_hook_executable() -> EntryResult<PathBuf> {
     Ok(std::fs::canonicalize(crate::project_context::current_executable()?)?)
 }
 
+use ody_application::services::close_lifecycle_service::is_user_termination_prompt;
+
 pub(crate) const FORMAL_CYCLE_START_MARKER: &str = "작업_시작)";
 pub(crate) const FORMAL_CYCLE_PLAN_DECISION_MARKER: &str = "작업_계속)";
 pub(crate) const FORMAL_CYCLE_RECOVERY_MARKER: &str = "작업_복구)";
@@ -90,12 +92,14 @@ pub(crate) const FORMAL_CYCLE_END_MARKER: &str =
     ody_application::services::close_lifecycle_service::EXACT_USER_TERMINATION_MARKER;
 
 mod activity_trace;
+mod stage_notice;
 pub(crate) mod clarification;
 mod delegation_cleanup;
 mod delegation_control;
 mod followup;
 mod operational_tokens;
 mod product_effect;
+pub(crate) mod project_documents;
 mod recover_returns;
 mod retained_returns;
 mod terminal;
@@ -790,7 +794,7 @@ fn validate_case4_root_turn(
     if current.source().runtime().runtime_session_ref().value() != Some(runtime_session_id)
         || current.source().runtime().runtime_turn_ref().value() != Some(runtime_turn_id)
     {
-        return Err("Bash admission is not associated with the current formal root turn".into());
+        return Err("Bash admission이 현재 정식 root turn에 연결되지 않았습니다. 현재 응답에 정식 실행 권한이 연결되지 않았습니다. 같은 명령을 반복하지 말고 실제 사용자 보충 입력의 연결 여부를 확인하세요. 자동 재시작·Stop 안내는 사용자 입력이 아니며, 연결 후 최신 head와 명령을 다시 조회해야 합니다".into());
     }
     Ok(())
 }
@@ -973,6 +977,7 @@ fn issue_case4_bash_admission(
     project_root: &Path,
     observation: BashToolObservation<'_>,
     arguments: &[String],
+    input: &CodexHookInput,
 ) -> EntryResult<CodexHookResponse> {
     let (normalized, _) = inline_input_arguments(arguments)?;
     let arguments = normalized.as_slice();
@@ -1029,6 +1034,12 @@ fn issue_case4_bash_admission(
         &binding.executable_path,
         None,
     )?;
+    if operation == "FinalClose" && execution_kind == BashAdmissionExecutionKind::FreshExecution {
+        let records = open_evidence_read_only(context.database_path())?.read_cycle(root.cycle_id)?;
+        if let Some(reason) = project_documents::prepare(root, &records, input, "normal", "정상 완료")? {
+            return Ok(CodexHookResponse::DenyPreTool { reason });
+        }
+    }
     let admission = if execution_kind == BashAdmissionExecutionKind::FreshExecution {
         provisional
     } else {
@@ -1100,6 +1111,7 @@ fn route_case4_bash_pre(
                 project_root,
                 observation,
                 &arguments,
+                input,
             )
             .unwrap_or_else(|error| CodexHookResponse::DenyPreTool {
                 reason: format!("Ody protected Bash admission denied: {error}"),
@@ -1230,7 +1242,7 @@ fn user_prompt_intent(prompt: &str) -> UserPromptIntent {
         > 1
     {
         UserPromptIntent::Ambiguous
-    } else if prompt.trim() == FORMAL_CYCLE_END_MARKER {
+    } else if is_user_termination_prompt(prompt) {
         UserPromptIntent::End
     } else if has_recovery {
         UserPromptIntent::Recovery
@@ -1249,13 +1261,13 @@ fn mismatched_control_prompt(
 ) -> Option<CodexHookResponse> {
     let reason = match (intent, bound_nonterminal_cycle) {
         (Some(UserPromptIntent::Start), true) => format!(
-            "Ody control prompt denied: a nonterminal work cycle is already bound. {FORMAL_CYCLE_PLAN_DECISION_MARKER:?} is only for the same-session Stage 3 plan approval or correction while Waiting(UserApproval, resume_at=UserApproval), and the exact marker {FORMAL_CYCLE_RECOVERY_MARKER:?} anywhere in the prompt requests session handoff. {FORMAL_CYCLE_START_MARKER:?} is only for entry when no active cycle is bound. To terminate, the trimmed entire prompt must equal {FORMAL_CYCLE_END_MARKER:?}"
+            "Ody 제어 입력 거부: 미종료 작업싸이클이 이미 연결되어 있습니다. {FORMAL_CYCLE_PLAN_DECISION_MARKER:?}는 같은 세션의 Stage 3 Waiting(UserApproval, resume_at=UserApproval)에서 계획 승인·정정에만 사용하며, prompt 안의 정확한 {FORMAL_CYCLE_RECOVERY_MARKER:?} 표식은 세션 인계를 요청합니다. {FORMAL_CYCLE_START_MARKER:?}는 활성 싸이클이 연결되지 않았을 때만 접수에 사용합니다. 종료하려면 사용자 prompt에 정확한 {FORMAL_CYCLE_END_MARKER:?} 표식을 포함하세요"
         ),
         (Some(UserPromptIntent::PlanDecision), false) => format!(
-            "Ody plan-decision prompt denied: no bound nonterminal work cycle is waiting for its same-session Stage 3 plan decision. Start a new work cycle with a prompt containing {FORMAL_CYCLE_START_MARKER:?}. {FORMAL_CYCLE_PLAN_DECISION_MARKER:?} does not authorize recovery or general progression. To terminate, the trimmed entire prompt must equal {FORMAL_CYCLE_END_MARKER:?}"
+            "Ody 계획 판정 입력 거부: 같은 세션의 Stage 3 계획 판정을 기다리는 미종료 작업싸이클이 연결되어 있지 않습니다. {FORMAL_CYCLE_START_MARKER:?}를 포함한 prompt로 새 작업싸이클을 시작하세요. {FORMAL_CYCLE_PLAN_DECISION_MARKER:?}는 복구나 일반 진행 권한이 아닙니다. 종료하려면 사용자 prompt에 정확한 {FORMAL_CYCLE_END_MARKER:?} 표식을 포함하세요"
         ),
         (Some(UserPromptIntent::Recovery), false) => format!(
-            "Ody recovery prompt denied: no bound nonterminal work cycle is available for session handoff. Start a new work cycle with a prompt containing {FORMAL_CYCLE_START_MARKER:?}. A session handoff requires a prompt containing the exact marker {FORMAL_CYCLE_RECOVERY_MARKER:?}. To terminate, the trimmed entire prompt must equal {FORMAL_CYCLE_END_MARKER:?}"
+            "Ody 복구 입력 거부: 세션 인계가 가능한 미종료 작업싸이클이 연결되어 있지 않습니다. {FORMAL_CYCLE_START_MARKER:?}를 포함한 prompt로 새 작업싸이클을 시작하세요. 세션 인계에는 정확한 {FORMAL_CYCLE_RECOVERY_MARKER:?} 표식을 포함한 prompt가 필요합니다. 종료하려면 사용자 prompt에 정확한 {FORMAL_CYCLE_END_MARKER:?} 표식을 포함하세요"
         ),
         _ => return None,
     };
@@ -1316,6 +1328,13 @@ fn validate_case4_protected_live(
     )?;
     if execution_kind != admission.execution_kind() {
         return Err("protected admission execution kind changed before its effect".into());
+    }
+    if admission.operation() == "FinalClose" && execution_kind == BashAdmissionExecutionKind::FreshExecution {
+        let records = open_evidence_read_only(context.database_path())?.read_cycle(root.cycle_id)?;
+        project_documents::require_normal_closeout(
+            bootstrap_root, project_root, root.cycle_id, &records,
+            admission.runtime_session_id(), admission.runtime_turn_id(),
+        )?;
     }
     Ok(())
 }
@@ -1685,7 +1704,7 @@ fn setup_project(args: &[String], stdout: &mut impl Write) -> EntryResult<()> {
     );
     writeln!(
         stdout,
-        "{{\"status\":{},\"repository_root\":{},\"bound_cycle_id\":{},\"installation_id\":{},\"stable_gate_path\":{},\"stable_gate_sha256\":{},\"executable_path\":{},\"executable_sha256\":{},\"installed_hooks_sha256\":{},\"configured\":true,\"formal_admission\":\"exact_prompt_contains_작업_시작)\",\"formal_plan_decision\":\"same_session_stage3_waiting_userapproval_prompt_contains_작업_계속)\",\"session_handoff\":\"automatic_first_root_UserPromptSubmit_of_bound_cycle\",\"manual_recovery\":\"prompt_contains_exact_작업_복구)\",\"cycle_end_admission\":\"exact_trimmed_prompt_equals_작업_종료)\",\"fresh_session_required\":{},\"uninstall_required\":true}}",
+        "{{\"status\":{},\"repository_root\":{},\"bound_cycle_id\":{},\"installation_id\":{},\"stable_gate_path\":{},\"stable_gate_sha256\":{},\"executable_path\":{},\"executable_sha256\":{},\"installed_hooks_sha256\":{},\"configured\":true,\"formal_admission\":\"exact_prompt_contains_작업_시작)\",\"formal_plan_decision\":\"same_session_stage3_waiting_userapproval_prompt_contains_작업_계속)\",\"session_handoff\":\"automatic_first_root_UserPromptSubmit_of_bound_cycle\",\"manual_recovery\":\"prompt_contains_exact_작업_복구)\",\"cycle_end_admission\":\"prompt_contains_exact_작업_종료)\",\"fresh_session_required\":{},\"uninstall_required\":true}}",
         json_string(disposition),
         json_string(path_text(bootstrap_root, "BootstrapRoot")?),
         json_optional(receipt.active_cycle_id()),
@@ -1710,7 +1729,7 @@ fn status_project(args: &[String], stdout: &mut impl Write) -> EntryResult<()> {
     let uninstall_required = status.state() != ProjectHookState::Disabled;
     writeln!(
         stdout,
-        "{{\"status\":{},\"repository_root\":{},\"installation_id\":{},\"bound_cycle_id\":{},\"pending_cycle_id\":{},\"bound_cycle_state\":{},\"installed_hooks_sha256\":{},\"stable_gate_path\":{},\"stable_gate_sha256\":{},\"executable_sha256\":{},\"configured\":{},\"formal_admission\":\"exact_prompt_contains_작업_시작)\",\"formal_plan_decision\":\"same_session_stage3_waiting_userapproval_prompt_contains_작업_계속)\",\"session_handoff\":\"automatic_first_root_UserPromptSubmit_of_bound_cycle\",\"manual_recovery\":\"prompt_contains_exact_작업_복구)\",\"cycle_end_admission\":\"exact_trimmed_prompt_equals_작업_종료)\",\"uninstall_required\":{}}}",
+        "{{\"status\":{},\"repository_root\":{},\"installation_id\":{},\"bound_cycle_id\":{},\"pending_cycle_id\":{},\"bound_cycle_state\":{},\"installed_hooks_sha256\":{},\"stable_gate_path\":{},\"stable_gate_sha256\":{},\"executable_sha256\":{},\"configured\":{},\"formal_admission\":\"exact_prompt_contains_작업_시작)\",\"formal_plan_decision\":\"same_session_stage3_waiting_userapproval_prompt_contains_작업_계속)\",\"session_handoff\":\"automatic_first_root_UserPromptSubmit_of_bound_cycle\",\"manual_recovery\":\"prompt_contains_exact_작업_복구)\",\"cycle_end_admission\":\"prompt_contains_exact_작업_종료)\",\"uninstall_required\":{}}}",
         json_string(project_hook_state_name(status.state())),
         json_string(path_text(bootstrap_root, "BootstrapRoot")?),
         json_optional(status.installation_id()),
@@ -1980,7 +1999,7 @@ fn handle_project(
     if ((input.stop().is_some() && trace.is_none())
         || input
             .user_prompt()
-            .is_some_and(|prompt| prompt.prompt().trim() == FORMAL_CYCLE_END_MARKER))
+            .is_some_and(|prompt| is_user_termination_prompt(prompt.prompt())))
         && let Err(error) = activity_trace::observe_unlinked_conversation_receipt(args, &input)
     {
         trace_errors.push(error.to_string());
@@ -2137,8 +2156,32 @@ fn handle_project(
         response = response.with_notice(notice);
     }
     let response = crate::short_term_memory_entrypoint::after_hook(args, &input, response);
-    stdout.write_all(&response.encode(&input)?)?;
+    let encoded = stage_notice::encode(args, &input, &response, trace.as_ref())?;
+    let progress = trace.as_ref().and_then(|trace| {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+        match trace.prepare_progress_report(&input, &response, replayed, now) {
+            Ok(progress) => progress,
+            Err(error) => {
+                eprintln!("Ody 중간보고 문맥 준비 실패; 원래 제어와 도구 결과는 유지합니다: {error}");
+                None
+            }
+        }
+    });
+    let (encoded, progress) = match progress {
+        Some(progress) => match progress.decorate(&encoded) {
+            Ok(decorated) => (decorated, Some(progress)),
+            Err(error) => {
+                eprintln!("Ody 중간보고 문맥 조합 실패; 원래 응답은 유지합니다: {error}");
+                (encoded, None)
+            }
+        },
+        None => (encoded, None),
+    };
+    stdout.write_all(&encoded)?;
     stdout.flush()?;
+    if let Some(progress) = &progress && let Err(error) = progress.acknowledge() {
+        eprintln!("Ody 중간보고 문맥은 출력됐지만 영수증 저장은 실패했습니다: {error}");
+    }
     if let Err(error) = crate::short_term_memory_entrypoint::acknowledge_output(args, &input, &response) {
         eprintln!("Ody memory restore output was written, but its receipt could not be saved: {error}");
     }
@@ -2153,9 +2196,9 @@ fn handle_project_response(
     let user_prompt_intent = input.user_prompt().map(|prompt| user_prompt_intent(prompt.prompt()));
     if input.session_start().is_some() {
         return Ok(active_session_notice(args).unwrap_or_else(|error| {
-            CodexHookResponse::Continue.with_notice(format!(
+            CodexHookResponse::Continue.with_notice(stage_notice::with_label(&format!(
                 "Ody 시작 상태를 확인하지 못했습니다: {error}. 작업싸이클을 자동 재개하지 않습니다. 기존 연결을 확인한 뒤 수동 복구 {FORMAL_CYCLE_RECOVERY_MARKER} 또는 종료 {FORMAL_CYCLE_END_MARKER}를 선택하세요."
-            ))
+            ), "Stage 확인 불가"))
         }));
     }
     if input.is_observation_only() {
@@ -2164,7 +2207,7 @@ fn handle_project_response(
     if user_prompt_intent == Some(UserPromptIntent::Ambiguous) {
         let response = CodexHookResponse::Block {
             reason: format!(
-                "Ody control prompt denied: one prompt cannot contain more than one of {FORMAL_CYCLE_START_MARKER:?}, {FORMAL_CYCLE_PLAN_DECISION_MARKER:?}, {FORMAL_CYCLE_RECOVERY_MARKER:?}, and {FORMAL_CYCLE_END_MARKER:?}. Recovery accepts its exact marker within the prompt; termination requires its exact trimmed whole-prompt marker."
+                "Ody 제어 입력 거부: 한 prompt에는 {FORMAL_CYCLE_START_MARKER:?}, {FORMAL_CYCLE_PLAN_DECISION_MARKER:?}, {FORMAL_CYCLE_RECOVERY_MARKER:?}, {FORMAL_CYCLE_END_MARKER:?} 중 둘 이상을 포함할 수 없습니다. 복구·종료는 충돌하는 제어 표식이 없으면 사용자 prompt 어디에든 정확한 표식을 포함할 수 있습니다."
             ),
         };
         return Ok(response);
@@ -2257,16 +2300,14 @@ fn handle_project_response(
                     if same_root_turn_pre_tool_after_final_close(
                         input, snapshot.state().view(), snapshot.records().last().map(|record| record.source()),
                     ) {
-                        return Ok(CodexHookResponse::DenyPreTool {
-                            reason: "Ody project hook denied: PreToolUse arrived after durable FinalClose for the same root runtime turn".to_owned(),
-                        });
+                        return Ok(final_close_pre_tool_denial());
                     }
                 }
             }
             return Ok(CodexHookResponse::Continue);
         }
         if let ProjectHookAssociation::Bound(cycle_id) = &association {
-            if let Some(response) = product_effect::root_document_or_dialogue(
+            if let Some(response) = product_effect::root_case_or_dialogue(
                 input, bootstrap_root, project_root, cycle_id,
             )? {
                 return Ok(response);
@@ -2312,6 +2353,17 @@ fn handle_project_response(
             (arguments.first().map(String::as_str) == executable.to_str()
                 && crate::short_term_memory_entrypoint::is_command(&arguments)).then_some(arguments)
         });
+        let document_command = input.bash_pre_tool().and_then(|bash| {
+            let arguments = parse_single_shell_command(bash.command()).ok()?;
+            let executable = current_hook_executable().ok()?;
+            (arguments.first().map(String::as_str) == executable.to_str()
+                && project_documents::is_command(&arguments)).then_some(arguments)
+        });
+        if document_command.is_some() && !matches!(&association, ProjectHookAssociation::Bound(_)) {
+            return Ok(CodexHookResponse::DenyPreTool {
+                reason: "project-docs에는 진행 중인 프로젝트 문서 마감이 필요합니다; Ody 유지보수는 프로젝트 쓰기 권한을 부여하지 않습니다".into(),
+            });
+        }
         if let Some(arguments) = &memory_command {
             if input.observed_runtime_agent_id().is_some()
                 || !crate::short_term_memory_entrypoint::actor_command_matches(arguments, bootstrap_root, input.runtime_session_id())
@@ -2339,7 +2391,7 @@ fn handle_project_response(
                                 }
                     })
             })
-        }) || memory_command.is_some() || code_command.is_some();
+        }) || memory_command.is_some() || code_command.is_some() || document_command.is_some();
         let scope_denial = if !ody_control || matches!(&association, ProjectHookAssociation::Unbound)
             && input.observed_runtime_agent_id().is_some()
         {
@@ -2430,7 +2482,16 @@ fn handle_project_response(
                     });
                 }
                 validate_resolved_context_roots(&context, bootstrap_root, project_root)?;
+                let document_root = RootContext {
+                    cycle_id: context.cycle_id(), bootstrap_root: path_text(bootstrap_root, "BootstrapRoot")?,
+                    project_root: path_text(project_root, "ProjectRoot")?, logical_id: context.root_logical_agent_id(),
+                };
+                let document_boundary = input.stop().is_some() || document_command.is_some()
+                    || known_product_effect || matches!(&bash_pre_guard, Case4BashPreGuard::BoundMutation);
+                let has_document_closeout = document_boundary
+                    && project_documents::pending(&document_root, initial_snapshot.records(), input)?.is_some();
                 let needs_root_attachment = !state.is_terminal()
+                    && !has_document_closeout
                     && input.is_pre_tool_use()
                     && input.observed_runtime_agent_id().is_none()
                     && context.runtime_session_id() == Some(input.runtime_session_id())
@@ -2489,10 +2550,7 @@ fn handle_project_response(
                     state.view(),
                     records.last().map(|record| record.source()),
                 ) {
-                    return Ok(CodexHookResponse::DenyPreTool {
-                        reason: "Ody project hook denied: PreToolUse arrived after durable FinalClose for the same root runtime turn"
-                            .to_owned(),
-                    });
+                    return Ok(final_close_pre_tool_denial());
                 }
                 let bound_root = RootContext {
                     cycle_id: context.cycle_id(),
@@ -2500,6 +2558,19 @@ fn handle_project_response(
                     project_root: path_text(project_root, "ProjectRoot")?,
                     logical_id: context.root_logical_agent_id(),
                 };
+                if let Some(response) = project_documents::pre(
+                    &bound_root, records, input, document_command.as_deref(),
+                )? {
+                    return Ok(response);
+                }
+                if input.stop().is_some()
+                    && let Some(outcome) = project_documents::resume_stop(&context, &bound_root, input)?
+                {
+                    release_terminal_cycle_after_stop(
+                        &manager, installation_id, &context, input, &bound_root, outcome.release_authority(),
+                    )?;
+                    return Ok(outcome.into_response());
+                }
                 if input.subagent_start().is_some() {
                     return reconcile_delegated_event(
                         context.database_path(),
@@ -2720,10 +2791,6 @@ fn handle_project_response(
                     project_root: path_text(project_root, "ProjectRoot")?,
                     logical_id: prior.root_logical_agent_id(),
                 };
-                if !termination::explicit_end_authorized(prior.database_path(), &prior_root)? {
-                    return association_failure_response(input,
-                        "Ody 기존 싸이클의 명시적 종료 입력이 없어 예약된 다음 싸이클로 전환할 수 없습니다.".to_owned());
-                }
                 require_terminal_bound_for_next_cycle(
                     prior_root.bootstrap_root, prior.database_path(), prior_root.project_root,
                     prior_root.cycle_id, prior_root.logical_id, input.runtime_session_id(),
@@ -2750,11 +2817,6 @@ fn handle_project_response(
             if reconcile_exact_formal_prompt_replay(&input, context.database_path(), &replay_root)?
             {
                 return next_operation_response(context.database_path(), &replay_root).map(CodexHookResponse::without_notice);
-            }
-            if !termination::explicit_end_authorized(context.database_path(), &replay_root)? {
-                return Ok(CodexHookResponse::Block {
-                    reason: format!("Ody 작업싸이클은 종료 키워드 {FORMAL_CYCLE_END_MARKER} 전까지 유지됩니다. 완료된 싸이클을 새 시작 입력으로 교체할 수 없습니다."),
-                });
             }
             require_terminal_bound_for_next_cycle(
                 replay_root.bootstrap_root,
@@ -2844,6 +2906,7 @@ fn handle_project_response(
             let recovered = recover_returns::inspect(context.database_path(), &root, true)
                 .unwrap_or_else(|error| recover_returns::RecoveryInspection {
                     notice: format!("반환 원문 복구 검사 실패: {error}"), failed: true,
+                    approval_wait_head: None,
                 });
             let outcome = terminal::route_stop_after_recovery(
                 &input,
@@ -2925,13 +2988,13 @@ fn handle_project_response(
             } else if user_prompt_intent == Some(UserPromptIntent::PlanDecision) {
                 Ok(CodexHookResponse::Block {
                     reason: format!(
-                        "Ody plan-decision prompt denied: {FORMAL_CYCLE_PLAN_DECISION_MARKER:?} is only for the same-session Stage 3 Waiting(UserApproval, resume_at=UserApproval) boundary; it does not authorize blocked-state recovery. A supported new-formal-root handoff requires a prompt containing the exact marker {FORMAL_CYCLE_RECOVERY_MARKER:?}. To terminate, the trimmed entire prompt must equal {FORMAL_CYCLE_END_MARKER:?}"
+                        "Ody 계획 판정 입력 거부: {FORMAL_CYCLE_PLAN_DECISION_MARKER:?}는 같은 세션의 Stage 3 Waiting(UserApproval, resume_at=UserApproval) 경계 전용이며 차단 상태의 복구 권한이 아닙니다. 지원되는 새 formal root 인계에는 정확한 {FORMAL_CYCLE_RECOVERY_MARKER:?} 표식을 포함한 prompt가 필요합니다. 종료하려면 사용자 prompt에 정확한 {FORMAL_CYCLE_END_MARKER:?} 표식을 포함하세요"
                     ),
                 })
             } else if user_prompt_intent == Some(UserPromptIntent::Recovery) {
                 Ok(CodexHookResponse::Block {
                     reason: format!(
-                        "Ody recovery prompt denied: this blocked work cycle does not expose an exact supported new-formal-root handoff at the current boundary. Recovery requires a new formal-root (session, turn) pair and a prompt containing the exact marker {FORMAL_CYCLE_RECOVERY_MARKER:?}. To terminate, the trimmed entire prompt must equal {FORMAL_CYCLE_END_MARKER:?}"
+                        "Ody 복구 입력 거부: 이 차단된 작업싸이클은 현재 경계에서 정확히 지원되는 새 formal root 인계를 제공하지 않습니다. 복구에는 새 formal root (session, turn) 쌍과 정확한 {FORMAL_CYCLE_RECOVERY_MARKER:?} 표식을 포함한 prompt가 필요합니다. 종료하려면 사용자 prompt에 정확한 {FORMAL_CYCLE_END_MARKER:?} 표식을 포함하세요"
                     ),
                 })
             } else {
@@ -3022,20 +3085,22 @@ fn active_session_notice(args: &[String]) -> EntryResult<CodexHookResponse> {
     let manager = ProjectCodexHookManager::new(bootstrap.as_path())?;
     let installation = options.required_non_blank("installation-id")?;
     if manager.cached_command_is_exactly_disabled(installation)? {
-        return Ok(CodexHookResponse::Continue.with_notice(
+        return Ok(CodexHookResponse::Continue.with_notice(stage_notice::with_label(
             "Ody 훅이 비활성화되어 작업싸이클 상태를 확인하지 않았습니다. 기존 연결 상태를 확인하기 전에는 작업싸이클을 자동 재개하지 마세요.",
-        ));
+            "비활성 · Stage 미조회",
+        )));
     }
     let (cycle, pending) = match manager.resolve_installed_association(installation)? {
         ProjectHookAssociation::Unbound => {
-            return Ok(CodexHookResponse::Continue.with_notice(
+            return Ok(CodexHookResponse::Continue.with_notice(stage_notice::with_label(
                 "일반모드(Ody 유지보수)입니다. 현재 연결된 작업싸이클이 없습니다. Ody 영역을 읽고 수정할 수 있으며 project/는 읽기만 허용합니다. 프로젝트의 쓰기·실행·검사·빌드·설치는 허용하지 않습니다.",
-            ));
+                "일반 모드",
+            )));
         }
         ProjectHookAssociation::Pending(cycle) => {
-            return Ok(CodexHookResponse::Continue.with_notice(format!(
+            return Ok(CodexHookResponse::Continue.with_notice(stage_notice::with_label(&format!(
                 "Ody 작업싸이클 {cycle}의 시작 준비가 완료되지 않았습니다. 작업 설명을 아직 확인할 수 없으며 자동 재개하지 않습니다. 기존 시작 입력과 저장 상태를 확인하세요."
-            )));
+            ), "시작 대기")));
         }
         ProjectHookAssociation::Bound(cycle) => (cycle, String::new()),
         ProjectHookAssociation::TerminalPending {
@@ -3086,35 +3151,24 @@ fn active_session_notice(args: &[String]) -> EntryResult<CodexHookResponse> {
                 stage.number(),
             )
     };
-    Ok(CodexHookResponse::Continue.with_notice(format!(
+    Ok(CodexHookResponse::Continue.with_notice(stage_notice::with_label(&format!(
         "{status} 작업: {}.{pending}",
         cycle_request_summary(snapshot.records()),
-    )))
+    ), &stage_notice::state_label(state))))
 }
 
 fn suspended_cycle_notice(cycle: &str, state: CycleState) -> Option<String> {
-    matches!(
-        state.view(),
-        CycleStateView::Blocked(_)
-            | CycleStateView::InterruptHandoffPending(_)
-            | CycleStateView::InterruptedHandoffComplete
-    ).then(|| format!(
-        "Ody 작업싸이클 {cycle}은 진행이 중지된 상태입니다. 자동으로 연결하거나 재개하지 않습니다. 수동 복구 {FORMAL_CYCLE_RECOVERY_MARKER} 또는 종료 {FORMAL_CYCLE_END_MARKER}를 선택하세요. 선택 전에는 기존 상태와 제한을 유지합니다."
-    ))
+    match state.view() {
+        CycleStateView::Blocked(_) => Some(format!(
+            "Ody 작업싸이클 {cycle}은 오류로 진행이 중지된 상태이며 자동으로 연결하거나 재개하지 않습니다. 기본은 Stage10까지 완료하는 것입니다. 치명적 오류로 진행·허용된 복구가 불가능한데 완료 원칙 때문에 같은 실패만 무익하게 반복하게 되는 경우에는 강제 종료하고, 실제 오류·복구 결과·보존한 작업·남은 일을 사용자에게 보고하며 현재 root가 ody_doc/03_defects_and_cases.md에 문제·관측 근거를 추가하세요. 예외를 입증하려고 불필요한 반복이나 대기 시간을 채우지 마세요. 이 예외 판단과 실제 root Stop 뒤 정식 미완료 종료·이력 결속·연결 해제를 구분하고, 기록이나 종료 처리도 막히면 가능한 근거와 미완료를 보존해 알리세요. 실제 해제 전에는 해제 완료로 표시하지 마세요. Stop이 도착하지 않은 기존 연결에는 수동 복구 {FORMAL_CYCLE_RECOVERY_MARKER} 또는 종료 {FORMAL_CYCLE_END_MARKER}도 사용할 수 있습니다.")),
+        CycleStateView::InterruptHandoffPending(_) | CycleStateView::InterruptedHandoffComplete => Some(format!(
+            "Ody 작업싸이클 {cycle}은 중단 인계 상태입니다. 수동 복구 {FORMAL_CYCLE_RECOVERY_MARKER} 또는 종료 {FORMAL_CYCLE_END_MARKER}를 선택하기 전에는 기존 상태와 제한을 유지합니다.")),
+        _ => None,
+    }
 }
 
-fn terminal_cycle_notice(database: &Path, root: &RootContext<'_>) -> EntryResult<String> {
-    if termination::explicit_end_authorized(database, root)? {
-        Ok(format!(
-            "Ody {}의 사용자 종료 입력은 이미 저장되어 있습니다. 종료 이력 연결 또는 연결 해제 처리가 남아 있어 현재 제한이 유지됩니다. 저장된 종료 근거로 남은 처리를 복구해야 하며 종료 키워드를 다시 요구하지 마세요.",
-            root.cycle_id
-        ))
-    } else {
-        Ok(format!(
-            "Ody 작업싸이클 모드: 이전 싸이클 {}의 완료 후 종료 대기 상태입니다. 현재 요청의 완료를 뜻하지 않습니다. 명시적 종료 전까지 기존 연결·감시·제한이 유지됩니다. 종료하려면 사용자 종료 키워드 {FORMAL_CYCLE_END_MARKER}가 필요합니다. 새 유지보수 요청과 이 이전 싸이클의 연결 상태를 구분해 설명하세요.",
-            root.cycle_id
-        ))
-    }
+fn terminal_cycle_notice(_database: &Path, root: &RootContext<'_>) -> EntryResult<String> {
+    Ok(format!("Ody 작업싸이클 {}의 종료 기록은 저장되어 있으며 실제 root Stop의 종료 이력 결속·자동 연결 해제가 남아 있습니다. 종료 키워드를 다시 요구하거나 완료한 Stage를 재실행하지 마세요. 저장된 근거로 남은 종료 처리를 확인하세요.", root.cycle_id))
 }
 
 fn cycle_request_summary(records: &[StoredCanonicalSource]) -> String {
@@ -3215,6 +3269,11 @@ fn casual_recovery_notice(
         return Err("automatic continuation requires exact recovery and compact continuity".into());
     }
     let state = recovered.state();
+    if let Some(response) = project_documents::continue_on_prompt(
+        &root, &context, input, installation_id,
+    )? {
+        return Ok(response);
+    }
     if let Some(context) = suspended_cycle_notice(context.cycle_id(), state) {
         return Ok(CodexHookResponse::AddUserPromptContext { context });
     }
@@ -3326,15 +3385,7 @@ fn recover_case5_terminal_association(
         context.root_logical_agent_id(),
         stop.session_id(),
     )?;
-    let root = RootContext {
-        bootstrap_root: &bootstrap_root,
-        project_root,
-        cycle_id: context.cycle_id(),
-        logical_id: context.root_logical_agent_id(),
-    };
-    if termination::explicit_end_authorized(context.database_path(), &root)? {
-        manager.release_terminal_cycle(installation_id, context.cycle_id())?;
-    }
+    manager.release_terminal_cycle(installation_id, context.cycle_id())?;
     Ok(())
 }
 
@@ -3382,9 +3433,6 @@ fn release_terminal_cycle_after_stop(
     match release_authority {
         None => return Ok(()),
         Some(StopReleaseAuthority::FinalClose) => {
-            if !termination::explicit_end_authorized(context.database_path(), root)? {
-                return Ok(());
-            }
             require_terminal_bound_for_next_cycle(
                 root.bootstrap_root,
                 context.database_path(),
@@ -3682,6 +3730,17 @@ fn terminal_stop_bypasses_root_turn_filter(
         )
 }
 
+fn final_close_pre_tool_denial() -> CodexHookResponse {
+    CodexHookResponse::DenyPreTool {
+        reason: format!(
+            "Ody 프로젝트 훅 거부: 같은 root runtime turn의 영속 FinalClose 뒤에 PreToolUse가 도착했습니다. \
+             FinalClose는 종료 상태이며 새 turn이나 ‘계속’ 입력으로 재개되지 않습니다. \
+             확정된 최종 응답을 전달하고 실제 root Stop의 종료 결속·연결 해제를 따르세요. \
+             해제 후 Ody 유지보수는 현재 승인 안에서, 새 제품 변경은 {FORMAL_CYCLE_START_MARKER} 접수 후 처리하세요."
+        ),
+    }
+}
+
 fn same_root_turn_pre_tool_after_final_close(
     input: &CodexHookInput,
     state_view: CycleStateView,
@@ -3948,7 +4007,7 @@ fn stored_source_is_root_control_turn(records: &[StoredCanonicalSource], positio
     };
     let Ok(input) = CodexHookInput::parse(evidence.exact_user_request()) else { return false };
     let Some(prompt) = input.user_prompt() else { return false };
-    prompt.prompt().trim() == FORMAL_CYCLE_END_MARKER
+    is_user_termination_prompt(prompt.prompt())
         && record.source().runtime().runtime_session_ref().value() == Some(prompt.session_id())
         && record.source().runtime().runtime_turn_ref().value() == Some(prompt.turn_id())
 }
@@ -4464,7 +4523,7 @@ fn next_operation_response(
     let store = ody_evidence_db::CanonicalEvidenceStoreFactory.open_read_only(database)?;
     let contract = NextOperationService::new(store).inspect(root.cycle_id)?;
     let contract = constrain_next_operation(contract, Path::new(root.bootstrap_root), database)?;
-    let context = render_next_operation(
+    let mut context = render_next_operation(
         &contract,
         RenderContext {
             executable: path_text(&executable, "current executable")?,
@@ -4472,6 +4531,20 @@ fn next_operation_response(
             repository_root: Some(root.bootstrap_root),
         },
     )?;
+    if contract.current_stage() == Some(CanonicalStage::UserRequest) {
+        let records = open_evidence_read_only(database)?.read_cycle(root.cycle_id)?;
+        if let Some(input) = records.iter().find(|record|
+            record.source().kind() == CanonicalSourceKind::UserBoundary
+                && record.source().stage() == CanonicalStage::UserRequest)
+            .and_then(|record| CodexHookInput::parse(record.source().payload()).ok())
+        {
+            let mut rendered: serde_json::Value = serde_json::from_str(&context)?;
+            rendered["project_documents"] = serde_json::json!({
+                "context":project_documents::start_context(root, &input)?,
+            });
+            context = rendered.to_string();
+        }
+    }
     Ok(CodexHookResponse::AddUserPromptContext { context })
 }
 
@@ -4526,13 +4599,16 @@ fn constrain_next_operation_except(
 
 fn stage_work_name(stage: CanonicalStage) -> &'static str {
     match stage {
+        CanonicalStage::UserRequest => "요청 접수",
+        CanonicalStage::OrchestraPlan => "전체 계획",
+        CanonicalStage::UserApproval => "계획 승인",
         CanonicalStage::ImplementationPlanning => "구체 계획",
         CanonicalStage::Implementation => "구현",
         CanonicalStage::Review => "검수",
         CanonicalStage::Correction => "수정",
         CanonicalStage::Verification => "검사",
         CanonicalStage::ReportClose => "보고",
-        _ => "오케스트라",
+        CanonicalStage::FinalReport => "최종 전달",
     }
 }
 
@@ -5957,12 +6033,11 @@ fn route_user_prompt(
             open_control(database)?.capture_plan_decision(root.cycle_id, &source)?;
         }
     }
-    next_operation_response(database, root).map(|response| {
-        response.with_notice(match boundary {
+    let response = next_operation_response(database, root)?;
+    Ok(response.with_notice(match boundary {
             UserPromptBoundary::FirstRequest => "정식 요청 채택",
             UserPromptBoundary::PlanDecision => "Stage 3 사용자 계획 응답 기록",
-        })
-    })
+        }))
 }
 
 fn latest_stage3_plan_wait(

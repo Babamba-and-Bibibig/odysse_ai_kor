@@ -8,6 +8,9 @@ mod case13;
 mod case14;
 mod case15;
 mod case16;
+mod case18;
+mod project_documents;
+mod progress_report;
 
 #[test]
 fn case17_project_prefix_reports_the_formal_control_contract() {
@@ -36,6 +39,7 @@ mod denial_trace;
 mod initial_review;
 mod omission_report;
 mod runtime_recovery;
+mod user_input_contract;
 use initial_review::case15_review_initial;
 use std::io::{Cursor, Write as _};
 use std::num::NonZeroU64;
@@ -582,62 +586,6 @@ fn case4_run_hook(
     serde_json::from_slice(&output).unwrap()
 }
 
-fn case4_rewrite_plan(
-    fixture: &WaitingRecoveryFixture,
-    installed_executable: &Path,
-    command: &str,
-    tool_use_id: &str,
-) -> serde_json::Value {
-    let response = case4_run_hook(
-        fixture,
-        installed_executable,
-        serde_json::json!({
-            "session_id": "session-old",
-            "turn_id": "turn-old",
-            "hook_event_name": "PreToolUse",
-            "tool_name": "Bash",
-            "tool_input": {
-                "command": command,
-                "description": "Case 4 exact plan",
-                "timeout_ms": 300_000,
-            },
-            "tool_use_id": tool_use_id,
-        }),
-    );
-    assert_eq!(
-        response["hookSpecificOutput"]["permissionDecision"], "allow",
-        "unexpected Case 4 PreToolUse response: {response}"
-    );
-    response["hookSpecificOutput"]["updatedInput"].clone()
-}
-
-fn case4_reconcile_plan_post(
-    fixture: &WaitingRecoveryFixture,
-    installed_executable: &Path,
-    updated_input: serde_json::Value,
-    tool_use_id: &str,
-    notice: Option<&str>,
-) {
-    let response = case4_run_hook(
-        fixture,
-        installed_executable,
-        serde_json::json!({
-            "session_id": "session-old",
-            "turn_id": "turn-old",
-            "hook_event_name": "PostToolUse",
-            "tool_name": "Bash",
-            "tool_input": updated_input,
-            "tool_response": {"exit_code": 0},
-            "tool_use_id": tool_use_id,
-        }),
-    );
-    let expected = notice.map_or_else(
-        || serde_json::json!({}),
-        |notice| serde_json::json!({"systemMessage":format!("[Ody] {notice}")}),
-    );
-    assert_eq!(response, expected);
-}
-
 #[test]
 fn post_failure_preserves_original_command_error_and_retry_ban() {
     use ody_project_system::codex_hook::{
@@ -776,193 +724,6 @@ fn case4_admission_state_count(fixture: &WaitingRecoveryFixture, suffix: &str) -
         .filter_map(Result::ok)
         .filter(|entry| entry.file_name().to_string_lossy().ends_with(suffix))
         .count()
-}
-
-#[test]
-fn case4_live_plan_rewrite_executes_once_rejects_bad_stdin_and_replays_exactly() {
-    let directory = TestDirectory::new();
-    let current_test_executable = fs::canonicalize(std::env::current_exe().unwrap()).unwrap();
-    let fixture = seed_recovery_fixture_with_source_executable(
-        &directory.0,
-        "case4-live-plan",
-        &"a4".repeat(32),
-        RecoveryFixtureState::OrchestraPlan,
-        Some(&current_test_executable),
-    );
-    let manager = ProjectCodexHookManager::new(&fixture.bootstrap_root).unwrap();
-    let installed = manager.resolve_dispatch_target().unwrap().executable_path().to_path_buf();
-    let payload = b"Case 4 exact plan\n";
-    let arguments = case4_plan_argv(&fixture, &installed, payload);
-    let command = encode_single_shell_command(&arguments).unwrap();
-    let records_before = case4_record_count(&fixture);
-    let mut stale = arguments.clone();
-    for (flag, value) in
-        [("--snapshot-head-order", "0".to_owned()), ("--snapshot-head-hash", "00".repeat(32))]
-    {
-        let slot = stale.iter().position(|arg| arg == flag).unwrap() + 1;
-        stale[slot] = value;
-    }
-    let stale = case4_run_hook(
-        &fixture,
-        &installed,
-        serde_json::json!({
-            "session_id":"session-old", "turn_id":"turn-old", "hook_event_name":"PreToolUse",
-            "tool_name":"Bash", "tool_use_id":"stale-head",
-            "tool_input":{"command":encode_single_shell_command(&stale).unwrap()}
-        }),
-    );
-    assert_eq!(stale["hookSpecificOutput"]["permissionDecision"], "deny");
-    let reason = stale["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap();
-    assert!(reason.contains("head=0") && reason.contains(&format!("head={records_before}")));
-    assert!(reason.contains("snapshot_order") && reason.contains("snapshot_hash"));
-    assert!(!reason.contains(std::str::from_utf8(payload).unwrap()));
-    assert_eq!(case4_record_count(&fixture), records_before);
-    assert!(!fixture.bootstrap_root.join(".xavi/cycles/cycle-1/bash-admissions").exists());
-    let stale_turn = case4_run_hook(
-        &fixture,
-        &installed,
-        serde_json::json!({
-            "session_id": "session-old",
-            "turn_id": "turn-stale",
-            "hook_event_name": "PreToolUse",
-            "tool_name": "Bash",
-            "tool_input": {"command": command.clone()},
-            "tool_use_id": "tool-case4-stale-turn",
-        }),
-    );
-    assert_eq!(stale_turn["hookSpecificOutput"]["permissionDecision"], "deny");
-    assert_eq!(case4_record_count(&fixture), records_before);
-    assert!(!fixture.bootstrap_root.join(".xavi/cycles/cycle-1/bash-admissions").exists());
-    for (case, unrelated_command) in [
-        format!("cd -- '{}' && pwd", fixture.project_root.display()),
-        format!(
-            "'{}' cycle status --db '{}' --cycle-id cycle-1",
-            installed.display(),
-            fixture.canonical.display(),
-        ),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let response = case4_run_hook(
-            &fixture,
-            &installed,
-            serde_json::json!({
-                "session_id": "session-old",
-                "turn_id": "turn-old",
-                "hook_event_name": "PreToolUse",
-                "tool_name": "Bash",
-                "tool_input": {"command": unrelated_command},
-                "tool_use_id": format!("tool-case4-unrelated-{case}"),
-            }),
-        );
-        assert_eq!(response, serde_json::json!({}));
-        assert_eq!(case4_record_count(&fixture), records_before);
-        assert!(!fixture.bootstrap_root.join(".xavi/cycles/cycle-1/bash-admissions").exists());
-    }
-
-    let rejected_input = case4_rewrite_plan(&fixture, &installed, &command, "tool-case4-short");
-    let rejected_argv = parse_single_shell_command(
-        rejected_input["command"].as_str().expect("rewritten command should be text"),
-    )
-    .unwrap();
-    let rejected = with_test_hook_executable(&installed, || {
-        run_protected_cycle_with_io(
-            &rejected_argv[2..],
-            &mut Cursor::new(&payload[..payload.len() - 1]),
-        )
-    })
-    .unwrap_err();
-    assert!(rejected.to_string().contains("PreEffectRejected"));
-    assert_eq!(case4_record_count(&fixture), records_before);
-    case4_reconcile_plan_post(
-        &fixture,
-        &installed,
-        rejected_input,
-        "tool-case4-short",
-        Some("보호 명령 실행 전 거부 확인"),
-    );
-    assert_eq!(case4_admission_state_count(&fixture, ".pre-effect-rejected.json"), 1);
-
-    let fresh_input = case4_rewrite_plan(&fixture, &installed, &command, "tool-case4-fresh");
-    let fresh_argv = parse_single_shell_command(fresh_input["command"].as_str().unwrap()).unwrap();
-    let mut child = Command::new(&installed)
-        .args([
-            "--exact",
-            "codex_hook_entrypoint::tests::case4_protected_process_child",
-            "--nocapture",
-        ])
-        .env(
-            "ODY_TEST_CASE4_PROTECTED_ARGS_JSON",
-            serde_json::to_string(&fresh_argv[2..]).unwrap(),
-        )
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child.stdin.take().unwrap().write_all(payload).unwrap();
-    let output = child.wait_with_output().unwrap();
-    assert!(
-        output.status.success(),
-        "protected child failed\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
-    );
-    let partial_post = CodexHookInput::parse(
-        serde_json::to_vec(&serde_json::json!({
-            "session_id": "session-old", "turn_id": "turn-old",
-            "hook_event_name": "PostToolUse", "tool_name": "Bash",
-            "tool_input": fresh_input, "tool_response": {"exit_code": 0},
-            "tool_use_id": "tool-case4-fresh",
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    with_test_hook_executable(&installed, || {
-        let trace = super::activity_trace::ActivityTrace::resolve(
-            &[
-                "--repo-root".into(),
-                fixture.bootstrap_root.to_str().unwrap().into(),
-                "--installation-id".into(),
-                fixture.installation_id.clone(),
-            ],
-            &partial_post,
-        )
-        .unwrap()
-        .unwrap();
-        trace.observe_tool(&partial_post).unwrap();
-    });
-    case4_reconcile_plan_post(
-        &fixture,
-        &installed,
-        fresh_input.clone(),
-        "tool-case4-fresh",
-        Some("명령 실행 결과 확인"),
-    );
-    case4_reconcile_plan_post(&fixture, &installed, fresh_input, "tool-case4-fresh", None);
-    assert_eq!(case4_record_count(&fixture), records_before + 1);
-    assert_eq!(case4_admission_state_count(&fixture, ".fresh.json"), 1);
-
-    let replay_input = case4_rewrite_plan(&fixture, &installed, &command, "tool-case4-replay");
-    let replay_argv =
-        parse_single_shell_command(replay_input["command"].as_str().unwrap()).unwrap();
-    with_test_hook_executable(&installed, || {
-        run_protected_cycle_with_io(&replay_argv[2..], &mut Cursor::new(payload))
-    })
-    .unwrap();
-    case4_reconcile_plan_post(&fixture, &installed, replay_input, "tool-case4-replay", None);
-    assert_eq!(case4_record_count(&fixture), records_before + 1);
-    assert_eq!(case4_admission_state_count(&fixture, ".replay.json"), 1);
-}
-
-#[test]
-fn case4_protected_process_child() {
-    let Ok(encoded) = std::env::var("ODY_TEST_CASE4_PROTECTED_ARGS_JSON") else {
-        return;
-    };
-    let arguments: Vec<String> = serde_json::from_str(&encoded).unwrap();
-    super::run_protected_cycle(&arguments).unwrap();
 }
 
 fn case20_final_close_source(
@@ -1915,6 +1676,10 @@ fn session_start_returns_before_options_or_database_paths_are_read() {
     run_with_io(&["handle-project".to_owned()], &mut input, &mut output).unwrap();
 
     assert_continue_response(&output, raw);
+    let response: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    let notice = response["systemMessage"].as_str().unwrap();
+    assert!(notice.contains("현재 단계: Stage 확인 불가"), "{notice}");
+    assert_eq!(notice.matches("현재 단계:").count(), 1);
 }
 
 #[test]
@@ -2557,7 +2322,12 @@ fn case8_waiting_cycle_automatically_continues_across_sessions() {
     for source in ["startup", "resume", "compact", "clear", "unknown"] {
         let start = serde_json::to_vec(&serde_json::json!({"session_id":"session-new", "hook_event_name":"SessionStart", "source":source})).unwrap();
         let response = run_waiting_recovery_prompt(&fixture, &start);
-        assert!(String::from_utf8(response).unwrap().contains("cycle-1"));
+        let response: serde_json::Value = serde_json::from_slice(&response).unwrap();
+        let notice = response["systemMessage"].as_str().unwrap();
+        assert!(notice.contains("cycle-1"));
+        assert!(notice.contains("현재 단계: Stage 3/10 · 계획 승인"), "{notice}");
+        assert!(!notice.contains("Stage 미조회"), "{notice}");
+        assert_eq!(notice.matches("현재 단계:").count(), 1);
         run_waiting_recovery_prompt(&fixture, &different_session);
         assert_eq!(c18_snapshot(&fixture.canonical), after_auto);
     }
@@ -2691,7 +2461,12 @@ fn case8_completed_cycle_release_requires_actual_end_bound_to_frozen_head() {
         logical_id: "orchestra",
     };
     assert!(!termination::completed_cycle_end_authorized(&root, &final_close).unwrap());
-    for prompt in ["완료했습니다", "복구해서 이어서 진행", "종료 키워드를 쓰지 않았습니다"]
+    for prompt in [
+        "완료했습니다", "복구해서 이어서 진행", "종료 키워드를 쓰지 않았습니다",
+        "작업_시작) 그리고 작업_종료)",
+        "작업_계속) 그리고 작업_종료)",
+        "작업_복구) 그리고 작업_종료)",
+    ]
     {
         let input = CodexHookInput::parse(serde_json::to_vec(&serde_json::json!({
             "session_id":"new-session", "turn_id":"end-turn", "hook_event_name":"UserPromptSubmit", "prompt":prompt
@@ -2699,8 +2474,14 @@ fn case8_completed_cycle_release_requires_actual_end_bound_to_frozen_head() {
         assert!(termination::retain_completed_cycle_end(&root, &final_close, &input).is_err());
         assert!(!termination::completed_cycle_end_authorized(&root, &final_close).unwrap());
     }
+    let child = CodexHookInput::parse(serde_json::to_vec(&serde_json::json!({
+        "session_id":"new-session", "turn_id":"end-turn", "hook_event_name":"UserPromptSubmit",
+        "agent_id":"child", "prompt":"종료하자 작업_종료) 후속 요청"
+    })).unwrap()).unwrap();
+    assert!(termination::retain_completed_cycle_end(&root, &final_close, &child).is_err());
     let input = CodexHookInput::parse(serde_json::to_vec(&serde_json::json!({
-        "session_id":"new-session", "turn_id":"end-turn", "hook_event_name":"UserPromptSubmit", "prompt":FORMAL_CYCLE_END_MARKER
+        "session_id":"new-session", "turn_id":"end-turn", "hook_event_name":"UserPromptSubmit",
+        "prompt":"그래 그럼 작업싸이클은 종료할께 종료하면 이어서 문서 수정작업 해줘, 작업_종료)"
     })).unwrap()).unwrap();
     termination::retain_completed_cycle_end(&root, &final_close, &input).unwrap();
     assert!(termination::completed_cycle_end_authorized(&root, &final_close).unwrap());
@@ -2751,7 +2532,7 @@ fn cross_session_user_termination_from_stage2_waiting_preserves_current_attempt(
         "session_id": "session-new",
         "turn_id": "turn-user-termination-new-session",
         "hook_event_name": "UserPromptSubmit",
-        "prompt": FORMAL_CYCLE_END_MARKER,
+        "prompt": "현재 결과를 보존해. 작업_종료) 이어서 문서를 수정해줘.",
     }))
     .unwrap();
 
@@ -2763,6 +2544,11 @@ fn cross_session_user_termination_from_stage2_waiting_preserves_current_attempt(
     );
     let records = evidence.read_cycle("cycle-1").unwrap();
     let final_close = records.last().unwrap();
+    assert_eq!(
+        UserTerminationEvidenceV1::decode(final_close.source().payload()).unwrap().exact_user_request(),
+        end.as_slice(),
+    );
+    assert!(super::stored_source_is_root_control_turn(&records, records.len() - 1));
     assert_eq!(final_close.source().stage(), CanonicalStage::OrchestraPlan);
     assert_eq!(final_close.source().kind(), CanonicalSourceKind::FinalClose);
     assert_eq!(final_close.source().runtime().runtime_session_ref().value(), Some("session-new"),);
@@ -3051,69 +2837,29 @@ fn case5_legacy_terminal_gate_accepts_only_actual_stop() {
 }
 
 #[test]
-fn case15_ambiguous_root_stop_waits_without_releasing_or_rewriting_cycle() {
+fn case18_ambiguous_failure_stop_replays_one_terminal_record() {
     let directory = TestDirectory::new();
-    let fixture = seed_recovery_fixture(
-        &directory.0,
-        "case15-stop-wait",
-        &"45".repeat(32),
-        RecoveryFixtureState::Ambiguous,
-    );
+    let fixture = seed_recovery_fixture(&directory.0, "case18-ambiguous-repeat", &"45".repeat(32), RecoveryFixtureState::Ambiguous);
     let root = c18_root(&fixture);
-    let paths = [
-        fixture.canonical.clone(),
-        fixture.bootstrap_root.join(".xavi/bootstrap_history.sqlite3"),
-        fixture.bootstrap_root.join(".xavi/codex-hooks/receipt.json"),
-    ];
-    let before = paths.each_ref().map(|path| fs::read(path).unwrap());
+    let before = c18_snapshot(&fixture.canonical).0;
+    let mut after = None;
     for active in [false, true, true] {
-        for turn in ["turn-old", "turn-casual"] {
-            let raw = serde_json::to_vec(&serde_json::json!({"session_id":"session-old", "turn_id":turn, "hook_event_name":"Stop", "stop_hook_active":active})).unwrap();
-            let input = CodexHookInput::parse(&raw).unwrap();
-            let outcome = super::terminal::route_stop_boundary_with_outcome(
-                &input,
-                &fixture.canonical,
-                Some("cycle-1"),
-                Some(&root),
-            )
-            .unwrap();
-            assert_eq!(outcome.release_authority(), None);
-            let response: serde_json::Value =
-                serde_json::from_slice(&outcome.into_response().encode(&input).unwrap()).unwrap();
-            assert_ne!(response["decision"], "block", "{response}");
-            assert!(response["systemMessage"].as_str().unwrap().contains("AmbiguousRecovery"));
-            let caller: serde_json::Value =
-                serde_json::from_slice(&run_waiting_recovery_prompt(&fixture, &raw)).unwrap();
-            assert_ne!(caller["decision"], "block", "{caller}");
-            assert!(caller["systemMessage"].as_str().unwrap().contains("AmbiguousRecovery"));
-            assert_eq!(paths.each_ref().map(|path| fs::read(path).unwrap()), before);
-        }
+        let input = c21_f_stop_input("session-old", "turn-old", active, None);
+        let outcome = super::terminal::route_stop_boundary_with_outcome(&input, &fixture.canonical, Some("cycle-1"), Some(&root)).unwrap();
+        assert_eq!(outcome.release_authority(), Some(StopReleaseAuthority::FinalClose));
+        assert!(!matches!(outcome.into_response().control_response(), CodexHookResponse::Block { .. }));
+        let (records, state) = c18_snapshot(&fixture.canonical);
+        assert_eq!(state.view(), CycleStateView::FinalClose);
+        assert_eq!(&records[..before.len()], before.as_slice());
+        assert_eq!(records.len(), before.len() + 1);
+        assert_eq!(c21_f_terminal_event_counts(&fixture), (1, 1));
+        if let Some(bytes) = &after { assert_eq!(&c21_f_bytes(&fixture), bytes); }
+        after = Some(c21_f_bytes(&fixture));
     }
-    for (session, agent) in [("different-session", None), ("session-old", Some("child-id"))] {
-        let raw = serde_json::to_vec(&serde_json::json!({"session_id":session, "turn_id":"turn-old", "agent_id":agent, "hook_event_name":"Stop", "stop_hook_active":true})).unwrap();
-        let input = CodexHookInput::parse(&raw).unwrap();
-        let outcome = super::terminal::route_stop_boundary_with_outcome(
-            &input,
-            &fixture.canonical,
-            Some("cycle-1"),
-            Some(&root),
-        )
-        .unwrap();
-        assert_eq!(outcome.release_authority(), None);
-        assert!(matches!(outcome.into_response(), CodexHookResponse::Block { .. }));
-    }
-    assert_eq!(paths.each_ref().map(|path| fs::read(path).unwrap()), before);
-    assert_eq!(
-        ProjectCodexHookManager::new(&fixture.bootstrap_root)
-            .unwrap()
-            .resolve_installed_association(&fixture.installation_id)
-            .unwrap(),
-        ProjectHookAssociation::Bound("cycle-1".into())
-    );
 }
 
 #[test]
-fn formal_stop_blocks_unfinished_work_but_preserves_indeterminate_execution_wait() {
+fn formal_stop_blocks_unfinished_work_but_closes_indeterminate_execution() {
     use ody_project_system::codex_hook::{
         BashAdmission, BashAdmissionExecutionKind, BashAdmissionStore,
     };
@@ -3236,14 +2982,10 @@ fn formal_stop_blocks_unfinished_work_but_preserves_indeterminate_execution_wait
         Some(&root),
     )
     .unwrap();
-    assert_eq!(outcome.release_authority(), None);
-    assert_eq!(
-        outcome.into_response(),
-        CodexHookResponse::Continue.with_notice(
-            "판단 실행 효과가 미확정입니다. 현재 응답을 마치고 실행 증거를 확인하세요. 작업싸이클의 종료나 재실행 허가는 아닙니다"
-        )
-    );
-    assert_eq!(fs::read(&canonical).unwrap(), canonical_before);
+    assert_eq!(outcome.release_authority(), Some(StopReleaseAuthority::FinalClose));
+    assert!(format!("{:?}", outcome.into_response()).contains("실행 효과가 미확정"));
+    assert_eq!(c18_snapshot(&canonical).1.view(), CycleStateView::FinalClose);
+    assert_ne!(fs::read(&canonical).unwrap(), canonical_before);
 
     let casual_stop = CodexHookInput::parse(
         br#"{"session_id":"session-1","turn_id":"turn-casual","hook_event_name":"Stop","stop_hook_active":true}"#,
@@ -3658,8 +3400,16 @@ fn control_prompt_intent_distinguishes_plan_decision_exact_recovery_and_exact_en
     assert_eq!(user_prompt_intent("1작업사이클 복구) 설명"), UserPromptIntent::Casual);
     assert_eq!(user_prompt_intent(FORMAL_CYCLE_END_MARKER), UserPromptIntent::End);
     assert_eq!(user_prompt_intent("  작업_종료)\n"), UserPromptIntent::End);
-    assert_eq!(user_prompt_intent("`작업_종료)` 표식을 설명해줘"), UserPromptIntent::Casual);
-    assert_eq!(user_prompt_intent("작업_종료) 이유를 덧붙임"), UserPromptIntent::Casual);
+    for prompt in [
+        "작업_종료) 이유를 덧붙임",
+        "문서 수정으로 넘어가자 작업_종료)",
+        "그래 종료하면 문서 수정해줘, 작업_종료) 이어서 진행해",
+        "작업_종료) 작업_종료)",
+        "`작업_종료)` 표식을 설명해줘",
+    ] {
+        assert_eq!(user_prompt_intent(prompt), UserPromptIntent::End, "{prompt}");
+    }
+    assert_eq!(user_prompt_intent("1작업사이클 종료)"), UserPromptIntent::Casual);
 }
 
 #[test]
@@ -6896,22 +6646,34 @@ fn current_root_known_product_effects_are_denied_before_execution() {
             "tool_input":{"command":document_patch}, "tool_use_id":"case6-document",
         }),
     );
-    // Official-document-only patches use the durable root's existing document authority;
-    // the product-effect denials above must not revive the older blanket document denial.
-    assert!(document["hookSpecificOutput"]["permissionDecision"].is_null(), "{document}");
+    // Work-cycle authority never grants writes to the harness document system.
+    assert_eq!(document["hookSpecificOutput"]["permissionDecision"], "deny", "{document}");
     fs::create_dir_all(fixture.bootstrap_root.join("ody_doc")).unwrap();
     for name in ["starter.md", "ender.md", "ody_doc/05_read_before_path_that.md"] {
-        let response = case4_run_hook(
-            &fixture,
-            &fixture.executable,
-            serde_json::json!({
-                "session_id":"session-old", "turn_id":"turn-stage4-owner",
-                "hook_event_name":"PreToolUse", "tool_name":"apply_patch",
-                "tool_input":{"command":format!("*** Begin Patch\n*** Update File: {}\n@@\n-a\n+b\n*** End Patch", fixture.bootstrap_root.join(name).display())},
-                "tool_use_id":format!("case12-document-{name}"),
-            }),
-        );
-        assert!(response["hookSpecificOutput"]["permissionDecision"].is_null(), "{response}");
+        let path = fixture.bootstrap_root.join(name);
+        fs::write(&path, "original harness document\n").unwrap();
+        for agent in [None, Some("child-document-writer")] {
+            let response = case4_run_hook(
+                &fixture,
+                &fixture.executable,
+                serde_json::json!({
+                    "session_id":"session-old", "turn_id":"turn-stage4-owner",
+                    "agent_id":agent,
+                    "hook_event_name":"PreToolUse", "tool_name":"apply_patch",
+                    "tool_input":{"command":format!("*** Begin Patch\n*** Update File: {}\n@@\n-a\n+b\n*** End Patch", fixture.bootstrap_root.join(name).display())},
+                    "tool_use_id":format!("case23-document-{name}-{agent:?}"),
+                }),
+            );
+            assert_eq!(response["hookSpecificOutput"]["permissionDecision"], "deny", "{response}");
+        }
+        let read = case4_run_hook(&fixture, &fixture.executable, serde_json::json!({
+            "session_id":"session-old", "turn_id":"turn-stage4-owner",
+            "hook_event_name":"PreToolUse", "tool_name":"Bash",
+            "tool_input":{"command":format!("cat '{}'", path.display())},
+            "tool_use_id":format!("case23-document-read-{name}"),
+        }));
+        assert!(read["hookSpecificOutput"]["permissionDecision"].is_null(), "{read}");
+        assert_eq!(fs::read_to_string(path).unwrap(), "original harness document\n");
     }
     assert_eq!(c18_snapshot(&fixture.canonical), before);
 }
@@ -6930,6 +6692,10 @@ fn case8_session_restart_automatically_continues_with_scope_and_trace() {
     });
     let response = case4_run_hook(&fixture, &fixture.executable, start.clone());
     assert!(response["systemMessage"].as_str().unwrap().contains("cycle-1"));
+    let notice = response["systemMessage"].as_str().unwrap();
+    assert!(notice.contains("현재 단계: Stage 4/10 · 구체 계획"), "{notice}");
+    assert!(!notice.contains("Stage 미조회"), "{notice}");
+    assert_eq!(notice.matches("현재 단계:").count(), 1);
     assert_eq!(c18_snapshot(&fixture.canonical), (before.clone(), state));
     let read_trace = || {
         SqliteRawEvidenceReader::open_read_only(

@@ -37,7 +37,7 @@ pub(super) enum Token {
 #[must_use]
 pub fn classify(
     input: &CodexHookInput,
-    bootstrap_root: &Path,
+    _bootstrap_root: &Path,
     project_root: &Path,
 ) -> ProductEffectObservation {
     if !input.is_pre_tool_use() {
@@ -47,11 +47,7 @@ pub fn classify(
         return ProductEffectObservation::NoKnownProductEffect;
     };
     if tool.tool_name == "apply_patch" {
-        return if is_management_document_patch(input, bootstrap_root) {
-            ProductEffectObservation::NoKnownProductEffect
-        } else {
-            known(ProductEffect::DirectWrite)
-        };
+        return known(ProductEffect::DirectWrite);
     }
     let Some(bash) = input.bash_pre_tool() else {
         return ProductEffectObservation::NoKnownProductEffect;
@@ -62,15 +58,75 @@ pub fn classify(
     classify_shell(bash.command(), workdir.as_deref(), project_root, true)
 }
 
-/// Path recognition only; the caller separately verifies the current root identity.
+/// Recognizes additions that preserve the active Ody case record's existing contents.
+/// The caller must prove current root authority; other case/document writes stay denied.
 #[must_use]
-pub fn is_management_document_patch(input: &CodexHookInput, bootstrap_root: &Path) -> bool {
-    let Some(tool) = input.tool_activity().filter(|tool| tool.tool_name == "apply_patch") else { return false };
+pub fn is_case_document_addition(input: &CodexHookInput, bootstrap_root: &Path) -> bool {
+    let Some(tool) = input.tool_activity().filter(|tool| tool.tool_name == "apply_patch") else {
+        return false;
+    };
     let Some(targets) = patch_targets(tool.input) else { return false };
+    let Some(body) = tool.input.get("command").or_else(|| tool.input.get("input"))
+        .or_else(|| tool.input.get("patch")).and_then(serde_json::Value::as_str)
+    else { return false };
+    let mut has_addition = false;
+    for line in body.lines() {
+        if line.starts_with('-') || ["*** Add File: ", "*** Delete File: ", "*** Move to: "]
+            .iter().any(|prefix| line.starts_with(prefix))
+        {
+            return false;
+        }
+        has_addition |= line.starts_with('+');
+    }
+    if !has_addition { return false; }
     let cwd = input.working_directory().unwrap_or(bootstrap_root);
-    targets
-        .iter()
-        .all(|(_, target)| exact_management_document_path(&cwd, bootstrap_root, target))
+    let case = bootstrap_root.join("ody_doc/03_defects_and_cases.md");
+    targets.iter().all(|(_, target)| {
+        let supplied = Path::new(target);
+        let candidate = if supplied.is_absolute() { supplied.to_path_buf() } else { cwd.join(supplied) };
+        if candidate != case || !exact_management_document_path(cwd, bootstrap_root, target) {
+            return false;
+        }
+        #[cfg(unix)]
+        if let Ok(metadata) = std::fs::symlink_metadata(&candidate) {
+            use std::os::unix::fs::MetadataExt as _;
+            if metadata.nlink() != 1 { return false; }
+        }
+        true
+    })
+}
+
+/// The single project's document system, distinct from bootstrap management documents.
+pub const PROJECT_DOCUMENT_FILES: [&str; 9] = [
+    "starter.md", "ender.md", "00_base_code_structrue.md", "01_full_implementation_plan.md",
+    "02_recent_changes.md", "03_defects_and_cases.md", "03_case_history.md",
+    "04_next_session_work.md", "05_read_before_path_that.md",
+];
+
+/// Recognizes only direct additions/updates to plain, exact project document paths.
+/// This grants no authority: the caller must prove the current closeout root separately.
+#[must_use]
+pub fn is_project_document_patch(input: &CodexHookInput, project_root: &Path) -> bool {
+    let Some(tool) = input.tool_activity().filter(|tool| tool.tool_name == "apply_patch") else {
+        return false;
+    };
+    let Some(targets) = patch_targets(tool.input) else { return false };
+    let body = tool.input.get("command").or_else(|| tool.input.get("input"))
+        .or_else(|| tool.input.get("patch")).and_then(serde_json::Value::as_str).unwrap_or("");
+    if body.lines().any(|line| line.starts_with("*** Delete File: ") || line.starts_with("*** Move to: ")) {
+        return false;
+    }
+    let declared = PROJECT_DOCUMENT_FILES.iter().map(|name| format!("doc/{name}")).collect::<Vec<_>>();
+    let cwd = input.working_directory().unwrap_or(project_root);
+    targets.iter().all(|(_, path)| {
+        let Some(path) = declared_evidence_path(cwd, project_root, &declared, path) else { return false };
+        #[cfg(unix)]
+        if let Ok(metadata) = std::fs::symlink_metadata(&path) {
+            use std::os::unix::fs::MetadataExt as _;
+            if metadata.nlink() != 1 { return false; }
+        }
+        true
+    })
 }
 
 pub(super) fn patch_targets(input: &serde_json::Value) -> Option<Vec<(bool, &str)>> {
@@ -144,8 +200,10 @@ pub(super) fn is_declared_evidence_read(
     declared_files: &[String],
     target: &str,
 ) -> bool {
-    declared_evidence_path(cwd, root, declared_files, target)
-        .is_some_and(|path| path.is_file())
+    // The declaration grants the read, including checking whether an interrupted
+    // run created its output. Let the reader report NotFound. The shared path
+    // validation still rejects directories, links and undeclared targets.
+    declared_evidence_path(cwd, root, declared_files, target).is_some()
 }
 
 /// Preparing a declared file's immediate parent is the same directory creation
@@ -643,7 +701,7 @@ mod tests {
     }
 
     #[test]
-    fn patch_requires_every_target_to_be_an_exact_management_document() {
+    fn management_document_patches_remain_direct_write_effects() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap();
         let document = root.join("Case_6_plan.md");
         let source = root.join("systems/project-system/src/codex_hook.rs");
@@ -665,20 +723,20 @@ mod tests {
         );
         assert_eq!(
             classify(&event("command", document_patch.clone()), root, root),
-            ProductEffectObservation::NoKnownProductEffect
+            known(ProductEffect::DirectWrite)
         );
         assert_eq!(
             classify(&event("patch", document_patch), root, root),
-            ProductEffectObservation::NoKnownProductEffect
+            known(ProductEffect::DirectWrite)
         );
-        for name in ["starter.md", "ender.md", "ody_doc/05_read_before_path_that.md"] {
+        for name in ["starter.md", "ender.md", "ody_doc/05_read_before_path_that.md", "ody_doc/03_defects_and_cases.md"] {
             let body = format!(
                 "*** Begin Patch\n*** Update File: {}\n@@\n-a\n+b\n*** End Patch",
                 root.join(name).display()
             );
             assert_eq!(
                 classify(&event("command", body), root, root),
-                ProductEffectObservation::NoKnownProductEffect
+                known(ProductEffect::DirectWrite)
             );
         }
         let mixed_patch = format!(

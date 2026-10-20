@@ -524,6 +524,25 @@ impl CanonicalEvidenceService {
         self.finish_judgment_append(&command, transition)
     }
 
+    pub(crate) fn append_failure_termination_close(
+        &self,
+        state: CycleState,
+        expected_previous_order: u64,
+        source: CanonicalSourceEnvelope,
+        rationale: impl Into<String>,
+    ) -> CanonicalEvidenceServiceResult<JudgmentAppend> {
+        let transition = state.close_failed(rationale)?;
+        let action = PersistedCycleAction::from_transition(&transition);
+        let command = CanonicalSourceCommit::failure_termination_with_action(
+            expected_previous_order,
+            state,
+            transition.next_state(),
+            source,
+            action,
+        )?;
+        self.finish_judgment_append(&command, transition)
+    }
+
     fn finish_judgment_append(
         &self,
         command: &CanonicalSourceCommit,

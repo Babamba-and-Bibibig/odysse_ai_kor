@@ -7,6 +7,7 @@ use crate::project_history::{
 };
 
 const NON_SUCCESS_TERMINAL_PREPARED_MAGIC: &[u8; 4] = b"XTP2";
+const FAILURE_TERMINATED_TERMINAL_PREPARED_MAGIC: &[u8; 4] = b"XTP4";
 const USER_TERMINATED_TERMINAL_PREPARED_MAGIC: &[u8; 4] = b"XTP3";
 
 /// How an incomplete source segment was detected.
@@ -499,6 +500,11 @@ pub enum TerminalPreparationBasisV1 {
         /// Exact nonblank user authorization supplied at the termination boundary.
         authorization: String,
     },
+    /// Automatic failure close, with its original failure reason.
+    FailureTerminated {
+        /// Reason completion was impossible.
+        reason: String,
+    },
 }
 
 impl TerminalPreparedV1 {
@@ -569,6 +575,24 @@ impl TerminalPreparedV1 {
         Ok(value)
     }
 
+    pub(super) fn new_failure_terminated(
+        prepared_id: impl Into<String>,
+        logical_cycle_id: impl Into<String>,
+        final_close_anchor: CanonicalAnchorV1,
+        frozen_final_text_sha256: Sha256Digest,
+        reason: impl Into<String>,
+    ) -> Result<Self, ProjectHistoryLifecycleError> {
+        let value = Self {
+            prepared_id: prepared_id.into(),
+            basis: TerminalPreparationBasisV1::FailureTerminated { reason: reason.into() },
+            logical_cycle_id: logical_cycle_id.into(),
+            final_close_anchor,
+            frozen_final_text_sha256,
+        };
+        value.validate()?;
+        Ok(value)
+    }
+
     fn validate(&self) -> Result<(), ProjectHistoryLifecycleError> {
         validate_text("prepared_id", &self.prepared_id)?;
         validate_text("logical_cycle_id", &self.logical_cycle_id)?;
@@ -589,6 +613,9 @@ impl TerminalPreparedV1 {
             }
             TerminalPreparationBasisV1::UserTerminated { authorization } => {
                 validate_text("user_terminated_authorization", authorization)?;
+            }
+            TerminalPreparationBasisV1::FailureTerminated { reason } => {
+                validate_text("failure_terminated_reason", reason)?;
             }
         }
         Ok(())
@@ -612,7 +639,8 @@ impl TerminalPreparedV1 {
         match &self.basis {
             TerminalPreparationBasisV1::Published { publication_id } => Some(publication_id),
             TerminalPreparationBasisV1::NonSuccess { .. }
-            | TerminalPreparationBasisV1::UserTerminated { .. } => None,
+            | TerminalPreparationBasisV1::UserTerminated { .. }
+            | TerminalPreparationBasisV1::FailureTerminated { .. } => None,
         }
     }
 
@@ -671,10 +699,33 @@ impl TerminalPreparedV1 {
                 ]));
                 output
             }
+            TerminalPreparationBasisV1::FailureTerminated { reason } => {
+                let mut output = FAILURE_TERMINATED_TERMINAL_PREPARED_MAGIC.to_vec();
+                output.extend_from_slice(&encode_fields(&[
+                    self.prepared_id.as_bytes(),
+                    self.logical_cycle_id.as_bytes(),
+                    &self.final_close_anchor.encode(),
+                    self.frozen_final_text_sha256.as_bytes(),
+                    reason.as_bytes(),
+                ]));
+                output
+            }
         }
     }
 
     pub(super) fn decode(bytes: &[u8]) -> Result<Self, ProjectHistoryLifecycleError> {
+        if let Some(bytes) = bytes.strip_prefix(FAILURE_TERMINATED_TERMINAL_PREPARED_MAGIC) {
+            let mut reader = FieldReader::new(bytes);
+            let value = Self::new_failure_terminated(
+                decode_text("prepared_id", reader.field(1)?)?,
+                decode_text("logical_cycle_id", reader.field(2)?)?,
+                CanonicalAnchorV1::decode(reader.field(3)?)?,
+                decode_digest(reader.field(4)?)?,
+                decode_text("failure_terminated_reason", reader.field(5)?)?,
+            )?;
+            reader.finish()?;
+            return Ok(value);
+        }
         if let Some(bytes) = bytes.strip_prefix(USER_TERMINATED_TERMINAL_PREPARED_MAGIC) {
             let mut reader = FieldReader::new(bytes);
             let value = Self::new_user_terminated(

@@ -848,7 +848,11 @@ fn historical_handoff_field<'a>(handoff: &'a str, field: &str) -> CycleCatalogRe
 fn final_close_outcome(
     record: &StoredCanonicalSource,
 ) -> CycleCatalogReadResult<FinalReportOutcome> {
-    if is_user_termination(record) {
+    if is_failure_termination(record) {
+        ody_domain::canonical_close::FailureTerminationEvidenceV1::decode(record.source().payload())
+            .map(|_| FinalReportOutcome::Failed)
+            .map_err(|error| integrity(format!("실패 FinalClose를 해독할 수 없습니다: {error}")))
+    } else if is_user_termination(record) {
         UserTerminationEvidenceV1::decode(record.source().payload())
             .map(|_| FinalReportOutcome::Incomplete)
             .map_err(|error| integrity(format!("사용자가 요청한 FinalClose를 해독할 수 없습니다: {error}")))
@@ -857,6 +861,10 @@ fn final_close_outcome(
             .map(|evidence| evidence.outcome())
             .map_err(|error| integrity(format!("Stage 10 FinalClose를 해독할 수 없습니다: {error}")))
     }
+}
+
+fn is_failure_termination(record: &StoredCanonicalSource) -> bool {
+    matches!(record.action(), Some(PersistedCycleAction::Judgment(action)) if action.kind() == JudgmentKind::FailureTerminated)
 }
 
 fn is_user_termination(record: &StoredCanonicalSource) -> bool {
@@ -1482,7 +1490,22 @@ fn human_payload_detail(record: &StoredCanonicalSource) -> String {
             |plan| plan.orchestra_plan().to_owned(),
         ),
         CanonicalSourceKind::FinalClose => {
-            if is_user_termination(record) {
+            if is_failure_termination(record) {
+                ody_domain::canonical_close::FailureTerminationEvidenceV1::decode(
+                    record.source().payload(),
+                )
+                .ok()
+                .map_or_else(
+                    || payload_detail(record.source().payload(), record.source().payload_hash()),
+                    |failed| {
+                        format!(
+                            "outcome=Failed; reason={}; user_summary={}",
+                            failed.reason(),
+                            failed.user_summary_input()
+                        )
+                    },
+                )
+            } else if is_user_termination(record) {
                 UserTerminationEvidenceV1::decode(record.source().payload()).ok().map_or_else(
                     || payload_detail(record.source().payload(), record.source().payload_hash()),
                     |terminated| {

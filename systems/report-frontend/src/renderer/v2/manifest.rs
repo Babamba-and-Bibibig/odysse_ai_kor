@@ -313,6 +313,7 @@ fn token_judgment_wire(judgment: JudgmentKind) -> Result<&'static str, fmt::Erro
         JudgmentKind::InterruptedHandoffReady => "interrupted-handoff-ready",
         JudgmentKind::FinalCloseReady => "final-close-ready",
         JudgmentKind::UserTerminated => "user-terminated",
+        JudgmentKind::FailureTerminated => "failure-terminated",
         JudgmentKind::VerificationCorrectionRequired => "verification-correction-required",
         _ => return Err(fmt::Error),
     };
@@ -2105,6 +2106,7 @@ fn judgment_kind_code(kind: JudgmentKind) -> Result<&'static str, fmt::Error> {
         JudgmentKind::InterruptedHandoffReady => Ok("interrupted-handoff-ready"),
         JudgmentKind::FinalCloseReady => Ok("final-close-ready"),
         JudgmentKind::UserTerminated => Ok("user-terminated"),
+        JudgmentKind::FailureTerminated => Ok("failure-terminated"),
         JudgmentKind::VerificationCorrectionRequired => {
             Ok("verification-correction-required")
         }
