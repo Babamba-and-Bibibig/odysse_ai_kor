@@ -292,7 +292,7 @@ fn case15_native_incomplete_turn_does_not_promote_an_earlier_final() {
         &sessions,
     )
     .unwrap();
-    assert!(notice.contains("another 하위 담당 턴"), "{notice}");
+    assert!(notice.contains("다른 하위 담당 턴"), "{notice}");
     assert_eq!(c18_snapshot(&fixture.canonical), before);
 }
 
@@ -410,7 +410,7 @@ fn case15_recovery_rejects_unproved_completion_and_consumed_pre_not_started() {
             "unproved-retry",
         )
         .unwrap_err();
-        assert!(error.to_string().contains("completion"), "{error}");
+        assert!(error.to_string().contains("완료"), "{error}");
         assert_eq!(c18_snapshot(&fixture.canonical), before);
     }
 }
@@ -798,7 +798,7 @@ fn case3_non_execution_proof_rejects_wrong_identity_and_lineage() {
         // Framing/hash/source checks pass; rejection must come from original dispatch lineage.
         runtime_recovery_service::validate_source(before.1, &source, &data).unwrap();
         let error = service.append(before.1, before.0.len() as u64, source, data).unwrap_err();
-        assert!(error.to_string().contains("rejection does not prove non-execution"), "{error}");
+        assert!(error.to_string().contains("거부가 선택된 원래 전달의 미실행을 증명하지 않습니다"), "{error}");
         assert_eq!(c18_snapshot(&database), before);
     }
     service.append(before.1, before.0.len() as u64, valid.source().clone(), projection).unwrap();
@@ -1061,7 +1061,7 @@ fn case15_partial_proof_and_binding_resume_only_missing_return_commits() {
             )
             .incorporate_completed_return(source, projection)
             .unwrap_err();
-            assert!(error.to_string().contains("first durable proof"), "{error}");
+            assert!(error.to_string().contains("최초 저장 증명"), "{error}");
             assert!(c18_snapshot(&partial).0 == persisted);
         }
         let resume = || {
@@ -1112,7 +1112,7 @@ fn case15_recovery_rejects_stale_head_and_cannot_skip_received_result_review() {
         )
         .unwrap_err();
         assert!(
-            error.to_string().contains("head") || error.to_string().contains("normal root review"),
+            error.to_string().contains("최신 상태") || error.to_string().contains("일반 루트 검토"),
             "{error}"
         );
         assert_eq!(c18_snapshot(&fixture.canonical), before);

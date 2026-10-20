@@ -10,10 +10,21 @@ fn case15_root_documents_and_communication_do_not_depend_on_delegated_replay() {
         &directory.0, "case15-root-tools", &"49".repeat(32), RecoveryFixtureState::Ambiguous,
     );
     let before = c21_f_bytes(&fixture);
-    for name in ["Case_15_plan.md", "WORKFLOW.md"] {
-        let patch = format!("*** Begin Patch\n*** Add File: {}\n+record\n*** End Patch", fixture.bootstrap_root.join(name).display());
+    let cases = fixture.bootstrap_root.join("ody_doc/03_defects_and_cases.md");
+    fs::create_dir_all(cases.parent().unwrap()).unwrap();
+    fs::write(&cases, "old\n").unwrap();
+    for (name, append_only) in [
+        ("ody_doc/03_defects_and_cases.md", true),
+        ("Case_15_plan.md", false),
+        ("WORKFLOW.md", false),
+    ] {
+        let patch = if append_only {
+            format!("*** Begin Patch\n*** Update File: {}\n@@\n old\n+record\n*** End Patch", cases.display())
+        } else {
+            format!("*** Begin Patch\n*** Add File: {}\n+record\n*** End Patch", fixture.bootstrap_root.join(name).display())
+        };
         for (session, agent, allowed) in [
-            ("session-old", None, true), ("different-session", None, false),
+            ("session-old", None, append_only), ("different-session", None, false),
             ("session-old", Some("child-id"), false),
         ] {
             let raw = serde_json::to_vec(&json!({
@@ -305,7 +316,7 @@ fn case15_stored_plan_judgment_preserves_authority_bytes_and_replay() {
                     "--record-id", "stale-judgment", "--kind", "plan-ready", "--rationale", "stale plan",
                     "--source-record-id", "stored-plan"].map(str::to_owned);
                 let error = crate::canonical_cycle_entrypoint::run_protected(&stale, Vec::new()).unwrap_err();
-                assert!(error.to_string().contains("current Stage 2 plan"), "{error}");
+                assert!(error.to_string().contains("현재 Stage 2 계획"), "{error}");
                 assert_eq!(c18_snapshot(&fixture.canonical).0, before_stale);
             }
         }

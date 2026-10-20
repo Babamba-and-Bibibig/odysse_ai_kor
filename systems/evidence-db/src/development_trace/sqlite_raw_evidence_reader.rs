@@ -455,7 +455,7 @@ mod tests {
                 .err()
                 .expect("missing-table error should exist")
                 .to_string()
-                .contains("required table")
+                .contains("필수 테이블")
         );
 
         let missing_columns = directory.path("missing-columns.sqlite3");
@@ -472,7 +472,7 @@ mod tests {
                 .err()
                 .expect("missing-columns error should exist")
                 .to_string()
-                .contains("required columns")
+                .contains("필수 열")
         );
     }
 
@@ -530,7 +530,7 @@ mod tests {
         let result = SqliteRawEvidenceReader::open_read_only(&alias);
 
         let error = result.err().expect("database symlink should be rejected").to_string();
-        assert!(error.contains("symbolic link"));
+        assert!(error.contains("심볼릭 링크"));
         assert!(error.contains(alias.to_str().expect("alias path should be UTF-8")));
         let reader = SqliteRawEvidenceReader::open_read_only(&target)
             .expect("direct target should remain readable");
@@ -572,7 +572,7 @@ mod tests {
                 .err()
                 .expect("sidecar rejection error should exist")
                 .to_string()
-                .contains("sidecar must be absent")
+                .contains("보조 파일이 없어야 합니다")
         );
         assert_eq!(fs::read(&path).expect("database should remain readable"), before_database);
         assert_eq!(

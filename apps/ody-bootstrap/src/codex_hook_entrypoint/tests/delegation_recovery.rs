@@ -179,7 +179,7 @@ fn cleanup_stop(
 ) -> Vec<u8> {
     serde_json::to_vec(&json!({ "hook_event_name": "SubagentStop", "session_id": "session-old",
         "turn_id": "cleanup-child-turn", "agent_id": launch.target, "agent_type": "default", "stop_hook_active": false,
-        "last_assistant_message": launch.message.split_once("Return only this exact receipt:\n").unwrap().1 })).unwrap()
+        "last_assistant_message": launch.message.split_once("다음 수신 확인서만 정확히 반환하세요:\n").unwrap().1 })).unwrap()
 }
 
 // Old callback fixtures verify the stored codec and lineage. The production hook no longer launches cleanup.
@@ -468,6 +468,6 @@ fn case13_trace_legacy_recovery_has_no_active_cleanup_command_or_followup_permis
         serde_json::to_vec(&raw).unwrap(),
     )
     .unwrap_err();
-    assert!(error.to_string().contains("replay-only"));
+    assert!(error.to_string().contains("재생만 허용"));
     assert_eq!(c18_snapshot(&fixture.canonical), before);
 }

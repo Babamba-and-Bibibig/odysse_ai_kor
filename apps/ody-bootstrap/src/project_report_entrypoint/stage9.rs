@@ -1003,7 +1003,7 @@ mod tests {
             &reporter_input,
         )
         .expect_err("a conflicting existing reporter input must fail closed");
-        assert!(error.to_string().contains("exact readback differs"));
+        assert!(error.to_string().contains("Stage 9 보고 담당 입력 재조회가 파일 인계와 다릅니다"));
     }
 
     #[test]
@@ -1030,7 +1030,7 @@ mod tests {
                 &reporter_input,
             )
             .expect_err("an unsafe reporter cycle component must fail closed");
-            assert!(error.to_string().contains("one safe path component"));
+            assert!(error.to_string().contains("안전한 단일 경로 요소"));
         }
     }
 
@@ -1083,7 +1083,7 @@ mod tests {
             &reporter_input,
         )
         .expect_err("an existing reporter final symlink must fail closed");
-        assert!(error.to_string().contains("regular non-symlink file"));
+        assert!(error.to_string().contains("심볼릭 링크가 아닌 일반 파일"));
     }
 
     #[test]
@@ -1183,6 +1183,6 @@ mod tests {
         let error = historical_expectations(&artifacts, &historical_artifact_set)
             .expect_err("report-data drift from the snapshot manifest slot must fail closed");
 
-        assert!(error.to_string().contains("differs from project-history snapshot manifest slot"));
+        assert!(error.to_string().contains("프로젝트 이력 상태 명세의 항목과 다릅니다"));
     }
 }

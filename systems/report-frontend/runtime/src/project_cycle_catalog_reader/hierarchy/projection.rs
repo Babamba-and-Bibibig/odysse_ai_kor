@@ -2464,7 +2464,7 @@ mod tests {
             missing
                 .unavailable_reason()
                 .expect("missing evidence should retain a reason")
-                .contains("injection/return pair"),
+                .contains("주입·반환 쌍"),
         );
 
         for outcome in ["PASS", "UNRUN"] {
@@ -2823,7 +2823,7 @@ mod tests {
         )
         .err()
         .expect("a Stage 5 return linked to another injection must fail closed");
-        assert!(stage5_error.detail().contains("not correlated"));
+        assert!(stage5_error.detail().contains("연관되지 않습니다"));
 
         let stage7_state = accepted_delegated_stage(accepted_delegated_stage(
             accepted_delegated_stage(stage_four_state()),
@@ -2906,7 +2906,7 @@ mod tests {
         )
         .err()
         .expect("a Stage 7 return linked to another injection must fail closed");
-        assert!(stage7_error.detail().contains("not correlated"));
+        assert!(stage7_error.detail().contains("연관되지 않습니다"));
     }
 
     #[test]
@@ -3042,7 +3042,7 @@ mod tests {
         )
         .err()
         .expect("a return from another review attempt must fail closed");
-        assert!(cross_attempt.detail().contains("not correlated"));
+        assert!(cross_attempt.detail().contains("연관되지 않습니다"));
     }
 
     #[test]
@@ -3532,7 +3532,7 @@ mod tests {
         .expect_err("duplicate returns split across segments must fail closed");
 
         assert_eq!(error.kind(), CycleCatalogReadErrorKind::Integrity);
-        assert!(error.detail().contains("multiple child returns"));
+        assert!(error.detail().contains("여러 하위 담당 반환"));
     }
 
     #[test]
@@ -3553,7 +3553,7 @@ mod tests {
         .expect_err("duplicate injections split across segments must fail closed");
 
         assert_eq!(error.kind(), CycleCatalogReadErrorKind::Integrity);
-        assert!(error.detail().contains("multiple injection bundles"));
+        assert!(error.detail().contains("여러 주입 묶음"));
     }
 
     #[test]
@@ -3571,7 +3571,7 @@ mod tests {
                 .expect_err("a visible return without its injection must fail closed");
 
         assert_eq!(error.kind(), CycleCatalogReadErrorKind::Integrity);
-        assert!(error.detail().contains("no injection bundle"));
+        assert!(error.detail().contains("주입 묶음이 없습니다"));
     }
 
     #[test]
@@ -3591,7 +3591,7 @@ mod tests {
                 .expect_err("a wrong-attempt injection must fail before its contract is inspected");
 
         assert_eq!(error.kind(), CycleCatalogReadErrorKind::Integrity);
-        assert!(error.detail().contains("another stage or attempt"));
+        assert!(error.detail().contains("다른 단계 또는 시도"));
     }
 
     #[test]
@@ -3611,7 +3611,7 @@ mod tests {
                 );
 
         assert_eq!(error.kind(), CycleCatalogReadErrorKind::Integrity);
-        assert!(error.detail().contains("injection cannot decode"));
+        assert!(error.detail().contains("주입을 해독할 수 없습니다"));
     }
 
     #[test]

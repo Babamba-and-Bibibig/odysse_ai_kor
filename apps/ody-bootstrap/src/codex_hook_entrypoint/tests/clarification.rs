@@ -603,7 +603,7 @@ fn case13_other_states_keep_their_operation_after_plain_continuation() {
             response["hookSpecificOutput"]["additionalContext"]
                 .as_str()
                 .unwrap()
-                .contains("보충 입력이 현재 정식 turn에 연결")
+                .contains("보충 입력이 현재 정식 턴에 연결")
         );
         let notice = response["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
         assert!(notice.contains("상태 스냅샷"));

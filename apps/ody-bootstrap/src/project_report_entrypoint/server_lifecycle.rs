@@ -1498,8 +1498,8 @@ mod tests {
         use Case20Read::*;
         use Stage10ReportAccessUnavailableCodeV1::*;
         const ERR: &str = "required Current read failed exactly";
-        const PRE: &str = "pre-start required-cycle or latest Current binding differs from the expected FinalClose binding";
-        const POST: &str = "post-start required-cycle or latest Current binding differs from the expected FinalClose binding";
+        const PRE: &str = "pre-start 필수 싸이클 또는 최신 Current 연결이 예상 FinalClose 연결과 다릅니다";
+        const POST: &str = "post-start 필수 싸이클 또는 최신 Current 연결이 예상 FinalClose 연결과 다릅니다";
         const LIFE: &str = "raw lifecycle detail\nwith exact bytes";
 
         let (ready, order) = run_case20(&[Match, Match, Match, Match], None);
@@ -1521,7 +1521,7 @@ mod tests {
 
         let raw = "x".repeat(MAX_SERVER_ERROR_DETAIL_BYTES + 1);
         let detail = format!(
-            "server lifecycle error detail exceeded {MAX_SERVER_ERROR_DETAIL_BYTES} bytes: byte_length={} sha256={}",
+            "서버 수명주기 오류 상세가 {MAX_SERVER_ERROR_DETAIL_BYTES}바이트를 초과했습니다: byte_length={} sha256={}",
             raw.len(),
             Sha256Digest::of_payload(raw.as_bytes())
         );
@@ -1712,7 +1712,7 @@ mod tests {
         assert!(
             competing
                 .expect_err("competing ensure must fail closed while rollback owns the guard")
-                .contains("report lifecycle is busy")
+                .contains("보고서 수명주기가 사용 중")
         );
 
         drop(guard);
@@ -1771,7 +1771,7 @@ mod tests {
         let error = ReportLifecycleGuard::acquire(root.path())
             .map(drop)
             .expect_err("rollback must not enter between parent spawn and worker state claim");
-        assert!(error.to_string().contains("report lifecycle is busy"));
+        assert!(error.to_string().contains("보고서 수명주기가 사용 중"));
 
         worker.release().expect("worker state-claim completion must release the inherited lock");
         ReportLifecycleGuard::acquire(root.path())
@@ -1836,11 +1836,11 @@ mod tests {
         assert!(matches!(read_state(root.path()).unwrap(), StateRead::Malformed(_)));
         fs::remove_file(&object_path).unwrap();
         std::os::unix::fs::symlink(root.path().join("absent-object"), &object_path).unwrap();
-        assert!(read_state(root.path()).err().unwrap().to_string().contains("plain regular file"));
+        assert!(read_state(root.path()).err().unwrap().to_string().contains("일반 파일"));
         fs::remove_file(&object_path).unwrap();
         fs::remove_dir(&state_root).unwrap();
         std::os::unix::fs::symlink(root.path().join("absent-directory"), &state_root).unwrap();
-        assert!(read_state(root.path()).err().unwrap().to_string().contains("plain directory"));
+        assert!(read_state(root.path()).err().unwrap().to_string().contains("일반 디렉터리"));
     }
 
     #[test]

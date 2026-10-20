@@ -1990,7 +1990,7 @@ mod tests {
             .expect_err("symlinked cycle root must be rejected");
 
         assert_eq!(error.kind(), CycleCatalogReadErrorKind::Rejected);
-        assert!(error.detail().contains("not a plain directory"));
+        assert!(error.detail().contains("일반 디렉터리가 아닙니다"));
     }
 
     #[test]

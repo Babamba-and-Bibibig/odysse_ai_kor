@@ -161,8 +161,8 @@ fn case1_distribution_report_starts_reuses_serves_and_stops_the_actual_worker() 
         .unwrap();
     assert!(!rejected.status.success());
     let detail = String::from_utf8_lossy(&rejected.stderr);
-    assert!(detail.contains("exited before readiness"), "{detail}");
-    assert!(detail.contains("could not bind loopback listener"), "{detail}");
+    assert!(detail.contains("준비 전에 종료됐습니다"), "{detail}");
+    assert!(detail.contains("루프백 수신기를 연결하지 못했습니다"), "{detail}");
     assert!(detail.to_ascii_lowercase().contains("address already in use"), "{detail}");
     assert_eq!(installation.report("status")["status"], "stopped");
 }

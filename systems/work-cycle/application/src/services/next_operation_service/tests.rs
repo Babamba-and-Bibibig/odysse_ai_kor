@@ -435,7 +435,7 @@ fn case14_stage5_to7_return_diagnostics_preserve_acceptance_and_retry() {
             .return_validation_error()
             .expect("the existing decoder must explain the rejected evidence");
         assert!(
-            error.contains(if stage == CanonicalStage::Correction { "correction" } else { "path" }),
+            error.contains(if stage == CanonicalStage::Correction { "정정" } else { "경로" }),
             "{error}"
         );
     }
@@ -1645,11 +1645,11 @@ fn case10_stage9_acceptance_explains_correlation_failure_and_preserves_followup(
         assert!(contract.unavailable_reason().is_none());
         assert_eq!(contract.return_validation_error().is_none(), suffix.is_empty());
         if !suffix.is_empty() {
-            assert!(contract.return_validation_error().unwrap().contains("correlation first line"));
+            assert!(contract.return_validation_error().unwrap().contains("상관관계 첫 줄"));
             let error = crate::services::delegated_lifecycle_service::validate_typed_judgment_mutation(
                 &result, JudgmentKind::AcceptedForCloseOperations, NextDecision::ContinueReportClose,
             ).unwrap_err();
-            assert!(error.to_string().contains("correlation first line"));
+            assert!(error.to_string().contains("상관관계 첫 줄"));
         }
         assert_eq!(result.exact_payload(), payload.as_bytes());
         assert_eq!(contract.followup_result_record_id(), Some(result.return_record_id()));

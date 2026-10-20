@@ -127,7 +127,7 @@ fn case5_subagent_start_observation_surfaces_conflicts_and_storage_failure() {
         let error =
             try_run_waiting_recovery_prompt(&fixture, &serde_json::to_vec(&conflicting).unwrap())
                 .unwrap_err();
-        assert!(error.to_string().contains("raw event identity conflicts"), "{error}");
+        assert!(error.to_string().contains("원본 이벤트 식별 정보가 저장된 사용 사실과 충돌합니다"), "{error}");
     }
     let journal = path.with_extension("sqlite3-journal");
     fs::create_dir(&journal).unwrap();
@@ -567,12 +567,13 @@ fn case6_scoped_tool_receipts_survive_turn_attachment_without_granting_authority
         seed_stage4_recovery_fixture(&directory.0, Stage4RecoveryPhase::RuntimeBound, None);
     let before = c21_f_bytes(&fixture);
     let path = fixture.bootstrap_root.join(".xavi/development_trace.sqlite3");
-    let document = fixture.bootstrap_root.join("Case_6_plan.md");
+    let document = fixture.bootstrap_root.join("ody_doc/03_defects_and_cases.md");
+    fs::create_dir_all(document.parent().unwrap()).unwrap();
     fs::write(&document, "old\n").unwrap();
     let mut received = Vec::new();
     for (name, arguments) in [
         ("Bash", json!({"command":"rg trace README.md"})),
-        ("apply_patch", json!({"command":format!("*** Begin Patch\n*** Update File: {}\n@@\n-old\n+new\n*** End Patch", document.display())})),
+        ("apply_patch", json!({"command":format!("*** Begin Patch\n*** Update File: {}\n@@\n old\n+new\n*** End Patch", document.display())})),
         ("mcp__lookup", json!({"query":"source evidence"})),
         ("custom_function", json!({"value":7})),
     ] {
@@ -892,7 +893,7 @@ fn case13_followup_review_dispatch_return_and_latest_judgment() {
         crate::canonical_cycle_entrypoint::run(&review_args)
             .unwrap_err()
             .to_string()
-            .contains("protected")
+            .contains("보호")
     );
     crate::canonical_cycle_entrypoint::run_protected(&review_args, review_input.clone()).unwrap();
     assert_eq!(c18_snapshot(&fixture.canonical).1, state);

@@ -552,7 +552,7 @@ fn case16_runtime_guidance_matches_the_stored_input_and_scope_consumer() {
         let cautions = fields.iter().find(|(name, _)| *name == "cautions").unwrap().1;
         assert!(cautions.contains(&format!("BootstrapRoot 기준의 유효 Ody runtime 디렉터리: {}",
             serde_json::to_string(&directories).unwrap())));
-        assert!(cautions.contains("runtime is not a supported key"));
+        assert!(cautions.contains("runtime은 지원되는 키가 아닙니다"));
         for may_create in [true, false] {
             let input = CodexHookInput::parse(serde_json::to_vec(&json!({
                 "session_id":"s", "turn_id":"t", "hook_event_name":"PreToolUse",
@@ -595,9 +595,8 @@ fn case16_evidence_guidance_reaches_root_and_worker_without_changing_replay() {
         assert!(cautions.contains(&format!("현재 증거 디렉터리 기준의 유효 verification_evidence_files: {expected}")));
         assert!(cautions.contains("clone && cd"));
         // These instructions must reach the actual role prompt, not only key_information.
-        for required in ["좌표를 다시 계산", "연속 viewport 이미지",
-            "빈 section padding은", "필요한 모든 이미지를 직접 검수",
-            "내부 prefix 저장 알림은 사용자 승인 UI"] {
+        for required in ["skills/ody_skills/references/browser-verification.md",
+            "내부 접두 명령 저장 알림은 사용자 승인 UI"] {
             assert!(cautions.contains(required), "missing delivered instruction: {required}");
         }
         crate::canonical_cycle_entrypoint::run_protected(&args, work.as_bytes().to_vec()).unwrap();

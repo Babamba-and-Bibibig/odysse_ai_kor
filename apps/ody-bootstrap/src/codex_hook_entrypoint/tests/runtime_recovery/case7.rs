@@ -354,7 +354,7 @@ fn case7_another_parent_cannot_continue_and_a_new_original_parent_turn_must_revi
             .unwrap();
             assert!(!matches!(response, CodexHookResponse::DenyPreTool { .. }), "{response:?}");
         } else {
-            assert!(result.unwrap_err().to_string().contains("원래 상위 담당"));
+            assert!(result.unwrap_err().to_string().contains("원래 상위 세션"));
             assert_eq!(c18_snapshot(&fixture.canonical).0, records);
         }
     }

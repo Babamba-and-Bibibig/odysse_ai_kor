@@ -1810,7 +1810,7 @@ fn c21_g1a_conflicting_child_authorities_for_one_runtime_target_fail_integrity()
     )
     .expect_err("G1 conflicting child authorities must produce no named selection");
     assert_eq!(error.kind(), CycleCatalogReadErrorKind::Integrity);
-    assert!(error.detail().contains("conflicting child authorities"), "{error}");
+    assert!(error.detail().contains("충돌하는 하위 권한"), "{error}");
 }
 
 #[test]

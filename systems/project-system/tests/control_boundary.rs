@@ -545,7 +545,7 @@ fn stop_router_preserves_durable_decisions_on_initial_and_repeated_stop() {
         assert_eq!(outcome.decision(), None);
         assert!(matches!(
             outcome.into_response(),
-            CodexHookResponse::Block { reason } if reason.contains("recovery failed closed")
+            CodexHookResponse::Block { reason } if reason.contains("복구가 안전 차단됐습니다")
         ));
         assert_eq!(fs::read(broken_database.path()).unwrap(), broken_before);
     }

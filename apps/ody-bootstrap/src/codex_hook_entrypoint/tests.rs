@@ -1582,7 +1582,7 @@ fn recovery_plan_mismatch_fails_before_canonical_append() {
             .require_canonical_append_allowed()
             .unwrap_err()
             .to_string()
-            .contains("rejected before canonical append")
+            .contains("정식 기록 추가 전에 세션 간 복구가 거부됐습니다")
     );
 
     let directory = TestDirectory::new();
@@ -1640,7 +1640,7 @@ fn recovery_plan_mismatch_fails_before_canonical_append() {
         },
     )
     .unwrap_err();
-    assert!(direct_error.to_string().contains("rejected before canonical append"));
+    assert!(direct_error.to_string().contains("정식 기록 추가 전에 세션 간 복구가 거부됐습니다"));
     assert_eq!(fs::read(&fixture.canonical).unwrap(), canonical_before);
     assert_eq!(fs::read(&history_path).unwrap(), history_before);
 
@@ -1661,7 +1661,7 @@ fn recovery_plan_mismatch_fails_before_canonical_append() {
     })
     .unwrap_err();
 
-    assert!(error.to_string().contains("rejected before canonical append"));
+    assert!(error.to_string().contains("정식 기록 추가 전에 세션 간 복구가 거부됐습니다"));
     assert!(output.is_empty());
     assert_eq!(fs::read(&fixture.canonical).unwrap(), canonical_before);
     assert_eq!(fs::read(&history_path).unwrap(), history_before);
@@ -1885,7 +1885,7 @@ fn c21_f0d_independently_seeded_structural_mismatch_is_mutation_free() {
     let error =
         bind_terminal_history(&mismatch_stop, &mismatch.hook.canonical, "cycle-1", &mismatch_root)
             .unwrap_err();
-    assert!(error.to_string().contains("existing 종료 준비 differs"));
+    assert!(error.to_string().contains("기존 종료 준비가 정식 FinalClose와 다릅니다"));
     assert_eq!(c21_f_lifecycle(&mismatch).phase(), LifecyclePhaseV1::TerminalPrepared);
     assert_eq!(c21_f_bytes(&mismatch.hook), mismatch_before);
 }
@@ -2289,7 +2289,7 @@ fn case8_waiting_cycle_automatically_continues_across_sessions() {
     }))
     .unwrap();
     let connected = run_waiting_recovery_prompt(&fixture, &same_session);
-    assert!(std::str::from_utf8(&connected).unwrap().contains("보충 입력이 현재 정식 turn에 연결"));
+    assert!(std::str::from_utf8(&connected).unwrap().contains("보충 입력이 현재 정식 턴에 연결"));
     let canonical_after_same_session = fs::read(&fixture.canonical).unwrap();
     assert_ne!(canonical_after_same_session, canonical_before);
     let (connected_records, connected_state) = c18_snapshot(&fixture.canonical);
@@ -2702,7 +2702,7 @@ fn case20_final_close_same_turn_pre_tool_is_denied_without_mutation() {
         denied["hookSpecificOutput"]["permissionDecisionReason"]
             .as_str()
             .unwrap()
-            .contains("after durable FinalClose")
+            .contains("영속 FinalClose 뒤")
     );
     assert_eq!(
         (
@@ -3000,7 +3000,7 @@ fn formal_stop_blocks_unfinished_work_but_closes_indeterminate_execution() {
         super::validate_case4_root_turn(&context, &root, "session-1", "turn-casual")
             .unwrap_err()
             .to_string()
-            .contains("not associated with the current formal root turn")
+            .contains("현재 정식 root turn에 연결되지 않았습니다")
     );
 }
 
@@ -3450,7 +3450,7 @@ fn mixed_control_markers_block_before_project_options_are_read() {
 
     let output = std::str::from_utf8(&output).unwrap();
     assert!(output.contains("\"decision\":\"block\""));
-    assert!(output.contains("cannot contain more than one"));
+    assert!(output.contains("둘 이상을 포함할 수 없습니다"));
     assert!(output.contains(FORMAL_CYCLE_END_MARKER));
 }
 

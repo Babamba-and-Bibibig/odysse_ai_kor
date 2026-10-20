@@ -1758,7 +1758,7 @@ mod tests {
             error.kind(),
             ody_application::ports::cycle_catalog_reader::CycleCatalogReadErrorKind::Integrity
         );
-        assert!(error.detail().contains("exact whole-cycle head changed"));
+        assert!(error.detail().contains("정확한 전체 싸이클 최신 상태가 변경됐습니다"));
     }
 
     #[test]
@@ -1771,7 +1771,7 @@ mod tests {
 
         let error = verify_adoption(&expected, &observed).unwrap_err();
 
-        assert!(error.detail().contains("canonical cycle set"));
+        assert!(error.detail().contains("정식 싸이클 집합"));
     }
 
     #[test]

@@ -598,7 +598,7 @@ fn setup_merges_selective_hooks_and_restore_preserves_exact_original_bytes() {
     assert_eq!(partial_retirement.status.code(), Some(2));
     assert!(
         String::from_utf8_lossy(&partial_retirement.stderr)
-            .contains("cached hook retirement state is not exact")
+            .contains("캐시된 훅 폐기 상태가 정확하지 않습니다")
     );
     fs::rename(&held_receipt, &receipt).unwrap();
 
@@ -609,7 +609,7 @@ fn setup_merges_selective_hooks_and_restore_preserves_exact_original_bytes() {
     let active_failure = run_managed_command(&user_prompt_command);
     assert_eq!(active_failure.status.code(), Some(2));
     assert!(
-        String::from_utf8_lossy(&active_failure.stderr).contains("고정 훅 관문 unavailable")
+        String::from_utf8_lossy(&active_failure.stderr).contains("고정 훅 관문을 사용할 수 없습니다")
     );
     assert_eq!(
         manager.disable(None).unwrap_err().kind(),
@@ -637,7 +637,7 @@ fn setup_merges_selective_hooks_and_restore_preserves_exact_original_bytes() {
     assert_eq!(retired_drift.status.code(), Some(2));
     assert!(
         String::from_utf8_lossy(&retired_drift.stderr)
-            .contains("cached hook retirement state is not exact")
+            .contains("캐시된 훅 폐기 상태가 정확하지 않습니다")
     );
     assert_source_hooks_unchanged(&source_hooks);
 }

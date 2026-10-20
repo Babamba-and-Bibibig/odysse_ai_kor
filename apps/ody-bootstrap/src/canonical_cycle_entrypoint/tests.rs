@@ -1096,7 +1096,7 @@ fn prompt_file_rejects_hash_mismatch_and_redirected_cache_paths() {
         Sha256Digest::of_payload(b"injection"),
     )
     .unwrap_err();
-    assert!(error.to_string().contains("expected SHA-256"));
+    assert!(error.to_string().contains("정식 지시 원문이 예상 SHA-256과 다릅니다"));
     assert!(!files.directory.join(".xavi").exists());
 
     crate::delegated_prompt_file::materialize(&files.directory, prompt, hash).unwrap();
@@ -1108,7 +1108,7 @@ fn prompt_file_rejects_hash_mismatch_and_redirected_cache_paths() {
         crate::delegated_prompt_file::materialize(&files.directory, prompt, hash)
             .unwrap_err()
             .to_string()
-            .contains("regular non-symlink file")
+            .contains("심볼릭 링크가 아닌 일반 파일")
     );
     fs::remove_dir(&path).unwrap();
     #[cfg(unix)]
@@ -1425,7 +1425,7 @@ fn blocked_stage8_accepted_for_report_is_rejected_without_append() {
         next,
     )
     .expect_err("Blocked Verification cannot enter ReportClose through the nondelegated gate");
-    assert!(error.to_string().contains("does not accept another judgment"));
+    assert!(error.to_string().contains("현재 싸이클 상태는 추가 판단을 받지 않습니다"));
 
     let store = SqliteCanonicalEvidenceStore::open_existing(database.path()).unwrap();
     assert_eq!(store.read_cycle("case13-cycle").unwrap(), before_records);
