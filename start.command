@@ -57,11 +57,59 @@ git_root=$(git -C "$root" rev-parse --show-toplevel) || fail '현재 폴더의 G
 [ "$(cd -- "$git_root" && pwd -P)" = "$root" ] || fail '소스 폴더와 Git 저장소의 루트가 다릅니다.'
 prepare_directory "$root/.xavi"
 
-# Hooks require a separate product repository. Prepare an empty working area only;
-# existing product files and repository history belong to the user.
+# Hooks require a separate product repository. An empty area or the unchanged
+# release document templates can be initialized; existing user work is preserved.
 prepare_directory "$root/project"
 if [ ! -e "$root/project/.git" ] && [ ! -L "$root/project/.git" ]; then
-    [ -z "$(ls -A "$root/project")" ] || fail 'project 폴더에 기존 파일이 있지만 독립 Git 저장소가 없습니다. 기존 자료의 연결 상태를 먼저 확인해 주세요.'
+    if ! python3 - "$root" <<'PY'
+import hashlib
+import json
+from pathlib import Path
+import stat
+import sys
+
+
+def plain_file(path):
+    metadata = path.lstat()
+    return stat.S_ISREG(metadata.st_mode) and metadata.st_nlink == 1
+
+
+def initial_project():
+    root = Path(sys.argv[1])
+    project = root / "project"
+    entries = {path.name for path in project.iterdir()}
+    if not entries:
+        return True
+    if entries != {"doc"}:
+        return False
+    documents = project / "doc"
+    if not stat.S_ISDIR(documents.lstat().st_mode):
+        return False
+    names = {
+        "starter.md", "ender.md", "00_base_code_structrue.md", "01_full_implementation_plan.md",
+        "02_recent_changes.md", "03_defects_and_cases.md", "03_case_history.md",
+        "04_next_session_work.md", "05_read_before_path_that.md",
+    }
+    if {path.name for path in documents.iterdir()} != names:
+        return False
+    manifest = root / "distribution/source-manifest.json"
+    if not plain_file(manifest):
+        return False
+    hashes = json.loads(manifest.read_text())["files"]
+    return all(plain_file(documents / name)
+               and hashes["project/doc/" + name] == hashlib.sha256((documents / name).read_bytes()).hexdigest()
+               for name in names)
+
+
+try:
+    valid = initial_project()
+except (OSError, ValueError, KeyError, TypeError):
+    valid = False
+sys.exit(0 if valid else 1)
+PY
+    then
+        fail 'project 폴더에 기존 파일이 있지만 독립 Git 저장소가 없습니다. 기존 자료의 연결 상태를 먼저 확인해 주세요.'
+    fi
     git -C "$root/project" init --quiet
 fi
 plain_directory "$root/project/.git" || fail 'project 폴더에는 독립 Git 저장소가 필요합니다.'
