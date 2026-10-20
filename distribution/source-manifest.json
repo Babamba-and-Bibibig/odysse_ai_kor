@@ -604,7 +604,7 @@
     "시작.command": "c81edfe67d28295299ba7d70d102476d7f0172f3303351650caf0fd4b555b197"
   },
   "source_kind": "reviewed-snapshot",
-  "source_review_sha256": "c324f6fb2ee80859e33976d1aa8124330fb2191811185595c51b0fd6f3d4389a",
-  "source_snapshot_sha256": "409fe7cd519bd1a80edff700b150e30f857894441320dea041bf447625665017",
+  "source_review_sha256": "5a063a3aeb8f3b7075a5164d00351efa9052be6cced107aba42d38e3639cceea",
+  "source_snapshot_sha256": "a343175757aad5514f77cd386bc42fe15bcd1bc18785be4994bfbb6c0107ea69",
   "version": "0.1.0"
 }
