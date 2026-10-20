@@ -89,61 +89,66 @@ fn case14_duplicate_agent_is_rejected_before_execution_and_corrected_dispatch_re
 fn case14_verification_dispatch_delivers_execution_guidance_and_preserves_replay() {
     use ody_domain::canonical_delegation::read_delegated_prompt_fields;
 
-    let directory = TestDirectory::new();
-    let fixture = seed_report_fixture_until(&directory.0, None, false, true);
-    let args = [
-        "dispatch", "--db", fixture.canonical.to_str().unwrap(), "--cycle-id", "cycle-1",
-        "--record-id", "case14-verification-injection", "--dispatch-id", "case14-verification",
-        "--logical-agent-id", "test", "--purpose", "Run the approved focused verification",
-        "--repo-root", fixture.bootstrap_root.to_str().unwrap(),
-    ].map(str::to_owned);
-    let work = br#"{"instructions":"Run the approved focused check","required_checks":["focused"],"verification_evidence_files":["execution/result.json"]}"#;
-    crate::canonical_cycle_entrypoint::run_protected(&args, work.to_vec()).unwrap();
-    let (records, _) = c18_snapshot(&fixture.canonical);
-    let injection = CompleteDelegatedInjection::decode(records.last().unwrap().source().payload()).unwrap();
-    assert!(injection.exact_prompt().starts_with(b"ODY_DELEGATED_PROMPT_V4\n"));
-    let fields = read_delegated_prompt_fields(injection.exact_prompt()).unwrap();
-    let cautions = fields.iter().find(|(key, _)| *key == "cautions").unwrap().1;
-    for required in [
-        "preserve structured results in the same tool execution",
-        "compare identities and hashes inside tool code",
-        "never reconstruct raw bytes from model-visible tool output",
-        "wait on its existing native session for completion or the next required checkpoint",
-        "루트 전용 starter/00-05 시작 절차는 반복하지 마세요",
-        "outer 60000ms, exec_command 30000ms, empty write_stdin 50000ms",
-        "실행 중인 native 대기 주위에 1초 미만 functions.wait 폴링을 중첩하지 마세요",
-        "요청하지 않은 제품 README/status/history 동기화를 추가하지 마세요",
-        "호스트 Bash 훅은 생략할 수 있습니다",
-        "prepare and use the exact current attempt",
-        "request the required host execution permission up front",
-        "one bounded verification driver at a fixed path",
-        "prefix_rule limited to the interpreter and exact driver path",
-        "preserves the first-failure stop and live-review checkpoints",
-        "intended product URL and verification session",
-        "when using CDP, select an explicit target",
-        "other browser protocols use their own session or page identity",
-        "목적 문서 또는 동일 문서 전환을 관측",
-        "기존 제목이나 고정 대기는 준비 완료의 근거가 아니다",
-        "native session에서 실시간 검수 stdin을 열린 상태로 유지",
-        "필수 검수 전이나 중간의 EOF는 입력 부재이며 확인점 통과가 아니다",
-        "닫힌 입력 상태를 기억하여 진행 중·후속 검수 대기를 실패로 끝낸다",
-        "대기 중·후속 protocol 요청을 거절한다",
-        "같은 실패를 진행 중·후속 검수 대기에 전달한다",
-        "소유 실행 정리 전에 부분 검사 결과를 보존한다",
-        "연결 시작 때만이 아니라 연결 수명 전체에서",
-        "실행권·승인·검수 입력에 경과 시간에 따른 만료를 추가하지 않는다",
+    for work in [
+        r#"{"instructions":"승인된 Rust 검사와 파일 검사를 실행한다","required_checks":["focused"],"verification_evidence_files":["execution/result.json"]}"#.as_bytes(),
+        r#"{"instructions":"제공된 driver로 승인된 브라우저 검사를 실행한다","required_checks":["browser"],"verification_evidence_files":["execution/result.json"]}"#.as_bytes(),
     ] {
-        assert!(cautions.contains(required), "worker prompt omitted: {required}");
-        assert_eq!(cautions.matches(required).count(), 1);
+        let directory = TestDirectory::new();
+        let fixture = seed_report_fixture_until(&directory.0, None, false, true);
+        let args = [
+            "dispatch", "--db", fixture.canonical.to_str().unwrap(), "--cycle-id", "cycle-1",
+            "--record-id", "case14-verification-injection", "--dispatch-id", "case14-verification",
+            "--logical-agent-id", "test", "--purpose", "Run the approved focused verification",
+            "--repo-root", fixture.bootstrap_root.to_str().unwrap(),
+        ].map(str::to_owned);
+        crate::canonical_cycle_entrypoint::run_protected(&args, work.to_vec()).unwrap();
+        let (records, _) = c18_snapshot(&fixture.canonical);
+        let injection = CompleteDelegatedInjection::decode(records.last().unwrap().source().payload()).unwrap();
+        assert!(injection.exact_prompt().starts_with(b"ODY_DELEGATED_PROMPT_V4\n"));
+        let fields = read_delegated_prompt_fields(injection.exact_prompt()).unwrap();
+        let cautions = fields.iter().find(|(key, _)| *key == "cautions").unwrap().1;
+        for required in [
+            "같은 도구 실행에서 구조화된 결과를 보존한다",
+            "동일성과 해시는 도구 코드 안에서 비교하고",
+            "모델에 보인 도구 출력으로 원문 바이트를 재구성하지 않는다",
+            "기존 native session으로 완료나 다음 필수 확인점을 기다린다",
+            "루트 전용 starter/00-05 시작 절차는 반복하지 마세요",
+            "outer 60000ms, exec_command 30000ms, empty write_stdin 50000ms",
+            "실행 중인 native 대기 주위에 1초 미만 functions.wait 폴링을 중첩하지 마세요",
+            "요청하지 않은 제품 README/status/history 동기화를 추가하지 마세요",
+            "호스트 Bash 훅은 생략할 수 있습니다",
+            "현재 검사 담당만 정확한 현재 시도에 선언된 tmp/runtime 디렉터리와 선언된 증거 파일의 부모 디렉터리를 준비하고 사용할 수 있다",
+            "필요한 호스트 실행 권한을 미리 요청한다",
+            "승인된 작업에 브라우저 검증이 포함될 때만",
+            "skills/ody_skills/references/browser-verification.md",
+            "native session에서 실시간 검수 stdin을 열어 두고",
+            "필수 검수 전이나 도중의 EOF는 입력 부재이며 통과한 확인점이 아니다",
+            "입력이 닫힌 상태를 보존하여 진행 중·후속 검수 대기를 실패 처리한다",
+            "실행권·승인·검수 입력에 경과 시간에 따른 만료를 추가하지 않는다",
+        ] {
+            assert!(cautions.contains(required), "worker prompt omitted: {required}");
+            assert_eq!(cautions.matches(required).count(), 1);
+        }
+        let browser = include_str!("../../../../../skills/ody_skills/references/browser-verification.md");
+        let starter = include_str!("../../../../../ody_doc/sub_agent/test/starter.md");
+        assert!(starter.contains("브라우저 검증이 없으면 해당 상세 문서를 읽지 않는다"));
+        assert!(starter.contains("skills/ody_skills/references/browser-verification.md"));
+        for detail in ["CDP", "viewport", "고정 경로의 범위가 한정된 검증 driver 하나",
+                       "prefix_rule`은 interpreter와 정확한 driver 경로로 한정",
+                       "대기 중 및 후속 프로토콜 요청"] {
+            assert!(!cautions.contains(detail), "브라우저 검증이 없는 지시에 브라우저 상세가 포함됨: {detail}");
+            assert!(!starter.contains(detail), "공통 starter에 브라우저 상세가 포함됨: {detail}");
+            assert!(browser.contains(detail), "조건부 브라우저 참조에 상세가 누락됨: {detail}");
+        }
+        // TMPDIR appears in both the concrete environment and the authorized runtime path list.
+        assert!(cautions.contains(".xavi/validation/cycle-1/stage8-attempt8/tmp"));
+        let stop = fields.iter().find(|(key, _)| *key == "stop_criteria").unwrap().1;
+        assert!(stop.contains("inspect completion and exit_code before any dependent action"));
+        assert!(stop.contains("never pass a checkpoint"));
+        assert!(!fields.iter().any(|(key, _)| *key == "orchestra_plan"));
+        crate::canonical_cycle_entrypoint::run_protected(&args, work.to_vec()).unwrap();
+        assert_eq!(c18_snapshot(&fixture.canonical).0, records, "exact replay must preserve stored bytes");
     }
-    // TMPDIR appears in both the concrete environment and the authorized runtime path list.
-    assert!(cautions.contains(".xavi/validation/cycle-1/stage8-attempt8/tmp"));
-    let stop = fields.iter().find(|(key, _)| *key == "stop_criteria").unwrap().1;
-    assert!(stop.contains("inspect completion and exit_code before any dependent action"));
-    assert!(stop.contains("never pass a checkpoint"));
-    assert!(!fields.iter().any(|(key, _)| *key == "orchestra_plan"));
-    crate::canonical_cycle_entrypoint::run_protected(&args, work.to_vec()).unwrap();
-    assert_eq!(c18_snapshot(&fixture.canonical).0, records, "exact replay must preserve stored bytes");
 }
 
 #[test]

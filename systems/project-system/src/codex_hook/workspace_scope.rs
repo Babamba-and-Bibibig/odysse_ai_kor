@@ -1279,7 +1279,7 @@ mod tests {
         }
         let denied = invoke("cat ody_doc/03_defects_and_cases.md | python3 -c 'import sys; print(sys.stdin.read())'".to_owned(), &[], false).unwrap();
         let CodexHookResponse::DenyPreTool { reason } = denied.control_response() else { panic!("expected denial") };
-        assert!(reason.contains("거부된 명령: python3") && reason.contains("적용 cwd:"));
+        assert!(reason.contains("거부된 명령: python3") && reason.contains("적용 작업 디렉터리:"));
         assert!(invoke(command(&format!("cat '{}/ody_doc/03_defects_and_cases.md' | python3 -c 'import sys; print(sys.stdin.read())'", root.display())), &[], false).is_none());
         std::fs::remove_dir_all(root).unwrap();
     }

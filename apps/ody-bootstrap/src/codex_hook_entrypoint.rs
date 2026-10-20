@@ -923,7 +923,7 @@ fn classify_case4_execution(
             admission.snapshot_head_order()
         ),
     };
-    Err(format!("Bash mutation differs from both the live operation and an exact stored replay: {detail}. 현재 상태를 조회한 뒤 판단 근거를 다시 확인하세요.").into())
+    Err(format!("Bash 변경이 현재 동작 및 정확히 일치하는 저장된 재생 모두와 다릅니다: {detail}. 현재 상태를 조회한 뒤 판단 근거를 다시 확인하세요.").into())
 }
 
 #[allow(clippy::too_many_arguments)]

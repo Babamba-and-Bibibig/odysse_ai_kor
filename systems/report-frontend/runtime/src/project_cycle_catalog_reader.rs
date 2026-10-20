@@ -2042,7 +2042,7 @@ mod tests {
         for forbidden in ["SECRET_RETURN", "raw-hash", "raw-line"] {
             assert!(!advanced.detail().contains(forbidden));
         }
-        assert!(advanced.detail().contains("strict 상관 검증"));
+        assert!(advanced.detail().contains("엄격한 상관 검증"));
     }
 
     #[test]
