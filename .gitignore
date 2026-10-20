@@ -41,3 +41,17 @@ __pycache__/
 *.p12
 
 /distribution/source-manifest.local.json
+
+!/project/
+/project/*
+!/project/doc/
+/project/doc/*
+!/project/doc/00_base_code_structrue.md
+!/project/doc/01_full_implementation_plan.md
+!/project/doc/02_recent_changes.md
+!/project/doc/03_case_history.md
+!/project/doc/03_defects_and_cases.md
+!/project/doc/04_next_session_work.md
+!/project/doc/05_read_before_path_that.md
+!/project/doc/ender.md
+!/project/doc/starter.md

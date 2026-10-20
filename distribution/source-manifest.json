@@ -1,11 +1,11 @@
 {
-  "engine_source_commit": "bee07f1def090c4f087fa7fafea713054384c6e5",
+  "engine_source_commit": "71e8f92abc123fd5b8f2e2179aa35b836c7eca8c",
   "executable_files": [
     "start.command"
   ],
   "files": {
     ".cargo/config.toml": "b923751bad1d627794c8174e6f56bcc6838356f79bf103ec6ce16d5d65a3db58",
-    ".gitignore": "13921ff62851166f0cc7b6b93676b4c52840f5cc39d764cec90a2e4ee17f609e",
+    ".gitignore": "413355ea8d40791b614657b832dc299e61c5fc1736dd6b43891729d632335181",
     "AGENTS.md": "c87b160c928782bb778a080e49dd875e538171df9cadd66d4ba432f7de31352c",
     "Cargo.lock": "d35ec06d7d78b5a4445bdc3ed0256381b1c17c3be234ece6da4edf44c9099998",
     "Cargo.toml": "e108eb274ad53fd180ef59853dd966b18ba4dcd3c2eaba00c60e4501c56bfba7",
@@ -92,7 +92,7 @@
     "ody_doc/03_case_history.md": "d1ff59244f8792727efaf2f504cb41231f6f0904597a002828317c847c4edac9",
     "ody_doc/03_defects_and_cases.md": "78960dfed0c599c019524bd902c72b29517fb97c6ec02fb2e302ea3d0953809f",
     "ody_doc/04_next_session_work.md": "8f265522d7cd16a9bdb0617e6b24a03d9b5493cc8210d06ea7754b03a2922bec",
-    "ody_doc/05_read_before_path_that.md": "b0bcbc062347f03f9a6935688a61392ecd5f755e8caecb56fa72f956e792fac9",
+    "ody_doc/05_read_before_path_that.md": "44186e2720ef7a34ea5aae6f5b5566b2993b9442af850c962f34a94adefcc0ca",
     "ody_doc/sub_agent/code/starter.md": "c1206e9828ba62304cbc636c28e78cc1eb71b8604cf505320eb14c940f5b5877",
     "ody_doc/sub_agent/correction/starter.md": "bf590c9ed734a3bc85bb6af8dd6f6f99dfa70373466bfa8d41e1690631d10c06",
     "ody_doc/sub_agent/orchestra/starter.md": "45a49cbdbcb8f5873b12452d35aa02ecc3ece47ccf4655a77badf645f494d925",
@@ -100,6 +100,15 @@
     "ody_doc/sub_agent/report/starter.md": "a1d44eaeca3d219565bbd5733bc2938c6501ba436e509815ccacb0cfa666eb9a",
     "ody_doc/sub_agent/review/starter.md": "94422c8db2f51df8afa09dc4732b1b35d4bb155b86e38ec4223324ca00d5cd9d",
     "ody_doc/sub_agent/test/starter.md": "f31437b8ebd8ddd31aa4d8e8ff66b13b2db4396a4edad26623ca28c69356e816",
+    "project/doc/00_base_code_structrue.md": "1e7adf3d8c484802e8ff28293b385d0d7c0150366dbd7658e10a771f726a9d5d",
+    "project/doc/01_full_implementation_plan.md": "c3c226ad2871757d06cd8213292040d4f8bcf55588b2280cffee19ea6ef56598",
+    "project/doc/02_recent_changes.md": "c4a95142ae7b7617a4e4805fdaa3c88490309c7108e3a74a900eb53a41303969",
+    "project/doc/03_case_history.md": "473078c35ee7850ae68f3cc10a34bcd4feb0fcc3046f0c3b91613ab399d16003",
+    "project/doc/03_defects_and_cases.md": "79e1621a3c2e398394e174686a6f6a9077967ccba5b6674306d7ff82c2d72a10",
+    "project/doc/04_next_session_work.md": "c627827970217f9d9ea312ba43e96c13c4d832ed96916e541b4e5a8a135bddc7",
+    "project/doc/05_read_before_path_that.md": "79293142b0aadbf685907e5a550cab336a52fab7adf405c6ae84cc6ce2148a44",
+    "project/doc/ender.md": "48050a9d66c764fba311247586c0311d5a0505b7b339ae5d4d93810de2a35e7d",
+    "project/doc/starter.md": "e8e82a37a21c805f6705a8f8d09e9f6b561ac3699894cdbf38f24d3c9d78bc57",
     "rustfmt.toml": "f74204a6f92aa7422a16ecb2ffe2d5bae0f123b778d08b5db1a398a3c9ca4306",
     "skills/README.md": "18549afa7e7fef4d4a24c1ffd1e6f25012706e8861080fecd60a63a330046fc5",
     "skills/link.py": "bdca7cca7c74099d7b44521b2496f8c59e15d28a0b9e11a790be37d4814569b6",
@@ -595,7 +604,7 @@
     "시작.command": "52fdd3df60f5a9fd4cd63c158145b137d88b35e521bb4553a5fb94e692647c34"
   },
   "source_kind": "reviewed-snapshot",
-  "source_review_sha256": "4fb7b2d908b6168c223898f06d0a7bcfea17284076d253ca01e996de84b136ba",
-  "source_snapshot_sha256": "75c25bbd8a018a6b6cd62b80af814e62bd694720c1f863b922410af282954ba5",
+  "source_review_sha256": "bd01f802a540a91841472edc6145fc672f6dcce29f98c3cf1907623d4398df21",
+  "source_snapshot_sha256": "6a9c9db9349de1f8bbdcacd95ddcfa8364f4a0fe9fbf54d894f719caa20367f9",
   "version": "0.1.0"
 }
