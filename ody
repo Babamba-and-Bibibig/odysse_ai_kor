@@ -261,12 +261,13 @@ def check_working(root, old, new, project_doc, ody_doc):
             raise ValueError("로컬 Ody 소스가 변경되어 중단했습니다: " + name)
     changes = {}
     for name in sorted(old.keys() | new.keys()):
+        # Do not claim a user document in HEAD/index, even when its update is deferred.
+        if name not in old and (name in changed or snapshot(root, name) is not None):
+            raise ValueError("새 소스 경로에 사용자 파일이 있습니다: " + name)
         if not wanted(name, project_doc, ody_doc):
             continue
         expected = {"sha256": sha(new[name][1]), "mode": new[name][0]} if name in new else None
         actual = snapshot(root, name)
-        if name not in old and actual is not None and not (name in PROJECT_DOCS or is_document(name)):
-            raise ValueError("새 소스 경로에 사용자 파일이 있습니다: " + name)
         if actual != expected:
             changes[name] = {"before": actual, "after": expected}
     return changes
