@@ -40,6 +40,43 @@ impl RawEvidenceReadService {
         self.reader.show_cycle_event(cycle_id, event_id)
     }
 
+    /// Reads one latest exact-kind candidate without loading the cycle's raw history.
+    ///
+    /// # Errors
+    /// Returns an error for empty identifiers or a persistence failure.
+    pub fn latest_cycle_kind(
+        &self,
+        cycle_id: &str,
+        kind: &str,
+        metadata_identity: Option<(&str, &str, &str)>,
+    ) -> RawEvidenceReadResult<Option<RawEvidenceRecord>> {
+        validate_required_identifier("cycle_id", cycle_id)?;
+        validate_required_identifier("kind", kind)?;
+        if let Some((value, scope, delivery)) = metadata_identity {
+            for field in [value, scope, delivery] {
+                validate_required_identifier("metadata_identity", field)?;
+            }
+        }
+        self.reader.latest_cycle_kind(cycle_id, kind, metadata_identity)
+    }
+
+    /// Reads one metadata-filtered candidate without loading raw history bodies.
+    ///
+    /// # Errors
+    /// Returns an error for empty identifiers or a persistence failure.
+    pub fn latest_cycle_kind_matching(
+        &self,
+        cycle_id: &str,
+        kind: &str,
+        field: &str,
+        value: &str,
+    ) -> RawEvidenceReadResult<Option<RawEvidenceRecord>> {
+        for (name, input) in [("cycle_id", cycle_id), ("kind", kind), ("field", field), ("value", value)] {
+            validate_required_identifier(name, input)?;
+        }
+        self.reader.latest_cycle_kind_matching(cycle_id, kind, field, value)
+    }
+
     /// Reads exact-cycle, same-session continuation receipt candidates after one row cursor.
     ///
     /// # Errors

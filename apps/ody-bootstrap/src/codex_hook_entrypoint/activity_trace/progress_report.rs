@@ -1,4 +1,4 @@
-//! Five-minute reporting at actual root events. No timer, wakeup, or workflow authority.
+//! Evidence-gated reporting at root events. Time alone never creates another report.
 
 use super::*;
 use fs2::FileExt;
@@ -96,14 +96,34 @@ impl ActivityTrace {
             Err(error) => return Err(error.into()),
         }
         let guard = ProgressReportLock(guard);
-        let event_id =
-            format!("ody-progress-v1-{}-{slot}", Sha256Digest::of_payload(self.cycle.as_bytes()));
-        if self.path.try_exists()?
-            && RawEvidenceReadService::new(SqliteRawEvidenceReader::open_read_only(&self.path)?)
-                .show_cycle_event(&self.cycle, &event_id)?
-                .is_some()
-        {
-            return Ok(None);
+        let cycle_hash = Sha256Digest::of_payload(self.cycle.as_bytes());
+        let event_id = format!("ody-progress-v2-{cycle_hash}-{slot}");
+        let reader = self.path.try_exists()?.then(|| {
+            SqliteRawEvidenceReader::open_read_only(&self.path).map(RawEvidenceReadService::new)
+        }).transpose()?;
+        let mut previous = None;
+        let mut evidence = None;
+        if let Some(reader) = &reader {
+            // v1 receipts remain immutable and still suppress their delivered slot.
+            for id in [&event_id, &format!("ody-progress-v1-{cycle_hash}-{slot}")] {
+                if reader.show_cycle_event(&self.cycle, id)?.is_some() { return Ok(None); }
+            }
+            previous = reader.latest_cycle_kind(&self.cycle, "ProgressReportContextDelivered", None)?;
+            for kind in ["PostToolUse", "PermissionRequest"] {
+                if let Some(candidate) = reader.latest_cycle_kind(&self.cycle, kind,
+                    Some(("progress_evidence", "progress_scope", "progress_delivery")))? {
+                    let metadata: Value = serde_json::from_str(&candidate.metadata_json_raw)?;
+                    let actual = CodexHookInput::parse(candidate.body.as_bytes())?;
+                    if metadata["producer"] != "codex_hook"
+                        || metadata["actor_status"] == "scope_only"
+                        || actual.progress_evidence_identity().is_none() {
+                        return Err("진행 보고 근거가 원래 관측과 일치하지 않습니다".into());
+                    }
+                    if evidence.as_ref().is_none_or(|old: &ody_domain::raw_evidence::RawEvidenceRecord| old.row_id < candidate.row_id) {
+                        evidence = Some(candidate);
+                    }
+                }
+            }
         }
         // Routing may have advanced/closed the cycle since ActivityTrace was resolved.
         let snapshot = open_evidence_read_only(&self.database)?.read_cycle_snapshot(&self.cycle)?;
@@ -115,12 +135,23 @@ impl ActivityTrace {
         }
         let head =
             snapshot.records().last().ok_or("진행 보고에는 정식 원장의 head가 필요합니다")?;
+        let head_hash = head.source().envelope_hash().to_string();
+        let evidence_cursor = evidence.as_ref().map_or(0, |row| row.row_id);
+        if let Some(previous) = &previous {
+            let metadata: Value = serde_json::from_str(&previous.metadata_json_raw)?;
+            // A v1 report described the then-observed state; never rewrite its receipt.
+            let consumed = metadata["evidence_row_id"].as_i64().unwrap_or(previous.row_id);
+            if metadata["head"] == head.source().record_id()
+                && metadata["head_hash"] == head_hash
+                && evidence_cursor <= consumed {
+                return Ok(None);
+            }
+        }
         let stage = super::super::stage_notice::state_label(snapshot.state());
-        let tool = input.tool_activity().map(|tool| tool.tool_name).unwrap_or("사용자 입력");
+        let evidence_label = evidence.as_ref().map_or("정식 작업 상태".to_owned(), |row| row.summary.clone());
         let context = format!(
-            "5분주기 중간보고 — 실제 이벤트 도착 시점입니다(싸이클 시작 후 {}분). 현재 {stage}. 이번에 수신한 사건: {} / {tool}. 이 사건과 이미 확인한 작업 결과를 근거로 현재 작업·지난 보고 이후 실제 결과·지연/대기 근거·남은 일을 사용자에게2~4문장으로 보고하세요. 도구 반환·승인 요청만으로 PASS나 담당 완료를 추정하지 말고, 지연 원인이 확인되지 않으면 미확정이라고 밝히세요. 같은 대기 상태이면 새 진척이 없다는 사실만 짧게 알리며 원문/로그 재조회·재출력이나 담당 중단·재실행을 추가하지 마세요. 긴 실행/승인 대기 중에는 정시 알림이 없고 다음 실제 이벤트에서 보고합니다. 원래 도구 결과·현재 권한·단계·반환 검토는 유지합니다.",
+            "5분주기 중간보고 — 미전달 근거가 있는 실제 이벤트입니다(싸이클 시작 후 {}분). 현재 {stage}. 보고 근거: {evidence_label}. 이미 수신한 근거에서 지난 보고 이후 바뀐 작업·결과·대기 사유·남은 일만 사용자에게2~4문장으로 보고하세요. 첫 대기 안내 이후 같은 상태이면 시간 경과·wait timeout·부모의 반복 문장을 새 진척으로 보고하지 마세요. 도구 반환·승인 요청만으로 PASS나 담당 완료를 추정하지 마세요. 원문/로그 재조회·재출력이나 담당 중단·재실행을 추가하지 마세요. 정상 승인 대기는 유지하며 원래 도구 결과·현재 권한·단계·반환 검토는 그대로 처리합니다.",
             elapsed / 60_000_000_000,
-            input.event_name(),
         );
         Ok(Some(ProgressReport {
             _guard: guard,
@@ -135,7 +166,9 @@ impl ActivityTrace {
                 metadata_json: json!({"producer":"codex_hook", "slot":slot.to_string(),
                     "session":input.runtime_session_id(), "turn":input.runtime_turn_id(),
                     "event":input.event_name(), "input_hash":Sha256Digest::of_payload(input.raw()).to_string(),
-                    "head":head.source().record_id(), "head_hash":head.source().envelope_hash().to_string(),
+                    "head":head.source().record_id(), "head_hash":head_hash,
+                    "evidence_row_id":evidence_cursor,
+                    "evidence_event_id":evidence.as_ref().map(|row| row.event_id.as_str()),
                     "started_at":self.report_started_at.map(|value| value.to_string())}).to_string(),
                 received_at: format!("unix-nanos:{now}"),
             },

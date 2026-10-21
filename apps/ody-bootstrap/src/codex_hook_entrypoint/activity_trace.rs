@@ -155,6 +155,12 @@ pub(super) fn tool_notice(
         CodexHookResponse::DenyPreTool { reason } => Some(reason.as_str()),
         _ => None,
     };
+    if prior.is_none() && denied.is_none() && tool.delegated_wait_outcome()
+        == Some(ody_project_system::codex_hook::activity::DelegatedWaitOutcome::TimedOut) {
+        // Expiry contains no new result to inspect. Keep genuine warnings/denials;
+        // the original host response and raw receipt remain available.
+        return None;
+    }
     let waiting = tool.tool_name.ends_with("wait_agent");
     if prior.is_none() && denied.is_none()
         && (trace.is_none() || tool.response.is_none() && !waiting)
@@ -534,6 +540,10 @@ impl ActivityTrace {
             "target": tool.input.get("task_name").or_else(|| tool.input.get("target")),
             "input_hash": Sha256Digest::of_payload(tool.input.to_string().as_bytes()).to_string(),
             "response_hash": tool.response.map(|value| Sha256Digest::of_payload(value.to_string().as_bytes()).to_string()),
+            "wait_call": super::delegation_control::wait_call(input),
+            "progress_evidence": if self.scope_only { None } else { input.progress_evidence_identity().map(|hash| hash.to_string()) },
+            "progress_scope": if self.scope_only { None } else { input.progress_evidence_scope().map(|hash| hash.to_string()) },
+            "progress_delivery": if self.scope_only { None } else { input.progress_evidence_delivery().map(|hash| hash.to_string()) },
         });
         if self.scope_only {
             metadata["actor_status"] = json!("scope_only");
@@ -587,6 +597,7 @@ impl ActivityTrace {
             "runtime_agent_id": self.actor.runtime().runtime_agent_id().value(),
             "authority_source_id": self.actor.record_id(), "event": input.event_name(),
             "raw_hash": Sha256Digest::of_payload(input.raw()).to_string(),
+            "progress_evidence": if self.scope_only { None } else { input.progress_evidence_identity().map(|hash| hash.to_string()) },
         });
         if self.scope_only {
             metadata["actor_status"] = json!("scope_only");
@@ -614,18 +625,29 @@ impl ActivityTrace {
         input: &CodexHookInput,
         response: &CodexHookResponse,
     ) -> EntryResult<Option<RawEvidenceAppend>> {
-        let CodexHookResponse::DenyPreTool { reason } = response.control_response() else {
-            return Ok(None);
+        let (decision, reason, updated_input) = match response.control_response() {
+            CodexHookResponse::DenyPreTool { reason } => ("deny", reason.as_str(), None),
+            CodexHookResponse::AllowPreToolWithUpdatedInput { updated_input }
+                if input.tool_activity().is_some_and(|tool|
+                    tool.delegated_wait_outcome() == Some(ody_project_system::codex_hook::activity::DelegatedWaitOutcome::Pending)) =>
+                ("allow_updated_input", "현재 정식 root의 미수신 담당 결과 대기: 수신 구간 확대, 실행권·승인·완료 변경 없음", Some(updated_input)),
+            _ => return Ok(None),
         };
         let Some(mut event) = self.tool_event(input)? else { return Ok(None) };
         event.event_id.push_str("-decision");
         event.kind = "XaviPreToolDecision".to_owned();
-        event.summary = "Ody 실행 전 거부".to_owned();
-        event.body = json!({"decision": "deny", "reason": reason}).to_string();
+        event.summary = if updated_input.is_some() { "Ody 위임 대기 입력 변경 제안" } else { "Ody 실행 전 거부" }.to_owned();
+        event.body = if let Some(updated_input) = updated_input {
+            json!({"decision":decision, "reason":reason, "updated_input":updated_input,
+                "requested_input":input.tool_activity().map(|tool| tool.input), "execution_confirmed":false}).to_string()
+        } else { json!({"decision":decision, "reason":reason}).to_string() };
         let mut metadata: Value = serde_json::from_str(&event.metadata_json)?;
         metadata["source_kind"] = json!("xavi_policy_observation");
-        metadata["decision"] = json!("deny");
+        metadata["decision"] = json!(decision);
         metadata["reason"] = json!(reason);
+        if let Some(window) = updated_input.and_then(|value| value["timeout_ms"].as_u64()) {
+            metadata["wait_rewrite_scope"] = json!(super::delegation_control::wait_scope(input, window));
+        }
         event.metadata_json = metadata.to_string();
         self.record(event).map(Some)
     }

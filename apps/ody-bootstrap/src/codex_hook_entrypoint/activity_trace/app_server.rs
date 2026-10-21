@@ -8,8 +8,14 @@ impl ActivityTrace {
         input: &CodexHookInput,
         read: &mut impl FnMut(&str, &str) -> EntryResult<Vec<Value>>,
     ) -> EntryResult<Option<bool>> {
-        // No assistant/tool item exists at prompt or child-start admission yet.
-        if input.user_prompt().is_some() || input.subagent_start().is_some() {
+        // Raw wait inputs remain recorded. Only known wait requests/expiries defer
+        // supplementary collection to a substantive result or lifecycle boundary.
+        // Other Pre/Permission events may have no later Post (denial, handler error,
+        // cancellation), so preserve their existing visible-item collection.
+        if input.user_prompt().is_some() || input.subagent_start().is_some()
+            || input.tool_activity().is_some_and(|tool| matches!(tool.delegated_wait_outcome(),
+                Some(ody_project_system::codex_hook::activity::DelegatedWaitOutcome::Pending
+                    | ody_project_system::codex_hook::activity::DelegatedWaitOutcome::TimedOut))) {
             return Ok(None);
         }
         let Some(turn) = input.runtime_turn_id() else { return Ok(None) };

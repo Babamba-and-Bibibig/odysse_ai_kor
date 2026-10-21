@@ -27,6 +27,34 @@ pub trait RawEvidenceReader: Send + Sync {
         event_id: &str,
     ) -> RawEvidenceReadResult<Option<RawEvidenceRecord>>;
 
+    /// Reads the newest row of an exact kind. Optional metadata fields identify
+    /// (value, observation scope, delivery). Returns the newest value transition in
+    /// each scope after removing repeat deliveries. Without a scope, a value is its
+    /// own scope, preserving first-observation deduplication for opaque events.
+    /// Metadata grants no workflow authority.
+    ///
+    /// # Errors
+    /// Returns an adapter error when persistent storage cannot perform the lookup.
+    fn latest_cycle_kind(
+        &self,
+        cycle_id: &str,
+        kind: &str,
+        metadata_identity: Option<(&str, &str, &str)>,
+    ) -> RawEvidenceReadResult<Option<RawEvidenceRecord>>;
+
+    /// Reads the latest exact-cycle/kind row with an exact string metadata field.
+    /// The consumer must validate its body; this filter grants no authority.
+    ///
+    /// # Errors
+    /// Returns an adapter error when persistent storage cannot perform the lookup.
+    fn latest_cycle_kind_matching(
+        &self,
+        cycle_id: &str,
+        kind: &str,
+        field: &str,
+        value: &str,
+    ) -> RawEvidenceReadResult<Option<RawEvidenceRecord>>;
+
     /// Reads later prompt receipts for one exact cycle and session in durable row order.
     /// Metadata filters candidates only; the consumer must recheck each exact raw body.
     ///

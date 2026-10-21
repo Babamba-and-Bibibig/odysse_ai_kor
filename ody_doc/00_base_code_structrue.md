@@ -55,6 +55,7 @@ Ody는 개발 작업 절차를 지원하는 시스템이며 실행 명령은 `od
 | 현재 동작과 허용 선택 | `systems/work-cycle/application/src/services/next_operation_service.rs`와 같은 이름의 디렉터리, `apps/ody-bootstrap/src/next_operation_renderer.rs` |
 | 정식 지시·반환·복구 | `systems/work-cycle/domain/src/canonical_delegation.rs`, `canonical_interruption.rs`, `canonical_recovery/`, 애플리케이션 위임/복구 서비스 |
 | 훅·권한·범위·실제 알림 | `systems/project-system/src/codex_hook.rs`, `codex_hook/`, `apps/ody-bootstrap/src/codex_hook_entrypoint.rs`와 같은 이름의 디렉터리 |
+| 진행 보고·정식 위임 대기 | `activity_trace/progress_report.rs`, `delegation_control::wait_input`; 새 정식 상태·미전달 실제 결과와 실제 Post 확인을 구분하며 [05-09](05_read_before_path_that.md#guard-05-09)를 따른다. |
 | 로컬 설치·갱신 | `start.command`, `distribution/preserve.py`, `systems/project-system/src/project_codex_hooks.rs` |
 | 근거·영속 이력 | `systems/evidence-db/src/canonical_evidence/`, `project_history/`, `development_trace/`, `factory.rs` |
 | 보고 준비·원본 근거 접근 | `apps/ody-bootstrap/src/project_report_entrypoint/`, 실행 계층의 `project_cycle_catalog_reader/`와 `project_report_runtime.rs` |
@@ -78,6 +79,6 @@ Ody는 개발 작업 절차를 지원하는 시스템이며 실행 명령은 `od
 
 검증 공통 지시는 필수 실패 중단·FAIL/UNRUN·권한·근거·실시간 검수·EOF·시간 만료 금지를 유지한다. 승인된 작업에 브라우저 검증이 포함될 때만 BootstrapRoot의 `skills/ody_skills/references/browser-verification.md`를 읽어 준비·driver·target·캡처·연결 상세를 적용한다. 자동 지시와 필수 Test starter의 읽기 범위를 함께 맞추고 저장된 지시·해시·재생 자료는 변경하지 않는다.
 
-배포 번역 입력은 변경된 문구뿐 아니라 영어 Rust 후보의 미변경·부분 번역 누락도 원문과 모든 사용 문맥에 연결한다. 파일별 override는 전체 문자열에 일치하지만 공통 사전 fallback은 부분 치환이므로 `preserved`·언어값 `null`도 최종 언어 검사를 통과해야 한다. 정확한 기계 계약·원문·fixture의 한국어 보존은 `literal_preservations`의 이유와 모든 사용 문맥을 `en.preserved.json`에 결속하고 원문 전체를 유지한다. 문구·문맥이 바뀌면 예외를 재검토하며 파일 전체나 test 선언 뒤를 면제하지 않는다. `render_source`를 누락 발견과 생성에 함께 사용하고 `validate_outputs`의 Rust 구조·최종 영어 리터럴 검사와 `check_frontend.cjs`의 JavaScript 구조·언어 검사를 응답 적용·review/resume·저장 후보의 게시 전 읽기에도 유지한다. 검사 통과만으로 보존의 의미적 타당성이나 외부 PC의 실제 알림 인수를 증명하지 않는다.
+배포 번역 입력은 변경된 문구뿐 아니라 영어 Rust 후보의 미변경·부분 번역 누락도 원문과 모든 사용 문맥에 연결한다. 파일별 override는 전체 문자열에 일치하지만 공통 사전 fallback은 부분 치환이므로 `preserved`·언어값 `null`도 최종 언어 검사를 통과해야 한다. 정확한 기계 계약·원문·fixture의 한국어 보존은 `literal_preservations`의 이유와 모든 사용 문맥을 `en.preserved.json`에 결속하고 원문 전체를 유지한다. 문구·문맥이 바뀌면 예외를 재검토하며 파일 전체나 test 선언 뒤를 면제하지 않는다. `render_source`를 누락 발견과 생성에 함께 사용하고 `validate_outputs`의 Rust 구조·최종 영어 리터럴 검사와 `check_frontend.cjs`의 JavaScript 구조·언어 검사를 응답 적용·review/resume·저장 후보의 게시 전 읽기에도 유지한다. `validate_outputs`는 실제 선택한 언어 목록을 `check_frontend.cjs`에 전달하며 단일 언어 게시·재시도에서도 해당 후보를 검사한다. `check_changed_outputs`는 Rust 빌드 입력이 바뀐 후보에 release 빌드와 `cargo test --locked --workspace`를 실행한다. `review_release.py`가 바뀌면 출력이 같은 후보도 새 Rust 검사를 거친다. 격리 후보의 명령별 결과를 저장하고 첫 실패에서 준비 완료를 차단하며, 재사용 조건을 충족한 미변경 후보만 재사용하고 실제 제품 `project/`는 workspace에서 제외한다. 검사 통과만으로 보존의 의미적 타당성이나 외부 PC의 실제 알림 인수를 증명하지 않는다.
 
 현재 구조에는 모든 수동/자동 경로의 프로젝트 이름 권위 미통합, 제공자에 독립적인 연동 경계의 미완성, 일부 외부 어댑터의 구체 DB 생성, 표시 타입에 남은 기술·과거 명칭이 있다. 이 설명은 자동 개편 지시가 아니다. 변경 전에 [보호 동작](05_read_before_path_that.md)을 읽고 관련 Case를 등록한다.

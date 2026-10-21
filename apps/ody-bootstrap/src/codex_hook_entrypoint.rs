@@ -2644,6 +2644,9 @@ fn handle_project_response(
                 if matches!(&bash_pre_guard, Case4BashPreGuard::IrrelevantBash) {
                     return Ok(CodexHookResponse::Continue);
                 }
+                if let Ok(Some(response)) = delegation_control::wait_input(input, context.cycle_id(), &snapshot, bootstrap_root) {
+                    return Ok(response);
+                }
                 if relevant_bash_post {
                     let response = reconcile_case4_bash_post(
                         &manager,

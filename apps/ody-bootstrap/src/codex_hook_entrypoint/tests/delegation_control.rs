@@ -3,6 +3,174 @@ use serde_json::json;
 use ody_application::ports::raw_evidence_reader::RawEvidenceReader;
 use ody_evidence_db::development_trace::sqlite_raw_evidence_reader::SqliteRawEvidenceReader;
 
+fn case1_wait(arguments: serde_json::Value, call: &str) -> serde_json::Value {
+    json!({"session_id":"session-old", "turn_id":"turn-stage4-owner",
+        "hook_event_name":"PreToolUse", "tool_name":"collaboration.wait_agent",
+        "tool_use_id":call, "tool_input":arguments})
+}
+
+#[test]
+fn case1_wait_input_reaches_real_hook_and_keeps_request_decision_and_result_separate() {
+    for phase in [Stage4RecoveryPhase::DispatchPreObserved, Stage4RecoveryPhase::RuntimeBound] {
+        let directory = TestDirectory::new();
+        let fixture = seed_stage4_recovery_fixture(&directory.0, phase, None);
+        let before = c21_f_bytes(&fixture);
+        for (index, arguments) in [json!({}), json!({"timeout_ms":60_000})].into_iter().enumerate() {
+            let input = case1_wait(arguments.clone(), &format!("case1-wait-{index}"));
+            let response = activity_trace::c13_hook(&fixture, input.clone());
+            assert_eq!(response["hookSpecificOutput"]["updatedInput"], json!({"timeout_ms":3_600_000}), "{response}");
+            assert_eq!(response["hookSpecificOutput"]["permissionDecision"], "allow");
+            // Host consumption is observed separately from the proposed input. An expiry
+            // is still an expiry, not worker failure, approval, or permission to relaunch.
+            let mut post = input.clone();
+            post["hook_event_name"] = json!("PostToolUse");
+            post["tool_input"] = response["hookSpecificOutput"]["updatedInput"].clone();
+            post["tool_response"] = json!({"message":"Wait timed out.", "timed_out":true});
+            activity_trace::c13_hook(&fixture, post);
+            let rows = SqliteRawEvidenceReader::open_read_only(fixture.bootstrap_root.join(".xavi/development_trace.sqlite3"))
+                .unwrap().list_cycle("cycle-1").unwrap();
+            let decision = rows.iter().filter(|r| r.kind_raw == "XaviPreToolDecision")
+                .map(|r| serde_json::from_str::<serde_json::Value>(&r.body).unwrap())
+                .find(|v| v["requested_input"] == arguments).expect("recorded rewrite proposal");
+            assert_eq!(decision["updated_input"], json!({"timeout_ms":3_600_000}));
+            assert_eq!(decision["execution_confirmed"], false);
+            assert!(rows.iter().filter(|r| r.kind_raw == "PreToolUse").any(|r|
+                CodexHookInput::read_stored(r.body.as_bytes()).unwrap().tool_activity().unwrap().input == &arguments));
+            assert_eq!(c21_f_bytes(&fixture), before);
+        }
+    }
+}
+
+#[test]
+fn case1_wait_input_preserves_review_authority_and_non_wait_scopes() {
+    for phase in [Stage4RecoveryPhase::AwaitingInjection, Stage4RecoveryPhase::DispatchReserved,
+        Stage4RecoveryPhase::ResultReceivedUnjudged] {
+        let directory = TestDirectory::new();
+        let fixture = seed_stage4_recovery_fixture(&directory.0, phase, None);
+        let before = c21_f_bytes(&fixture);
+        let response = activity_trace::c13_hook(&fixture, case1_wait(json!({"timeout_ms":60_000}), "case1-no-wait"));
+        assert!(response["hookSpecificOutput"]["updatedInput"].is_null(), "{response}");
+        assert_eq!(c21_f_bytes(&fixture), before);
+    }
+    let directory = TestDirectory::new();
+    let fixture = seed_stage4_recovery_fixture(&directory.0, Stage4RecoveryPhase::RuntimeBound, None);
+    let before = c21_f_bytes(&fixture);
+    let mut variants = Vec::new();
+    for arguments in [json!({"timeout_ms":3_600_000}), json!({"timeout_ms":7_200_000}),
+        json!({"timeout_ms":0}), json!({"timeout_ms":-1}), json!({"timeout_ms":"60000"})] {
+        variants.push(case1_wait(arguments, "case1-preserve-input"));
+    }
+    let mut old_root = case1_wait(json!({"timeout_ms":60_000}), "case1-old-root");
+    old_root["turn_id"] = json!("unowned-turn");
+    variants.push(old_root);
+    let mut child = case1_wait(json!({"timeout_ms":60_000}), "case1-child");
+    child["agent_id"] = json!("unrelated-child");
+    variants.push(child);
+    let mut other_tool = case1_wait(json!({"timeout_ms":60_000}), "case1-other-tool");
+    other_tool["tool_name"] = json!("clock.sleep");
+    variants.push(other_tool);
+    for (index, mut input) in variants.into_iter().enumerate() {
+        input["tool_use_id"] = json!(format!("case1-excluded-{index}"));
+        let response = activity_trace::c13_hook(&fixture, input);
+        assert!(response["hookSpecificOutput"]["updatedInput"].is_null(), "{response}");
+    }
+    assert_eq!(c21_f_bytes(&fixture), before);
+}
+
+#[test]
+fn case1_wait_input_respects_configured_host_user_ceiling_and_disable() {
+    let directory = TestDirectory::new();
+    let fixture = seed_stage4_recovery_fixture(&directory.0, Stage4RecoveryPhase::RuntimeBound, None);
+    let before = c21_f_bytes(&fixture);
+    let policy = fixture.bootstrap_root.join(".xavi/codex-hooks/wait-policy.json");
+    for (index, (setting, expected)) in [
+        (r#"{"max_timeout_ms":20000}"#, Some(20_000)),
+        (r#"{"max_timeout_ms":10000}"#, None),
+        (r#"{"max_timeout_ms":0}"#, None),
+        (r#"{"max_timeout_ms":9000}"#, None),
+        (r#"{"max_timeout_ms":3600001}"#, None),
+        (r#"{"max_timeout_ms":"invalid"}"#, None),
+        (r#"{"unknown_policy":true}"#, None),
+    ].into_iter().enumerate() {
+        fs::write(&policy, setting).unwrap();
+        let response = activity_trace::c13_hook(&fixture, case1_wait(json!({"timeout_ms":10_000}), &format!("case1-config-{index}")));
+        assert_eq!(response["hookSpecificOutput"]["updatedInput"]["timeout_ms"].as_u64(), expected, "{response}");
+        assert_eq!(fs::read_to_string(&policy).unwrap(), setting);
+        assert_eq!(c21_f_bytes(&fixture), before);
+    }
+}
+
+#[test]
+fn case1_wait_input_unconfirmed_or_rejected_proposal_is_not_repeated() {
+    for observed in [None,
+        Some((json!({"timeout_ms":60_000}), json!({"timed_out":true,"message":"Wait timed out."}))),
+        Some((json!({"timeout_ms":3_600_000}), json!({"isError":true,"message":"unsupported wait limit"}))),
+        Some((json!({"timeout_ms":3_600_000}), json!({"message":"unknown future response"}))),
+    ] {
+        let directory = TestDirectory::new();
+        let fixture = seed_stage4_recovery_fixture(&directory.0, Stage4RecoveryPhase::RuntimeBound, None);
+        let before = c21_f_bytes(&fixture);
+        let first = case1_wait(json!({"timeout_ms":60_000}), "host-first");
+        let response = activity_trace::c13_hook(&fixture, first.clone());
+        assert_eq!(response["hookSpecificOutput"]["updatedInput"]["timeout_ms"], 3_600_000);
+        // Exact re-delivery of the same hook remains idempotent before a Post exists.
+        let replay = activity_trace::c13_hook(&fixture, first.clone());
+        assert_eq!(replay["hookSpecificOutput"]["updatedInput"], response["hookSpecificOutput"]["updatedInput"]);
+        if let Some((arguments, result)) = observed {
+            let mut post = first;
+            post["hook_event_name"] = json!("PostToolUse");
+            post["tool_input"] = arguments;
+            post["tool_response"] = result;
+            activity_trace::c13_hook(&fixture, post);
+        }
+        for call in ["host-next", "host-next-again"] {
+            let response = activity_trace::c13_hook(&fixture, case1_wait(json!({"timeout_ms":60_000}), call));
+            assert!(response["hookSpecificOutput"]["updatedInput"].is_null(),
+                "unconfirmed/failed proposal must not keep rewriting subsequent calls: {response}");
+        }
+        assert_eq!(c21_f_bytes(&fixture), before);
+    }
+}
+
+#[test]
+fn case1_wait_input_late_confirmation_and_lower_policy_use_actual_consumption() {
+    let directory = TestDirectory::new();
+    let fixture = seed_stage4_recovery_fixture(&directory.0, Stage4RecoveryPhase::RuntimeBound, None);
+    let before = c21_f_bytes(&fixture);
+    let first = case1_wait(json!({"timeout_ms":10_000}), "host-late-first");
+    let proposed = activity_trace::c13_hook(&fixture, first.clone())["hookSpecificOutput"]["updatedInput"].clone();
+    assert_eq!(proposed["timeout_ms"], 3_600_000);
+    let unconfirmed = activity_trace::c13_hook(&fixture, case1_wait(json!({"timeout_ms":10_000}), "host-late-next"));
+    assert!(unconfirmed["hookSpecificOutput"]["updatedInput"].is_null());
+    let mut post = first;
+    post["hook_event_name"] = json!("PostToolUse");
+    post["tool_input"] = proposed;
+    post["tool_response"] = json!({"timed_out":false,"message":"Wait interrupted by new input."});
+    activity_trace::c13_hook(&fixture, post);
+    let confirmed = activity_trace::c13_hook(&fixture, case1_wait(json!({"timeout_ms":10_000}), "host-confirmed-next"));
+    assert_eq!(confirmed["hookSpecificOutput"]["updatedInput"]["timeout_ms"], 3_600_000);
+    // An explicitly corrected lower ceiling is a different proposal, even if the
+    // preceding larger proposal never produced a Post. It does not replay that call.
+    fs::write(fixture.bootstrap_root.join(".xavi/codex-hooks/wait-policy.json"), r#"{"max_timeout_ms":20000}"#).unwrap();
+    let corrected = activity_trace::c13_hook(&fixture, case1_wait(json!({"timeout_ms":10_000}), "host-lower-ceiling"));
+    assert_eq!(corrected["hookSpecificOutput"]["updatedInput"]["timeout_ms"], 20_000);
+    assert_eq!(c21_f_bytes(&fixture), before);
+}
+
+#[test]
+fn case1_wait_input_leaves_stage3_and_unbound_user_waits_unchanged() {
+    for state in [RecoveryFixtureState::UserApproval, RecoveryFixtureState::UnboundUserApproval] {
+        let directory = TestDirectory::new();
+        let fixture = seed_recovery_fixture(&directory.0, "case1-user-wait", &"91".repeat(32), state);
+        let before = c21_f_bytes(&fixture);
+        let mut input = case1_wait(json!({"timeout_ms":60_000}), "case1-user-wait");
+        input["turn_id"] = json!("turn-old");
+        let response = activity_trace::c13_hook(&fixture, input);
+        assert!(response["hookSpecificOutput"]["updatedInput"].is_null(), "{response}");
+        assert_eq!(c21_f_bytes(&fixture), before);
+    }
+}
+
 #[test]
 fn case5_queue_message_denies_formal_session_turns() {
     let directory = TestDirectory::new();

@@ -60,6 +60,56 @@ const USER_CONTINUATION_RECEIPTS_SQL: &str = "
           THEN json_extract(metadata_json, '$.session_id') END = ?2
     ORDER BY id ASC
 ";
+const LATEST_CYCLE_KIND_SQL: &str = "
+    SELECT
+        id, event_id, cycle_id, user_turn_id, kind, role_name,
+        summary, body, metadata_json, sequence_no, content_hash, created_at
+    FROM development_trace_entries
+    WHERE cycle_id = ?1 AND kind = ?2
+    ORDER BY id DESC LIMIT 1
+";
+const LATEST_MATCHING_CYCLE_KIND_SQL: &str = "
+    SELECT
+        id, event_id, cycle_id, user_turn_id, kind, role_name,
+        summary, body, metadata_json, sequence_no, content_hash, created_at
+    FROM development_trace_entries AS entry
+    WHERE cycle_id = ?1 AND kind = ?2 AND EXISTS (
+        SELECT 1 FROM json_each(CASE WHEN json_valid(entry.metadata_json)
+            THEN entry.metadata_json ELSE '{}' END) AS metadata
+        WHERE metadata.key = ?3 AND metadata.type = 'text' AND metadata.value = ?4
+    )
+    ORDER BY id DESC LIMIT 1
+";
+const LATEST_DISTINCT_CYCLE_KIND_SQL: &str = "
+    WITH candidates AS (
+        SELECT entry.id, identity.value AS identity,
+            COALESCE(scope.value, identity.value) AS scope,
+            COALESCE(delivery.value, CAST(entry.id AS TEXT)) AS delivery
+        FROM development_trace_entries AS entry
+        JOIN json_each(CASE WHEN json_valid(entry.metadata_json)
+            THEN entry.metadata_json ELSE '{}' END) AS identity
+            ON identity.key = ?3 AND identity.type = 'text' AND identity.value != ''
+        LEFT JOIN json_each(CASE WHEN json_valid(entry.metadata_json)
+            THEN entry.metadata_json ELSE '{}' END) AS scope
+            ON scope.key = ?4 AND scope.type = 'text' AND scope.value != ''
+        LEFT JOIN json_each(CASE WHEN json_valid(entry.metadata_json)
+            THEN entry.metadata_json ELSE '{}' END) AS delivery
+            ON delivery.key = ?5 AND delivery.type = 'text' AND delivery.value != ''
+        WHERE entry.cycle_id = ?1 AND entry.kind = ?2
+    ), first_deliveries AS (
+        SELECT MIN(id) AS id FROM candidates GROUP BY scope, delivery
+    ), transitions AS (
+        SELECT id, identity, LAG(identity) OVER (PARTITION BY scope ORDER BY id) AS previous
+        FROM candidates WHERE id IN (SELECT id FROM first_deliveries)
+    )
+    SELECT
+        id, event_id, cycle_id, user_turn_id, kind, role_name,
+        summary, body, metadata_json, sequence_no, content_hash, created_at
+    FROM development_trace_entries
+    WHERE id = (
+        SELECT MAX(id) FROM transitions WHERE previous IS NULL OR identity != previous
+    )
+";
 
 /// `SQLite` reader that cannot create, migrate, or write its database.
 pub struct SqliteRawEvidenceReader {
@@ -178,6 +228,33 @@ fn sidecar_path(path: &Path, suffix: &str) -> PathBuf {
 }
 
 impl RawEvidenceReader for SqliteRawEvidenceReader {
+    fn latest_cycle_kind_matching(
+        &self,
+        cycle_id: &str,
+        kind: &str,
+        field: &str,
+        value: &str,
+    ) -> RawEvidenceReadResult<Option<RawEvidenceRecord>> {
+        self.connection()?.query_row(LATEST_MATCHING_CYCLE_KIND_SQL,
+            params![cycle_id, kind, field, value], row_to_record).optional().map_err(Into::into)
+    }
+
+    fn latest_cycle_kind(
+        &self,
+        cycle_id: &str,
+        kind: &str,
+        metadata_identity: Option<(&str, &str, &str)>,
+    ) -> RawEvidenceReadResult<Option<RawEvidenceRecord>> {
+        let connection = self.connection()?;
+        Ok(if let Some((identity, scope, delivery)) = metadata_identity {
+            connection.query_row(LATEST_DISTINCT_CYCLE_KIND_SQL,
+                params![cycle_id, kind, identity, scope, delivery], row_to_record).optional()?
+        } else {
+            connection.query_row(LATEST_CYCLE_KIND_SQL,
+                params![cycle_id, kind], row_to_record).optional()?
+        })
+    }
+
     fn list_cycle(&self, cycle_id: &str) -> RawEvidenceReadResult<Vec<RawEvidenceRecord>> {
         let connection = self.connection()?;
         let mut statement = connection.prepare(LIST_CYCLE_SQL)?;
@@ -255,6 +332,71 @@ mod tests {
     use super::*;
 
     static NEXT_TEST_DIRECTORY: AtomicU64 = AtomicU64::new(0);
+
+    #[test]
+    fn case1_latest_kind_tracks_per_scope_changes_and_excludes_late_deliveries() {
+        let directory = TestDirectory::new("case1-transitions");
+        let path = directory.path("trace.sqlite3");
+        create_fixture(&path);
+        let connection = Connection::open(&path).unwrap();
+        for (id, scope, value, delivery, expected) in [
+            (4, "status", "A", "call-1", 4),
+            (5, "other-operation", "B", "call-2", 5),
+            (6, "status", "A", "call-3", 5),
+            (7, "status", "B", "call-4", 7),
+            (8, "status", "A", "call-1", 7),
+            (9, "status", "A", "call-5", 9),
+            (10, "status", "A", "call-6", 9),
+        ] {
+            let metadata = serde_json::json!({"progress":value,"scope":scope,"delivery":delivery}).to_string();
+            insert_record(&connection, id, &format!("event-{id}"), "cycle-target", "PostToolUse", &metadata, None, None);
+            let reader = SqliteRawEvidenceReader::open_read_only(&path).unwrap();
+            assert_eq!(reader.latest_cycle_kind("cycle-target", "PostToolUse",
+                Some(("progress", "scope", "delivery"))).unwrap().unwrap().row_id, expected, "row {id}");
+        }
+        drop(connection);
+        let before = fs::read(&path).unwrap();
+        let reader = SqliteRawEvidenceReader::open_read_only(&path).unwrap();
+        assert_eq!(reader.latest_cycle_kind_matching("cycle-target", "PostToolUse", "delivery", "call-1")
+            .unwrap().unwrap().row_id, 8);
+        assert!(reader.latest_cycle_kind_matching("cycle-other", "PostToolUse", "delivery", "call-1")
+            .unwrap().is_none());
+        assert!(reader.latest_cycle_kind_matching("cycle-target", "PreToolUse", "delivery", "call-1")
+            .unwrap().is_none());
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_no_sidecars(&path);
+    }
+
+    #[test]
+    fn case1_latest_kind_identity_uses_first_observation_and_exact_scope_read_only() {
+        let directory = TestDirectory::new("case1-latest");
+        let path = directory.path("trace.sqlite3");
+        create_fixture(&path);
+        let connection = Connection::open(&path).unwrap();
+        for (id, cycle, kind, metadata) in [
+            (4, "cycle-target", "PostToolUse", r#"{"progress":"first"}"#),
+            (5, "cycle-target", "PostToolUse", r#"{"progress":"second"}"#),
+            (6, "cycle-target", "PostToolUse", r#"{"progress":"first"}"#),
+            (7, "cycle-other", "PostToolUse", r#"{"progress":"foreign"}"#),
+            (8, "cycle-target", "CodexAgentMessage", r#"{"progress":"message"}"#),
+            (9, "cycle-target", "PostToolUse", "malformed"),
+            (10, "cycle-target", "PostToolUse", r#"{"progress":true}"#),
+            (11, "cycle-target", "PostToolUse", r#"{"progress":""}"#),
+        ] {
+            insert_record(&connection, id, &format!("event-{id}"), cycle, kind, metadata, None, None);
+        }
+        drop(connection);
+        let before = fs::read(&path).unwrap();
+        let reader = SqliteRawEvidenceReader::open_read_only(&path).unwrap();
+        assert_eq!(reader.latest_cycle_kind("cycle-target", "PostToolUse", Some(("progress", "scope", "delivery")))
+            .unwrap().unwrap().row_id, 5);
+        assert_eq!(reader.latest_cycle_kind("cycle-target", "PostToolUse", None)
+            .unwrap().unwrap().row_id, 11);
+        assert!(reader.latest_cycle_kind("missing", "PostToolUse", None).unwrap().is_none());
+        assert!(reader.latest_cycle_kind("cycle-target", "PostToolUse", Some(("missing", "scope", "delivery"))).unwrap().is_none());
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_no_sidecars(&path);
+    }
 
     struct TestDirectory(PathBuf);
 

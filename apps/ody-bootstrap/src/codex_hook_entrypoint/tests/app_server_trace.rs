@@ -46,6 +46,67 @@ fn items() -> Vec<Value> {
 }
 
 #[test]
+fn case1_app_server_non_wait_pre_and_permission_preserve_items_without_a_post() {
+    for event in ["PreToolUse", "PermissionRequest"] {
+        let directory = TestDirectory::new();
+        let fixture = seed_stage4_recovery_fixture(&directory.0, Stage4RecoveryPhase::RuntimeBound, None);
+        let before = c21_f_bytes(&fixture);
+        let mut input = tool("turn-stage4-owner");
+        input["hook_event_name"] = json!(event);
+        input.as_object_mut().unwrap().remove("tool_response");
+        let mut reads = 0;
+        hook(&fixture, input, &mut |thread, turn| {
+            reads += 1;
+            assert_eq!((thread, turn), ("session-old", "turn-stage4-owner"));
+            Ok(items())
+        });
+        assert_eq!(reads, 1, "{event} may have no later Post/Stop in this turn");
+        let rows = SqliteRawEvidenceReader::open_read_only(fixture.bootstrap_root.join(".xavi/development_trace.sqlite3"))
+            .unwrap().list_cycle("cycle-1").unwrap();
+        assert_eq!(rows.iter().filter(|row| row.event_id.starts_with("codex-item-")).count(), 3);
+        assert_eq!(c21_f_bytes(&fixture), before);
+    }
+}
+
+#[test]
+fn case1_app_server_652_wait_boundaries_defer_queries_without_losing_raw_or_items() {
+    let directory = TestDirectory::new();
+    let fixture = seed_stage4_recovery_fixture(&directory.0, Stage4RecoveryPhase::RuntimeBound, None);
+    let before = c21_f_bytes(&fixture);
+    let mut no_query = |_: &str, _: &str| -> super::super::EntryResult<Vec<Value>> {
+        panic!("supplementary reader must not be invoked on the unchanged-wait path")
+    };
+    for call in 0..326 {
+        for event in ["PreToolUse", "PostToolUse"] {
+            let input = json!({"session_id":"session-old", "turn_id":"turn-stage4-owner",
+                "hook_event_name":event, "tool_name":"collaboration.wait_agent", "tool_use_id":format!("wait-{call}"),
+                "tool_input":{"timeout_ms":60_000}, "tool_response":{"timed_out":true, "message":"Wait timed out."}});
+            hook(&fixture, input, &mut no_query);
+        }
+    }
+    let rows = || SqliteRawEvidenceReader::open_read_only(fixture.bootstrap_root.join(".xavi/development_trace.sqlite3"))
+        .unwrap().list_cycle("cycle-1").unwrap();
+    let recorded = rows();
+    assert_eq!(recorded.iter().filter(|r| matches!(r.kind_raw.as_str(), "PreToolUse" | "PostToolUse")
+        && r.body.contains("collaboration.wait_agent")).count(), 652);
+    assert!(!recorded.iter().any(|r| r.event_id.starts_with("codex-item-")));
+    // The next real event retrieves the full original turn, including commentary/web
+    // produced before the wait, with the existing exact-scope/version rules.
+    let notification = json!({"session_id":"session-old", "turn_id":"turn-stage4-owner",
+        "hook_event_name":"PostToolUse", "tool_name":"collaboration.wait_agent", "tool_use_id":"wait-arrived",
+        "tool_input":{"timeout_ms":3_600_000}, "tool_response":{"timed_out":false,"message":"Wait completed."}});
+    let mut reads = 0;
+    hook(&fixture, notification, &mut |thread, turn| {
+        reads += 1;
+        assert_eq!((thread, turn), ("session-old", "turn-stage4-owner"));
+        Ok(items())
+    });
+    assert_eq!(reads, 1);
+    assert_eq!(rows().iter().filter(|r| r.event_id.starts_with("codex-item-")).count(), 3);
+    assert_eq!(c21_f_bytes(&fixture), before);
+}
+
+#[test]
 fn case6_app_server_trace_excludes_same_turn_prefix_before_admission() {
     let directory = TestDirectory::new();
     let fixture =
@@ -116,7 +177,8 @@ fn case6_app_server_trace_preserves_versions_and_late_authority() {
         Ok(items())
     };
     let input = tool("new-formal-turn");
-    assert_eq!(hook(&fixture, input.clone(), &mut reader), json!({}));
+    let response = hook(&fixture, input.clone(), &mut reader);
+    assert!(response["hookSpecificOutput"].is_null(), "observation must not grant authority: {response}");
     let first = read_rows();
     assert_eq!(first.len(), 3);
     assert!(first.iter().all(|row| row.role_name.as_deref() == Some("Unconfirmed")));
@@ -198,7 +260,7 @@ fn case8_app_server_trace_selects_child_thread_and_observes_new_sessions() {
         outside["trigger"] = json!("auto");
         hook(&fixture, outside, &mut reader);
     }
-    assert_eq!(reads, 6);
+    assert_eq!(reads, 6, "non-wait Pre preserves its original collection boundary");
     let rows =
         SqliteRawEvidenceReader::open_read_only(path).unwrap().list_cycle("cycle-1").unwrap();
     let scoped = rows
@@ -251,6 +313,7 @@ fn case6_app_server_trace_retains_early_child_without_granting_authority() {
     assert_eq!(observed.len(), 3);
     assert!(observed.iter().all(|row| row.role_name.as_deref() == Some("Unconfirmed")));
     child["tool_input"]["command"] = json!("cargo test");
+    child["hook_event_name"] = json!("PreToolUse");
     let denied = hook(&fixture, child, &mut |_, _| Ok(items()));
     assert_eq!(denied["hookSpecificOutput"]["permissionDecision"], "deny");
     assert_eq!(c21_f_bytes(&fixture), before);
@@ -267,6 +330,7 @@ fn case6_app_server_trace_failure_preserves_decisions_and_stop_collection() {
     };
     let mut denied = tool("turn-stage4-owner");
     denied["tool_input"]["command"] = json!("cargo test");
+    denied["hook_event_name"] = json!("PreToolUse");
     let response = hook(&fixture, denied, &mut failure);
     assert_eq!(response["hookSpecificOutput"]["permissionDecision"], "deny");
     assert!(response["systemMessage"].as_str().unwrap().contains("host disconnected"));

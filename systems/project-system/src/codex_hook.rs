@@ -1742,10 +1742,24 @@ impl CodexHookResponse {
                 let ParsedHookEvent::PreToolUse(boundary) = &input.event else {
                     return Err(CodexHookResponseError::UnsupportedForEvent);
                 };
-                if boundary.tool_name != "Bash" {
+                if boundary.tool_name == "Bash" {
+                    validate_updated_input(updated_input)?;
+                } else if input.tool_activity().is_some_and(|tool|
+                    tool.delegated_wait_outcome() == Some(activity::DelegatedWaitOutcome::Pending)) {
+                    let Some(mut original) = boundary.tool_input.as_object().cloned() else {
+                        return Err(CodexHookResponseError::UnsupportedForEvent);
+                    };
+                    let Some(mut updated) = updated_input.as_object().cloned() else {
+                        return Err(CodexHookResponseError::UnsupportedForEvent);
+                    };
+                    if updated.remove("timeout_ms").and_then(|value| value.as_u64()).is_none_or(|ms| ms == 0) {
+                        return Err(CodexHookResponseError::UnsupportedForEvent);
+                    }
+                    original.remove("timeout_ms");
+                    if original != updated { return Err(CodexHookResponseError::UnsupportedForEvent); }
+                } else {
                     return Err(CodexHookResponseError::UnsupportedForEvent);
                 }
-                validate_updated_input(updated_input)?;
                 json!({
                     "hookSpecificOutput": {
                         "hookEventName": "PreToolUse",

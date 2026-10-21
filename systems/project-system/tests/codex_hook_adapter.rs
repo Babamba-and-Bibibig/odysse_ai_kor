@@ -23,6 +23,43 @@ fn parse(raw: &str) -> CodexHookInput {
 }
 
 #[test]
+fn case1_wait_outcomes_preserve_notifications_input_errors_and_unknown_results() {
+    use ody_project_system::codex_hook::activity::DelegatedWaitOutcome as Outcome;
+    for tool in ["wait_agent", "collaboration.wait_agent", "collaboration_wait_agent", "collaborationwait_agent"] {
+        for (response, expected) in [
+            (json!({"timed_out":true,"message":"Wait timed out."}), Outcome::TimedOut),
+            (json!({"timed_out":false,"message":"Wait completed."}), Outcome::Notification),
+            (json!({"timed_out":false,"message":"Wait completed.\n\nRequested timeout of 1ms was clamped to the minimum of 10000ms."}), Outcome::Notification),
+            (json!({"timed_out":false,"message":"Wait interrupted by new input."}), Outcome::UserInput),
+            (json!({"isError":true}), Outcome::ToolError),
+            (json!({"timed_out":true,"message":"Wait completed."}), Outcome::Unknown),
+            (json!({"timed_out":true}), Outcome::Unknown),
+            (json!({"timed_out":false,"message":"Wait completed.\n\nother prose"}), Outcome::Unknown),
+            (json!("Wait timed out."), Outcome::Unknown),
+        ] {
+            for response in [response.clone(), json!(response.to_string())] {
+                let input = parse(&json!({"session_id":"s", "turn_id":"t", "hook_event_name":"PostToolUse",
+                    "tool_name":tool, "tool_use_id":"call", "tool_input":{"timeout_ms":60000},
+                    "tool_response":response}).to_string());
+                assert_eq!(input.tool_activity().unwrap().delegated_wait_outcome(), Some(expected));
+                assert_eq!(input.has_delegated_wait_notification(), expected == Outcome::Notification);
+                assert_eq!(input.progress_evidence_identity().is_some(),
+                    matches!(expected, Outcome::Notification | Outcome::UserInput | Outcome::ToolError));
+            }
+        }
+        let pre = parse(&json!({"session_id":"s", "turn_id":"t", "hook_event_name":"PreToolUse",
+            "tool_name":tool, "tool_use_id":"call", "tool_input":{}}).to_string());
+        assert_eq!(pre.tool_activity().unwrap().delegated_wait_outcome(), Some(Outcome::Pending));
+        assert!(pre.progress_evidence_identity().is_none());
+    }
+    let other = parse(&json!({"session_id":"s", "turn_id":"t", "hook_event_name":"PostToolUse",
+        "tool_name":"another_wait_agent", "tool_use_id":"call", "tool_input":{},
+        "tool_response":{"timed_out":true}}).to_string());
+    assert_eq!(other.tool_activity().unwrap().delegated_wait_outcome(), None);
+    assert!(other.progress_evidence_identity().is_some());
+}
+
+#[test]
 fn case20_pre_tool_accessor_distinguishes_pre_from_post() {
     let pre = parse(
         r#"{"session_id":"session-1","turn_id":"turn-1","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"pwd"},"tool_use_id":"tool-1"}"#,
@@ -1659,4 +1696,83 @@ fn installed_event_response_policy_keeps_routine_tools_silent() {
 fn assert_json_eq(actual: &[u8], expected: &Value) {
     let actual: Value = serde_json::from_slice(actual).expect("response should be JSON");
     assert_eq!(&actual, expected);
+}
+#[test]
+fn case1_wait_rewrite_preserves_other_arguments_and_cannot_approve_permission() {
+    let base = json!({"session_id":"s", "turn_id":"t", "hook_event_name":"PreToolUse",
+        "tool_name":"collaboration.wait_agent", "tool_use_id":"c",
+        "tool_input":{"timeout_ms":60_000, "future_field":"unchanged"}});
+    let input = CodexHookInput::parse(serde_json::to_vec(&base).unwrap()).unwrap();
+    let response = CodexHookResponse::AllowPreToolWithUpdatedInput {
+        updated_input: json!({"timeout_ms":3_600_000, "future_field":"unchanged"}) };
+    let encoded: serde_json::Value = serde_json::from_slice(&response.encode(&input).unwrap()).unwrap();
+    assert_eq!(encoded["hookSpecificOutput"]["updatedInput"]["timeout_ms"], 3_600_000);
+    for updated_input in [json!({"timeout_ms":3_600_000}), json!({"timeout_ms":0, "future_field":"unchanged"}),
+        json!({"timeout_ms":3_600_000, "future_field":"modified"})] {
+        assert!(CodexHookResponse::AllowPreToolWithUpdatedInput { updated_input }.encode(&input).is_err());
+    }
+    for event in ["PermissionRequest", "PostToolUse"] {
+        let mut value = base.clone();
+        value["hook_event_name"] = json!(event);
+        value["tool_response"] = json!({"timed_out":true, "message":"Wait timed out."});
+        let input = CodexHookInput::parse(serde_json::to_vec(&value).unwrap()).unwrap();
+        assert!(response.encode(&input).is_err());
+    }
+}
+
+#[test]
+fn case1_progress_identity_distinguishes_new_wake_signals_and_identified_permissions() {
+    for (event, tool, response) in [
+        ("PostToolUse", "collaboration.wait_agent", json!({"timed_out":false,"message":"Wait completed."})),
+        ("PermissionRequest", "Bash", serde_json::Value::Null),
+    ] {
+        let mut raw = json!({"session_id":"s", "turn_id":"t", "hook_event_name":event,
+            "tool_name":tool, "tool_input":{}, "tool_response":response, "tool_use_id":"first"});
+        let first = CodexHookInput::parse(serde_json::to_vec(&raw).unwrap()).unwrap().progress_evidence_identity();
+        assert!(first.is_some());
+        raw["tool_use_id"] = json!("second");
+        let second = CodexHookInput::parse(serde_json::to_vec(&raw).unwrap()).unwrap().progress_evidence_identity();
+        assert_ne!(first, second, "identical wake summaries can carry different real input/mail");
+    }
+    let mut raw = json!({"session_id":"s", "turn_id":"t", "hook_event_name":"PostToolUse",
+        "tool_name":"Bash", "tool_input":{"command":"pwd"}, "tool_use_id":"first",
+        "tool_response":{"exit_code":0, "output":"same status"}});
+    let first = CodexHookInput::parse(serde_json::to_vec(&raw).unwrap()).unwrap().progress_evidence_identity();
+    raw["tool_use_id"] = json!("later-status-read");
+    raw["tool_response"] = json!("{\"output\":\"same status\",\"exit_code\":0}");
+    let repeated = CodexHookInput::parse(serde_json::to_vec(&raw).unwrap()).unwrap().progress_evidence_identity();
+    assert_eq!(first, repeated, "JSON transport encoding and call IDs alone are not new facts");
+}
+
+#[test]
+fn case1_progress_shell_metadata_keeps_actual_output_errors_sessions_and_other_tools() {
+    let base = json!({"session_id":"s", "turn_id":"t", "hook_event_name":"PostToolUse",
+        "tool_name":"Bash", "tool_input":{"command":"status"}, "tool_use_id":"call-1",
+        "tool_response":{"exit_code":0, "output":"same", "session_id":null,
+            "chunk_id":"c1", "wall_time_seconds":1.0,"original_token_count":10}});
+    let parse = |value: &Value| CodexHookInput::parse(serde_json::to_vec(value).unwrap()).unwrap();
+    let first = parse(&base);
+    let mut transport = base.clone();
+    transport["tool_use_id"] = json!("call-2");
+    transport["tool_response"]["chunk_id"] = json!("c2");
+    transport["tool_response"]["wall_time_seconds"] = json!(2.0);
+    transport["tool_response"]["original_token_count"] = json!(20);
+    assert_eq!(first.progress_evidence_identity(), parse(&transport).progress_evidence_identity());
+    assert_eq!(first.progress_evidence_scope(), parse(&transport).progress_evidence_scope());
+    assert_ne!(first.progress_evidence_delivery(), parse(&transport).progress_evidence_delivery());
+    assert_eq!(first.raw(), serde_json::to_vec(&base).unwrap());
+    for (field, value) in [("exit_code", json!(1)), ("output", json!("wall_time_seconds: 2")),
+        ("session_id", json!(123)), ("isError", json!(true))] {
+        let mut changed = base.clone();
+        changed["tool_response"][field] = value;
+        assert_ne!(first.progress_evidence_identity(), parse(&changed).progress_evidence_identity(), "{field}");
+    }
+    let mut other = base.clone();
+    other["tool_name"] = json!("application_status");
+    let before = parse(&other).progress_evidence_identity();
+    other["tool_response"]["wall_time_seconds"] = json!(2.0);
+    assert_ne!(before, parse(&other).progress_evidence_identity(), "unknown tool fields are not shell metadata");
+    let mut child = base.clone();
+    child["agent_id"] = json!("different-child");
+    assert_ne!(first.progress_evidence_scope(), parse(&child).progress_evidence_scope());
 }

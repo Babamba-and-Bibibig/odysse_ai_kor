@@ -119,7 +119,69 @@ pub struct ToolActivity<'a> {
     pub kind: ToolActivityKind,
 }
 
+/// Observed native wait outcome, without interpreting a worker's completion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DelegatedWaitOutcome {
+    /// Request only; no result has arrived.
+    Pending,
+    /// Native wait explicitly timed out; execution and approval remain pending.
+    TimedOut,
+    /// Mailbox activity requires review of the original delivered evidence.
+    Notification,
+    /// The wait was interrupted by actual new input.
+    UserInput,
+    /// A structured tool error, not a delegated execution failure.
+    ToolError,
+    /// An unrecognized response; never inferred to be timeout or completion.
+    Unknown,
+}
+
 impl ToolActivity<'_> {
+    /// Classifies only the supported native wait names and structured result contract.
+    #[must_use]
+    pub fn delegated_wait_outcome(self) -> Option<DelegatedWaitOutcome> {
+        if !matches!(self.tool_name, "wait_agent" | "collaboration.wait_agent"
+            | "collaboration_wait_agent" | "collaborationwait_agent") {
+            return None;
+        }
+        if self.phase == "PreToolUse" { return Some(DelegatedWaitOutcome::Pending); }
+        let decoded;
+        let response = match self.response {
+            Some(Value::String(text)) => {
+                let Ok(value) = serde_json::from_str::<Value>(text) else {
+                    return Some(DelegatedWaitOutcome::Unknown);
+                };
+                decoded = value;
+                &decoded
+            }
+            Some(response) => response,
+            None => return Some(DelegatedWaitOutcome::Unknown),
+        };
+        if response.get("isError").and_then(Value::as_bool) == Some(true) {
+            return Some(DelegatedWaitOutcome::ToolError);
+        }
+        // Codex may append a factual minimum-timeout clamp notice to these messages.
+        let message = response.get("message").and_then(Value::as_str)
+            .and_then(wait_result_message);
+        Some(match (response.get("timed_out").and_then(Value::as_bool), message) {
+            (Some(true), Some("Wait timed out.")) => DelegatedWaitOutcome::TimedOut,
+            (Some(false), Some("Wait completed.")) => DelegatedWaitOutcome::Notification,
+            (Some(false), Some("Wait interrupted by new input.")) => DelegatedWaitOutcome::UserInput,
+            _ => DelegatedWaitOutcome::Unknown,
+        })
+    }
+
+    /// A received result can support a later report; polling and unknown waits cannot.
+    #[must_use]
+    pub fn is_progress_evidence(self) -> bool {
+        self.phase == "PostToolUse" && match self.delegated_wait_outcome() {
+            None => true,
+            Some(DelegatedWaitOutcome::Notification | DelegatedWaitOutcome::UserInput
+                | DelegatedWaitOutcome::ToolError) => true,
+            Some(_) => false,
+        }
+    }
+
     /// Reports explicit structured result fields, never inferring failure from prose.
     #[must_use]
     pub fn failure_notice(self) -> Option<String> {
@@ -135,28 +197,90 @@ impl ToolActivity<'_> {
     }
 }
 
+fn wait_result_message(message: &str) -> Option<&str> {
+    let Some((base, suffix)) = message.split_once("\n\n") else { return Some(message) };
+    let (requested, minimum) = suffix.strip_prefix("Requested timeout of ")?
+        .strip_suffix("ms.")?.split_once("ms was clamped to the minimum of ")?;
+    let requested = requested.parse::<i64>().ok()?;
+    let minimum = minimum.parse::<i64>().ok()?;
+    (requested < minimum && minimum > 0).then_some(base)
+}
+
 impl CodexHookInput {
+    /// Stable identity of a meaningful observation, excluding delivery timestamps and receipts.
+    /// Permission requests without a provider call ID coalesce within the exact turn/tool/input.
+    #[must_use]
+    pub fn progress_evidence_identity(&self) -> Option<super::Sha256Digest> {
+        let identity = match &self.event {
+            ParsedHookEvent::PermissionRequest(boundary) => {
+                let mut fields = vec![serde_json::json!("permission-request"),
+                    serde_json::json!(boundary.session_id), serde_json::json!(boundary.turn_id),
+                    serde_json::json!(boundary.tool_name), boundary.tool_input.clone()];
+                let raw: Value = serde_json::from_slice(self.raw()).ok()?;
+                if let Some(call) = raw.get("tool_use_id").and_then(Value::as_str).filter(|id| !id.trim().is_empty()) {
+                    fields.push(serde_json::json!(["provider-call", call]));
+                }
+                Value::Array(fields)
+            }
+            _ => {
+                let tool = self.tool_activity()?;
+                if !tool.is_progress_evidence() { return None; }
+                // A fresh call ID for the same observed result is not new information.
+                // Wait notifications are opaque wake signals: their identical summary
+                // can represent different mail/input, so preserve their call identity.
+                let call = tool.delegated_wait_outcome().map(|_| tool.call_id);
+                let result = tool.response.map(|value| {
+                    let mut result = match value {
+                        Value::String(text) => serde_json::from_str::<Value>(text).ok()
+                            .filter(Value::is_object).unwrap_or_else(|| value.clone()),
+                        _ => value.clone(),
+                    };
+                    // Only the known shell result envelope has these transport
+                    // fields. Never strip matching text or nested command output.
+                    if tool.tool_name == "Bash" && result["output"].is_string()
+                        && (result["exit_code"].as_i64().is_some() || result["session_id"].as_i64().is_some())
+                        && let Some(fields) = result.as_object_mut() {
+                        for key in ["chunk_id", "wall_time_seconds", "original_token_count"] {
+                            fields.remove(key);
+                        }
+                    }
+                    result
+                });
+                serde_json::json!(["tool-result", self.runtime_session_id(), self.runtime_turn_id(),
+                    self.observed_runtime_agent_id(), tool.tool_name, call, tool.input, result])
+            }
+        };
+        Some(super::Sha256Digest::of_payload(identity.to_string().as_bytes()))
+    }
+
+    /// Compares successive results of the same operation and actor, not the whole
+    /// cycle's set of past values. A -> B -> A is a new observation of A.
+    #[must_use]
+    pub fn progress_evidence_scope(&self) -> Option<super::Sha256Digest> {
+        let tool = self.tool_activity()?;
+        if !tool.is_progress_evidence() || tool.delegated_wait_outcome().is_some() { return None; }
+        let identity = serde_json::json!([self.runtime_session_id(), self.runtime_turn_id(),
+            self.observed_runtime_agent_id(), tool.tool_name, tool.input]);
+        Some(super::Sha256Digest::of_payload(identity.to_string().as_bytes()))
+    }
+
+    /// A repeated delivery of an earlier provider call cannot masquerade as a
+    /// state transition after a newer result. Raw receipt versions remain stored.
+    #[must_use]
+    pub fn progress_evidence_delivery(&self) -> Option<super::Sha256Digest> {
+        let tool = self.tool_activity()?;
+        if !tool.is_progress_evidence() { return None; }
+        let identity = serde_json::json!([self.runtime_session_id(), self.runtime_turn_id(),
+            self.observed_runtime_agent_id(), tool.tool_name, tool.call_id]);
+        Some(super::Sha256Digest::of_payload(identity.to_string().as_bytes()))
+    }
+
     /// A delivered wait notification is a reason to inspect the original source,
     /// never evidence that any delegated execution completed or failed.
     #[must_use]
     pub fn has_delegated_wait_notification(&self) -> bool {
-        let Some(tool) = self.tool_activity() else { return false };
-        if tool.phase != "PostToolUse" || !matches!(tool.tool_name,
-            "wait_agent" | "collaboration.wait_agent" | "collaboration_wait_agent"
-                | "collaborationwait_agent")
-        { return false; }
-        let decoded;
-        let response = match tool.response {
-            Some(Value::String(text)) => {
-                let Ok(value) = serde_json::from_str::<Value>(text) else { return false };
-                decoded = value;
-                &decoded
-            }
-            Some(response) => response,
-            None => return false,
-        };
-        response.get("timed_out").and_then(Value::as_bool) == Some(false)
-            && response.get("message").and_then(Value::as_str) == Some("Wait completed.")
+        self.tool_activity().and_then(ToolActivity::delegated_wait_outcome)
+            == Some(DelegatedWaitOutcome::Notification)
     }
 
     /// Returns the actual hook name without interpreting a lifecycle result.
