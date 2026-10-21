@@ -1,5 +1,5 @@
 {
-  "engine_source_commit": "94764642e49deb63c4eac2746019a2ffa3da1a12",
+  "engine_source_commit": "61a6400f024ab27f54371f3e7791de66662f2500",
   "executable_files": [
     "start.command"
   ],
@@ -87,12 +87,12 @@
     "apps/xavi-bootstrap/Cargo.toml": "5663ef98f48192a302f8da7bcd405826dc9763e5af40d7dc4de6fe4b4793d1be",
     "ender.md": "7e4e4d8316028f316c5a42cda37034ca2e9679a100861ac6210474fd42d6201d",
     "ody_doc/00_base_code_structrue.md": "c0e7885761d8ba81d1610b654359b61233981003754aa9ba53bcfd7017cc164e",
-    "ody_doc/01_full_implementation_plan.md": "9ae8d6122dc19e961d749e8058df8228885afd10f2fb37122777938e5798398d",
+    "ody_doc/01_full_implementation_plan.md": "88d11a2d5fb9034302919e31419c49eef4ef04bfc631f2dc52afa1336dae4b7d",
     "ody_doc/02_recent_changes.md": "bf9f56d66e2f75a5594f549b0752dfdcf6fe6b67aba4f43f87d8f127532a4807",
     "ody_doc/03_case_history.md": "d1ff59244f8792727efaf2f504cb41231f6f0904597a002828317c847c4edac9",
     "ody_doc/03_defects_and_cases.md": "78960dfed0c599c019524bd902c72b29517fb97c6ec02fb2e302ea3d0953809f",
     "ody_doc/04_next_session_work.md": "8f265522d7cd16a9bdb0617e6b24a03d9b5493cc8210d06ea7754b03a2922bec",
-    "ody_doc/05_read_before_path_that.md": "2d824a73849e51456d7a5c50c220b1f3ad0bbafbc883a8adc8b18a72b81e045d",
+    "ody_doc/05_read_before_path_that.md": "d6cbe36c981ef305e146238cb9f8bb611f3623c1ddfb97ecc147855ed1a1797a",
     "ody_doc/sub_agent/code/starter.md": "c1206e9828ba62304cbc636c28e78cc1eb71b8604cf505320eb14c940f5b5877",
     "ody_doc/sub_agent/correction/starter.md": "bf590c9ed734a3bc85bb6af8dd6f6f99dfa70373466bfa8d41e1690631d10c06",
     "ody_doc/sub_agent/orchestra/starter.md": "45a49cbdbcb8f5873b12452d35aa02ecc3ece47ccf4655a77badf645f494d925",
@@ -115,7 +115,7 @@
     "skills/mcp/README.md": "8a370440509f645a83105a10bad58a565f28ed631b88ea6aaed00ba0592b4ed8",
     "skills/ody-maintenance-docs/SKILL.md": "6e04968d11743f1f6a9880b49e464a060da5bd7b20908ad4a5804e322741ec66",
     "skills/ody-maintenance-docs/references/document-system.md": "833c956a608220f013cdfb7ea0dc2915678b67bae648c3079446cc3e13d7c3f5",
-    "skills/ody_skills/SKILL.md": "b0bf22b94161797912be68695c52298063998dd4d7c547d4a899332ffe1c6108",
+    "skills/ody_skills/SKILL.md": "fe8e0084353687a7dafca6f7d9066a72531399d4e6da1804f0a728dc1a2e4f6f",
     "skills/ody_skills/references/browser-verification.md": "7d1393740e2cd9018aea39afef737cf425f513d88599168098e215566660bbe4",
     "start.command": "4d9bab8f423d7c863c83a386ec7b6688fafaacc75387f75fd63da455112154a1",
     "starter.md": "1db9557cc87a2af1897800377d3fd339247880805ef19cbd6745c735fc52f9a0",
@@ -405,7 +405,7 @@
     "skills/mcp/README.md": "f3967f7f1cba1ccaf2875b791b6339ed33c3d33ae89633247bb3fb26a12f6f18",
     "skills/ody-maintenance-docs/SKILL.md": "ec81546a73410de08a642b13c1aea460f11c010e7244bd8d8c98e589be806345",
     "skills/ody-maintenance-docs/references/document-system.md": "ce73309e7ded0c4fdba2c6c2b921ad01e86cc5fbf07d92c283ac89e6db35faf1",
-    "skills/ody_skills/SKILL.md": "5d0b0ca99169041e21fe0f6aba9291f20cc6a410fc13f9d05419f7e76a05f700",
+    "skills/ody_skills/SKILL.md": "70f054644fe997b8ba4f65b8346209416194ba2a05d28c136e45937ec1110775",
     "skills/ody_skills/references/browser-verification.md": "2242c92800983f6e59faca7a51c18b997121cc38fd0efd090a901d08e5db26d1",
     "systems/evidence-db/Cargo.toml": "b3b4201165b25b374ea42d87c7efd4f22b292895df500a7b6194e2fb8688a97b",
     "systems/evidence-db/src/canonical_evidence/lock_diagnostics.rs": "e917b853bee323781605f6cf10f0f38c893076a4e9cb031f0cf5b1932dbf74e9",
@@ -604,7 +604,7 @@
     "시작.command": "c81edfe67d28295299ba7d70d102476d7f0172f3303351650caf0fd4b555b197"
   },
   "source_kind": "reviewed-snapshot",
-  "source_review_sha256": "44cf127ce8c26042c85b8b287f6a02d87733cb7535257433231a0155164b2d2b",
-  "source_snapshot_sha256": "eab33f4a722216382f0ad3b6bc1e8d2cfe7e9dd9722e198c5b2a0d0e105d8073",
+  "source_review_sha256": "1cd84cf348a0032c50772ba057f00e0456bedef25a5895597d7a7708052fc0ad",
+  "source_snapshot_sha256": "5695e1a06203cfab195026278a701ab7ec00366ccce27c495c75e0b3993548ea",
   "version": "0.1.0"
 }

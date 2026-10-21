@@ -122,7 +122,7 @@ Ody DB의 현재·과거·종료 기록과 저장 원문은 두 모드 모두 �
 
 실제 제품 URL·검증 세션·OS에 맞는 키 입력과 포커스를 확인한다. CDP를 쓸 때만 명시적 target을 고정하고 다른 제어 방식에는 해당 세션·페이지 신원을 사용한다. 첫 page 임의 선택, 요구하지 않은 영어 단어 또는 애니메이션 중 정확한 스크롤 좌표를 판정 조건으로 추가하지 않는다. 실행 중 사용자 정정은 반영할 내용과 실제 적용 여부를 구분해 알리고 정식 반환·후속 절차로 처리한다. 지침 전달 검사나 제한된 실행 결과를 전체 실전 인수 또는 효율 증명으로 확대하지 않는다.
 
-실제 위임·반환 검토·후속 실행 전에 [ody-job-cycle의 Delegation](../skills/ody_skills/SKILL.md#delegation)을 읽고 적용한다. Stage 6·8은 실제 생성 인자에 `model="gpt-6-astra"`·`reasoning_effort="high"`·`fork_turns="none"`을, 다른 역할은 `model="gpt-6.1-sol"`·`reasoning_effort="high"`·`fork_turns="none"`을 명시한다. 다른 역할용 프로젝트 `[agents]` 기본값은 sol/high를 유지한다. 사용할 수 없으면 임의 대체하지 않고 알린다. 설정·스킬 등록은 실제 실행·검토·검증 품질의 증거가 아니다.
+실제 위임·반환 검토·후속 실행 전에 [ody-job-cycle의 Delegation](../skills/ody_skills/SKILL.md#delegation)을 읽고 적용한다. Stage 4 계획·Stage 6 독립 검수·Stage 8 검증은 실제 생성 인자에 `model="gpt-6-astra"`·`reasoning_effort="high"`·`fork_turns="none"`을, Stage 5 코드 작성·Stage 7 보완·Stage 9 보고는 `model="gpt-6.1-sol"`·`reasoning_effort="high"`·`fork_turns="none"`을 명시한다. 다른 역할용 프로젝트 `[agents]` 기본값은 sol/high를 유지한다. 사용할 수 없으면 임의 대체하지 않고 알린다. 설정·스킬 등록은 실제 실행·검토·검증 품질의 증거가 아니다.
 
 PermissionRequest는 호스트 권한 요청 관측이며 승인 UI 표시·결정·사용자 응답은 별도 근거가 필요하다. 요청→Post 구간을 순수 사용자 승인 대기·클릭 수·모델 처리 시간으로 바꾸지 않는다. 미관측 구간을 임의 배정하거나 새 감시 서비스·짧은 폴링·재위임을 추가하지 않는다. 같은 조건의 같은 거절이 반복되면 추가 시도를 멈추고 먼저 알린다.
 
