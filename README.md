@@ -78,7 +78,29 @@ bash start.command
 
 ## 업데이트와 로컬 자료
 
-같은 언어판을 계속 사용하세요. 소스를 갱신하기 전에 자신의 변경과 로컬 자료를 보존합니다. `bash start.command`를 다시 실행하면 갱신한 소스를 빌드하고 지원되는 경우 기존 설치 신원을 유지합니다. 업데이트를 이유로 DB를 삭제하거나 로컬 설정·이력을 덮어쓰지 마세요. 기존 설치 위에서 언어판을 교체하거나 저장된 근거를 번역하지 마세요.
+배포 폴더의 일반 터미널에서 실행하세요. AI 호출 없이 같은 언어의 공식 배포판을 업데이트합니다.
+
+```sh
+./ody update
+./ody update -project_doc
+./ody update -ody_doc
+./ody update -project_doc -ody_doc
+```
+
+기본 명령은 **Ody 소스·패키지 설정만 갱신**하며 프로젝트 전체와 Ody 문서를 그대로 보존합니다. `-project_doc`은 프로젝트 기본9문서만, `-ody_doc`은 배포 소유 Ody 문서(README·루트 시작/종료·작업 지침·역할·스킬 문서 포함)만 **베어본으로 초기화**합니다. 필요한 옵션만 선택하세요. 두 옵션 모두 추가 사용자 문서·프로젝트 코드·프로젝트 Git은 보존합니다. 변경 전 파일은 `.xavi/updates/<id>/before/`에, 원래 루트 Git index는 그 디렉터리와 나란히 있는 `.xavi/updates/<id>/index.before`에 백업합니다.
+
+연결된 작업싸이클을 정식 종료하고 Codex·다른 파일 편집을 멈춘 뒤 실행하세요. 로컬 Ody 소스 수정·충돌·다른 언어 원격은 자동 덮어쓰기 없이 중단합니다. 기존 설치가 있으면 필요한 빌드를 먼저 마친 뒤 설치 신원을 유지해 갱신하며, 최초 설치나 프로젝트 초기화는 하지 않습니다. 중단되면 같은 명령으로 재개하세요. 백업·기존 잠금을 임의로 삭제하지 마세요. DB·개인 설정·기록은 보존합니다. `/ody`는 OS 최상위 경로이므로 여기서는 `./ody`를 사용합니다.
+
+이 도구가 없는 이전 배포판에서는 전체 `git pull` 대신 **같은 공식 언어판의 origin**을 확인하고 아래 명령으로 도구만 먼저 실행하세요. 아래 명령은 배포 폴더에서 실행합니다.
+
+```sh
+git fetch --no-tags origin main &&
+ody_bootstrap_file=$(mktemp ./.ody-update.XXXXXX) &&
+git show origin/main:ody > "$ody_bootstrap_file" &&
+python3 "$ody_bootstrap_file" update
+```
+
+성공 후부터 `./ody update`를 사용합니다. 일회용 `.ody-update.*` 파일은 확인 후 지워도 됩니다. Git fetch는 배포 커밋을 받지만 업데이트 도구는 선택하지 않은 문서를 작업 폴더에 적용하지 않습니다.
 
 `distribution/source-manifest.json`은 엔진 원본과 생성 파일을 식별합니다. 독립 유지보수에는 [구조](ody_doc/00_base_code_structrue.md), [보호 동작](ody_doc/05_read_before_path_that.md), [현재 한계](ody_doc/03_defects_and_cases.md)를 참고하세요.
 

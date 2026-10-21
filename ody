@@ -1,0 +1,476 @@
+#!/usr/bin/env python3
+"""Update a public Ody clone without running an AI or checking out user documents."""
+
+from __future__ import annotations
+
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import uuid
+from contextlib import contextmanager
+
+MANIFEST = "distribution/source-manifest.json"
+PROJECT_DOCS = frozenset("project/doc/" + name for name in (
+    "starter.md", "ender.md", "00_base_code_structrue.md", "01_full_implementation_plan.md",
+    "02_recent_changes.md", "03_defects_and_cases.md", "03_case_history.md",
+    "04_next_session_work.md", "05_read_before_path_that.md",
+))
+ROOT_FILES = {"ody", "start.command", ".gitignore", ".cargo/config.toml", "Cargo.toml",
+              "Cargo.lock", "rustfmt.toml", "LICENSE", "THIRD_PARTY_NOTICES", "README.md",
+              "AGENTS.md", "starter.md", "ender.md", "WORKFLOW.md", MANIFEST,
+              "apps/xavi-bootstrap/Cargo.toml"}
+PREFIXES = ("apps/ody-bootstrap/", "systems/", "ody_doc/", "skills/")
+REPOSITORIES = {"ko": "odysse_ai_kor", "en": "odysse_ai_eng"}
+STATE = ".xavi/updates"
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def run(root, arguments, *, data=None, environment=None):
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env.update({"GIT_OPTIONAL_LOCKS": "0", **(environment or {})})
+    result = subprocess.run(arguments, cwd=root, env=env, input=data, capture_output=True)
+    if result.returncode:
+        raise ValueError("명령 실행 실패: " + arguments[0] + "\n" + result.stderr.decode(errors="replace")[-2000:])
+    return result.stdout
+
+
+def git(root, *arguments, **kwargs):
+    # No checkout filters, repository hooks, or fsmonitor may mutate user files.
+    return run(root, ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+                      *arguments], **kwargs)
+
+
+def allowed(name):
+    path = PurePosixPath(name)
+    if (not name or path.is_absolute() or path.as_posix() != name or "\\" in name
+            or any(part in {"..", ".git", ".codex", ".agents", ".xavi", "target", "node_modules"}
+                   for part in path.parts)
+            or any(ord(c) < 32 for c in name)
+            or not (name in ROOT_FILES or name in PROJECT_DOCS or name.startswith(PREFIXES))):
+        raise ValueError("업데이트 범위 밖의 경로: " + name)
+
+
+def is_document(name):
+    return name.endswith(".md") and not name.startswith("project/")
+
+
+def wanted(name, project_doc, ody_doc):
+    if name.startswith("project/"):
+        return project_doc and name in PROJECT_DOCS
+    return ody_doc or not is_document(name)
+
+
+def plain(root, name, *, directory=False):
+    """Check every ancestor without following links, including dangling links."""
+    relative = PurePosixPath(name)
+    if relative.is_absolute() or relative.as_posix() != name or ".." in relative.parts:
+        raise ValueError("안전하지 않은 로컬 경로")
+    current = root
+    for i, part in enumerate(relative.parts):
+        current = current / part
+        if not os.path.lexists(current):
+            continue
+        info = current.lstat()
+        folder = i < len(relative.parts) - 1 or directory
+        if (folder and not stat.S_ISDIR(info.st_mode)) or (
+                not folder and (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1)):
+            raise ValueError("링크 또는 일반 파일/디렉터리가 아닌 경로: " + name)
+    return current
+
+
+def atomic(path, data, mode=0o600):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=".ody-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            os.fchmod(stream.fileno(), mode)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+        directory_fd = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def save(path, value):
+    atomic(path, (json.dumps(value, ensure_ascii=False, indent=2) + "\n").encode())
+
+
+def snapshot(root, name):
+    path = plain(root, name)
+    if not path.exists():
+        return None
+    data = path.read_bytes()
+    return {"sha256": sha(data), "mode": stat.S_IMODE(path.stat().st_mode)}
+
+
+def public_tree(root, revision, language=None):
+    rows = git(root, "ls-tree", "-rz", revision).split(b"\0")
+    entries = {}
+    for row in filter(None, rows):
+        metadata, name = row.split(b"\t", 1)
+        mode, kind, oid = metadata.split()
+        name = name.decode("utf-8")
+        allowed(name)
+        if kind != b"blob" or mode not in (b"100644", b"100755"):
+            raise ValueError("일반 소스 파일이 아닌 Git 항목: " + name)
+        entries[name] = (int(mode, 8) & 0o777, oid)
+    if MANIFEST not in entries:
+        raise ValueError("공식 배포 manifest가 없는 저장소입니다.")
+    packed = git(root, "cat-file", "--batch", data=b"\n".join(oid for _, oid in entries.values()) + b"\n")
+    files, offset = {}, 0
+    for name, (mode, oid) in entries.items():
+        end = packed.index(b"\n", offset)
+        actual, kind, length = packed[offset:end].split()
+        if actual != oid or kind != b"blob":
+            raise ValueError("Git 소스 검증 실패")
+        offset = end + 1
+        data = packed[offset:offset + int(length)]
+        data.decode("utf-8")
+        if b"\0" in data:
+            raise ValueError("소스가 아닌 바이너리 항목: " + name)
+        files[name] = (mode, data)
+        offset += int(length) + 1
+    manifest = json.loads(files[MANIFEST][1])
+    hashes = manifest["files"]
+    executable = set(manifest["executable_files"])
+    if (manifest["schema"] != 1 or manifest["product"] != "Ody"
+            or manifest["language"] not in REPOSITORIES
+            or (language and manifest["language"] != language)
+            or set(files) != set(hashes) | {MANIFEST} or MANIFEST in hashes
+            or not PROJECT_DOCS <= set(hashes) or not executable <= set(hashes)):
+        raise ValueError("배포 manifest의 언어·파일 목록이 일치하지 않습니다.")
+    for name, (mode, data) in files.items():
+        if mode != (0o755 if name in executable else 0o644) or (
+                name != MANIFEST and sha(data) != hashes[name]):
+            raise ValueError("배포 manifest의 해시·권한이 일치하지 않습니다: " + name)
+    return manifest, files
+
+
+def official_remote(root, language):
+    value = git(root, "remote", "get-url", "origin").decode().strip()
+    repository = "Babamba-and-Bibibig/" + REPOSITORIES[language]
+    if value not in {"https://github.com/" + repository, "https://github.com/" + repository + ".git",
+                     "git@github.com:" + repository + ".git", "ssh://git@github.com/" + repository + ".git"}:
+        raise ValueError("origin이 현재 언어의 공식 Ody 배포 저장소가 아닙니다.")
+    return value
+
+
+def installation(root):
+    receipt_path = plain(root, ".xavi/codex-hooks/receipt.json")
+    if not receipt_path.exists():
+        return None
+    receipt = json.loads(receipt_path.read_bytes())
+    name = receipt["executable_relative_path"]
+    if not re.fullmatch(r"\.xavi/codex-hooks/bin/xavi-bootstrap-[a-f0-9]{64}", name):
+        raise ValueError("설치 실행파일 경로가 올바르지 않습니다.")
+    executable = plain(root, name)
+    if sha(executable.read_bytes()) != receipt["executable_sha256"]:
+        raise ValueError("현재 설치 실행파일의 해시가 다릅니다.")
+    status = json.loads(run(root, [str(executable), "hook", "status", "--repo-root", str(root)]))
+    if status.get("bound_cycle_id") or status.get("pending_cycle_id"):
+        raise ValueError("연결된 작업싸이클을 정식 종료한 뒤 업데이트하세요.")
+    if not status.get("configured"):
+        raise ValueError("Ody 설치가 비활성 또는 변경 상태입니다. 기존 설치 상태를 먼저 확인하세요.")
+    return status
+
+
+def build_candidate(root, work, files, status, old):
+    if status is None or not any(old.get(name) != files.get(name) for name in old.keys() | files.keys()
+                                 if name.startswith(("apps/", "systems/"))
+                                 or name in {"Cargo.toml", "Cargo.lock", ".cargo/config.toml"}):
+        return None
+    source = work / "source"
+    source.mkdir()
+    for name, (mode, data) in files.items():
+        if not name.startswith("project/"):
+            atomic(source / name, data, mode)
+    target = plain(root, "target/ody-update-build", directory=True)
+    target.mkdir(parents=True, exist_ok=True)
+    print("새 Ody 소스를 빌드합니다. AI 호출은 없습니다.", flush=True)
+    log = work / "build.log"
+    with log.open("wb") as output:
+        result = subprocess.run(["cargo", "build", "--release", "--locked", "-p", "ody-bootstrap",
+                                 "--manifest-path", str(source / "Cargo.toml"), "--target-dir", str(target)],
+                                cwd=source, stdout=output, stderr=subprocess.STDOUT)
+    if result.returncode:
+        raise ValueError("빌드 실패로 기존 소스를 보존했습니다. 기록: " + str(log.relative_to(root)))
+    candidate_directory = plain(root, "target/ody-updates/" + work.name, directory=True)
+    candidate_directory.mkdir(parents=True, exist_ok=True)
+    executable = candidate_directory / "ody"
+    shutil.copy2(plain(root, "target/ody-update-build/release/ody"), executable)
+    args = [str(executable), "hook", "setup-plan", "--repo-root", str(root),
+            "--installation-id", status["installation_id"]]
+    plan = json.loads(run(root, args))
+    return {"path": str(executable.relative_to(root)), "sha256": sha(executable.read_bytes()),
+            "installation_id": status["installation_id"], "candidate_sha256": plan["candidate_sha256"]}
+
+
+@contextmanager
+def update_lock(root):
+    directory = plain(root, STATE, directory=True)
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    lock = plain(root, STATE + "/update.lock")
+    with lock.open("a+b") as stream:
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError("다른 Ody 업데이트가 진행 중입니다.") from None
+        yield directory
+
+
+def require_repository(root):
+    plain(root, ".git", directory=True)
+    if not (root / ".git").is_dir() or Path(git(root, "rev-parse", "--show-toplevel").decode().strip()) != root:
+        raise ValueError("공식 배포 저장소의 독립 clone에서 실행하세요.")
+    if git(root, "symbolic-ref", "HEAD").strip() != b"refs/heads/main":
+        raise ValueError("main 브랜치에서 실행하세요.")
+    for name in ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply"):
+        if os.path.lexists(root / ".git" / name):
+            raise ValueError("진행 중인 Git 작업을 먼저 완료하세요.")
+    if git(root, "ls-files", "--unmerged", "-z"):
+        raise ValueError("Git 충돌을 먼저 해결하세요.")
+
+
+def check_working(root, old, new, project_doc, ody_doc):
+    changed = git(root, "diff", "--cached", "--name-only", "-z", "HEAD").decode().split("\0")
+    if any(name and not name.startswith("project/") and not is_document(name) for name in changed):
+        raise ValueError("staged Ody 소스 변경을 먼저 보존하거나 정리하세요.")
+    for name, (mode, data) in old.items():
+        if name.startswith("project/") or is_document(name):
+            continue
+        if snapshot(root, name) != {"sha256": sha(data), "mode": mode}:
+            raise ValueError("로컬 Ody 소스가 변경되어 중단했습니다: " + name)
+    changes = {}
+    for name in sorted(old.keys() | new.keys()):
+        if not wanted(name, project_doc, ody_doc):
+            continue
+        expected = {"sha256": sha(new[name][1]), "mode": new[name][0]} if name in new else None
+        actual = snapshot(root, name)
+        if name not in old and actual is not None and not (name in PROJECT_DOCS or is_document(name)):
+            raise ValueError("새 소스 경로에 사용자 파일이 있습니다: " + name)
+        if actual != expected:
+            changes[name] = {"before": actual, "after": expected}
+    return changes
+
+
+def next_index(root, work, revision):
+    index = plain(root, ".git/index")
+    shutil.copy2(index, work / "index.before")
+    environment = {"GIT_INDEX_FILE": str(work / "index.after")}
+    git(root, "read-tree", revision, environment=environment)
+    # Preserve staged user documents and all staged product files, including deletions.
+    changed = set(filter(None, git(root, "diff", "--cached", "--name-only", "-z", "HEAD").split(b"\0")))
+    rows = {}
+    for row in filter(None, git(root, "ls-files", "--stage", "-z").split(b"\0")):
+        rows[row.split(b"\t", 1)[1]] = row
+    if changed:
+        payload = b"".join(rows.get(name, b"0 " + b"0" * 40 + b"\t" + name) + b"\0" for name in sorted(changed))
+        git(root, "update-index", "-z", "--index-info", data=payload, environment=environment)
+
+
+def journal(root, transaction):
+    save(plain(root, STATE + "/pending.json"), transaction)
+
+
+def owned_index_lock(root, transaction):
+    path = plain(root, ".git/index.lock")
+    if path.exists() and sha(path.read_bytes()) not in {transaction["lock_sha256"], transaction["index_after"]}:
+        raise ValueError("다른 Git 잠금을 보존했습니다. 업데이트 백업을 확인하세요.")
+    return path
+
+
+def finish_install(root, transaction):
+    candidate = transaction["candidate"]
+    if candidate:
+        executable = plain(root, candidate["path"])
+        if sha(executable.read_bytes()) != candidate["sha256"]:
+            raise ValueError("저장한 설치 후보가 변경되었습니다.")
+        receipt = json.loads(plain(root, ".xavi/codex-hooks/receipt.json").read_bytes())
+        if receipt["installation_id"] != candidate["installation_id"]:
+            raise ValueError("업데이트 중 설치 신원이 변경되었습니다.")
+        # The installer's own plan/setup pair resumes its interrupted receipt writes.
+        # A partial setup need not yet pass ordinary status validation.
+        plan = json.loads(run(root, [str(executable), "hook", "setup-plan", "--repo-root", str(root),
+                                    "--installation-id", candidate["installation_id"]]))
+        run(root, [str(executable), "hook", "setup", "--repo-root", str(root),
+                   "--installation-id", candidate["installation_id"],
+                   "--candidate-sha256", plan["candidate_sha256"]])
+        status = installation(root)
+        if status["executable_sha256"] != candidate["sha256"]:
+            raise ValueError("설치 payload 갱신을 확인하지 못했습니다.")
+        atomic(plain(root, "target/release/ody"), executable.read_bytes(), 0o755)
+    transaction["phase"] = "complete"
+    save(root / transaction["backup"] / "transaction.json", transaction)
+    plain(root, STATE + "/pending.json").unlink()
+
+
+def recover(root, transaction):
+    work = plain(root, transaction["backup"], directory=True)
+    if transaction["phase"] == "installing":
+        if git(root, "rev-parse", "HEAD").decode().strip() != transaction["new_head"]:
+            raise ValueError("설치 재개 전에 Git HEAD가 변경되었습니다.")
+        if any(snapshot(root, name) != states["after"] for name, states in transaction["changes"].items()):
+            raise ValueError("설치 재개 전에 업데이트 대상이 변경되었습니다.")
+        finish_install(root, transaction)
+        print("중단된 Ody 설치 갱신을 완료했습니다.")
+        return
+    lock = owned_index_lock(root, transaction)
+    if not lock.exists():
+        with lock.open("xb") as stream:
+            stream.write(("Ody update " + work.name + "\n").encode())
+    head = git(root, "rev-parse", "HEAD").decode().strip()
+    if head not in {transaction["old_head"], transaction["new_head"]}:
+        raise ValueError("복구 전에 Git HEAD가 변경되었습니다. 백업을 확인하세요.")
+    if sha(plain(root, ".git/index").read_bytes()) not in {transaction["index_before"], transaction["index_after"]}:
+        raise ValueError("복구 전에 Git index가 변경되었습니다. 백업을 확인하세요.")
+    for name, states in transaction["changes"].items():
+        allowed(name)
+        if snapshot(root, name) not in (states["before"], states["after"]):
+            raise ValueError("복구 전에 파일이 변경되었습니다. 백업을 확인하세요: " + name)
+        if states["before"] and snapshot(work, "before/" + name) != states["before"]:
+            raise ValueError("업데이트 백업이 변경되었습니다: " + name)
+    for name, states in transaction["changes"].items():
+        path = plain(root, name)
+        if states["before"]:
+            atomic(path, (work / "before" / name).read_bytes(), states["before"]["mode"])
+        elif path.exists():
+            path.unlink()
+    if head != transaction["old_head"]:
+        git(root, "update-ref", "refs/heads/main", transaction["old_head"], head)
+    atomic(root / ".git/index", (work / "index.before").read_bytes())
+    if lock.exists():
+        lock.unlink()
+    for name in reversed(transaction["created_directories"]):
+        path = plain(root, name, directory=True)
+        if path.exists() and not any(path.iterdir()):
+            path.rmdir()
+    transaction["phase"] = "rolled_back"
+    save(work / "transaction.json", transaction)
+    plain(root, STATE + "/pending.json").unlink()
+    print("중단된 파일 갱신을 변경 전 상태로 복구했습니다.")
+
+
+def apply_update(root, work, old_head, new_head, files, changes, candidate):
+    next_index(root, work, new_head)
+    directories = set()
+    for name, states in changes.items():
+        if states["before"]:
+            atomic(work / "before" / name, plain(root, name).read_bytes(), states["before"]["mode"])
+        if states["after"]:
+            for parent in PurePosixPath(name).parents:
+                if str(parent) != "." and not (root / parent).exists():
+                    directories.add(str(parent))
+    token = ("Ody update " + work.name + "\n").encode()
+    transaction = {"phase": "applying", "backup": str(work.relative_to(root)),
+                   "old_head": old_head, "new_head": new_head, "changes": changes,
+                   "index_before": sha((work / "index.before").read_bytes()),
+                   "index_after": sha((work / "index.after").read_bytes()),
+                   "lock_sha256": sha(token), "candidate": candidate,
+                   "created_directories": sorted(directories, key=lambda name: (name.count("/"), name))}
+    lock = plain(root, ".git/index.lock")
+    journal(root, transaction)
+    try:
+        with lock.open("xb") as stream:
+            stream.write(token)
+            stream.flush()
+            os.fsync(stream.fileno())
+    except FileExistsError:
+        plain(root, STATE + "/pending.json").unlink()
+        raise ValueError("다른 Git 작업이 시작되어 중단했습니다.") from None
+    try:
+        if git(root, "rev-parse", "HEAD").decode().strip() != old_head or (
+                sha(plain(root, ".git/index").read_bytes()) != transaction["index_before"]):
+            raise ValueError("준비 중 Git 상태가 변경되었습니다.")
+        if any(snapshot(root, name) != states["before"] for name, states in changes.items()):
+            raise ValueError("준비 중 업데이트 대상이 변경되었습니다.")
+        for name, states in changes.items():
+            path = plain(root, name)
+            if states["after"]:
+                atomic(path, files[name][1], files[name][0])
+            else:
+                path.unlink()
+        git(root, "update-ref", "refs/heads/main", new_head, old_head)
+        atomic(lock, (work / "index.after").read_bytes())
+        os.replace(lock, root / ".git/index")
+    except (Exception, KeyboardInterrupt):
+        recover(root, transaction)
+        raise
+    transaction["phase"] = "installing"
+    journal(root, transaction)
+    finish_install(root, transaction)
+
+
+def update(root, *, project_doc=False, ody_doc=False):
+    require_repository(root)
+    with update_lock(root) as state:
+        pending = plain(root, STATE + "/pending.json")
+        if pending.exists():
+            recover(root, json.loads(pending.read_bytes()))
+        if os.path.lexists(root / ".git/index.lock") or os.path.lexists(root / ".xavi/.codex-hooks-mutation.lock"):
+            raise ValueError("기존 Git/설치 잠금을 보존했습니다. 진행 중인 작업을 먼저 확인하세요.")
+        old_head = git(root, "rev-parse", "HEAD").decode().strip()
+        manifest, old = public_tree(root, old_head)
+        remote = official_remote(root, manifest["language"])
+        status = installation(root)
+        print("공식 배포판을 확인합니다. 선택하지 않은 문서와 프로젝트는 보존합니다.", flush=True)
+        git(root, "fetch", "--no-tags", "--no-recurse-submodules", remote,
+            "+refs/heads/main:refs/remotes/origin/main")
+        new_head = git(root, "rev-parse", "refs/remotes/origin/main").decode().strip()
+        git(root, "merge-base", "--is-ancestor", old_head, new_head)
+        _, files = public_tree(root, new_head, manifest["language"])
+        changes = check_working(root, old, files, project_doc, ody_doc)
+        if not changes and new_head == old_head:
+            print("이미 최신 상태입니다. 선택하지 않은 문서와 프로젝트는 보존했습니다.")
+            return
+        work = state / uuid.uuid4().hex
+        work.mkdir(mode=0o700)
+        candidate = build_candidate(root, work, files, status, old)
+        # Recheck after a potentially long build; no live project is used as build input.
+        if check_working(root, old, files, project_doc, ody_doc) != changes:
+            raise ValueError("빌드 중 로컬 파일이 변경되어 중단했습니다.")
+        if installation(root) != status:
+            raise ValueError("준비 중 설치 상태나 작업싸이클 연결이 변경되어 중단했습니다.")
+        apply_update(root, work, old_head, new_head, files, changes, candidate)
+        print("Ody 업데이트 완료: " + new_head[:12])
+        print("변경 전 파일 백업: " + str(work.relative_to(root)) + "/before")
+        if status is None:
+            print("최초 설치는 실행하지 않았습니다. 필요하면 bash start.command를 실행하세요.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="AI 호출 없이 Ody 배포 소스를 업데이트합니다.")
+    parser.add_argument("command", choices=("update",))
+    parser.add_argument("-project_doc", action="store_true", help="프로젝트 기본9문서도 백업 후 베어본으로 갱신")
+    parser.add_argument("-ody_doc", action="store_true", help="배포 소유 Ody 기본 문서도 백업 후 베어본으로 갱신")
+    options = parser.parse_args()
+    os.umask(0o077)
+    try:
+        update(Path(__file__).resolve().parent, project_doc=options.project_doc, ody_doc=options.ody_doc)
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        print("Ody 업데이트 중단: " + str(error), file=sys.stderr)
+        print("기존 자료와 .xavi/updates의 백업을 보존하세요. 중단된 갱신은 같은 명령으로 재개합니다.", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

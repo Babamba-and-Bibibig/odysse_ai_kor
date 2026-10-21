@@ -38,6 +38,8 @@ Ody는 개발 작업 절차를 지원하는 시스템이며 실행 명령은 `od
 
 최초 설치는 사용자 환경의 `.xavi/` 상태와 `.codex/` 훅 설정을 생성한다. 이 자료는 소스 자산이 아니다. 기존 저장·실행 관문 이름은 호환 계약으로 유지한다. `start.command`는 필수 도구·소스·출력 경로를 확인하고 사용자 PC에서 `cargo build --release --locked`를 실행한 뒤 기존 설치 계획·적용·상태 조회 경로를 사용한다. Rust 1.88 이상과 C 컴파일러 등 필요한 OS 도구는 사용자가 준비한다. 사전 빌드 실행파일·도구체인을 공급하거나 자동 설치하지 않는다. 빌드 실패 시 설치 설정을 바꾸지 않으며 배포자의 신원·DB를 가져오지 않는다. 설치 영수증·고정 실행 관문·실행파일 갱신·실제 호스트 적재를 구분한다.
 
+수신자용 루트 `ody`는 Python 표준 라이브러리 기반 업데이트 도구다. 기본 `./ody update`는 Ody 소스·패키지 설정만 갱신하고 프로젝트 전체와 Ody Markdown 문서를 보존한다. `-project_doc`·`-ody_doc`을 명시했을 때만 해당 기본 문서를 백업 후 베어본으로 초기화한다. 공식 같은 언어 원격·manifest 검증, 선택 파일 적용, 비공개 백업·중단 복구와 기존 설치의 정식 payload 갱신을 담당하며 AI 호출·최초 설치·프로젝트 초기화는 하지 않는다. 선택 범위와 보호 규칙은 [05-16](05_read_before_path_that.md#guard-05-16-update)을 따른다. 공개 자료의 값 비공개 개인정보 검사와 게시 차단 규칙은 [배포 개인정보 검사](05_read_before_path_that.md#guard-05-16-privacy)를 따른다.
+
 스킬·MCP는 Codex의 기본 확장을 사용한다. [skills/link.py](../skills/link.py)는 `skills/<name>/SKILL.md`가 있는 폴더를 표준 `.agents/skills/<name>`에 연결하며 기존 항목과 공유 디렉터리 연결을 보존한다. `start.command`는 빌드 성공 뒤 이를 실행한다. 개인 스킬·MCP 설정·인증은 공개 배포에 포함하지 않으며 갱신 때 보존한다. 표준 등록은 [스킬 안내](../skills/README.md), 작업싸이클 운용은 [ody-job-cycle](../skills/ody_skills/SKILL.md)을 따른다. 별도 로더·레지스트리는 두지 않는다. 필수 Ody 시작·마감은 루트 [starter](../starter.md#문서와-시작)·[ender](../ender.md)가 직접 소유한다. [ody-maintenance-docs](../skills/ody-maintenance-docs/SKILL.md)는 Case 정리·이관·계획 통합·참조 정비의 상세 작업을 맡으며 제품 문서는 관리하지 않는다.
 
 작업싸이클에서 Ody 문서는 읽기 전용이다. 현재 root가 `ody_doc/03_defects_and_cases.md`의 기존 내용을 보존하며 문제점만 추가하는 patch만 예외다. 기존 Case 수정·삭제·상태 변경·다른 Ody 문서·이력·별도 계획·혼합 경로·alias는 예외가 아니다.
@@ -56,7 +58,7 @@ Ody는 개발 작업 절차를 지원하는 시스템이며 실행 명령은 `od
 | 정식 지시·반환·복구 | `systems/work-cycle/domain/src/canonical_delegation.rs`, `canonical_interruption.rs`, `canonical_recovery/`, 애플리케이션 위임/복구 서비스 |
 | 훅·권한·범위·실제 알림 | `systems/project-system/src/codex_hook.rs`, `codex_hook/`, `apps/ody-bootstrap/src/codex_hook_entrypoint.rs`와 같은 이름의 디렉터리 |
 | 진행 보고·정식 위임 대기 | `activity_trace/progress_report.rs`, `delegation_control::wait_input`; 새 정식 상태·미전달 실제 결과와 실제 Post 확인을 구분하며 [05-09](05_read_before_path_that.md#guard-05-09)를 따른다. |
-| 로컬 설치·갱신 | `start.command`, `distribution/preserve.py`, `systems/project-system/src/project_codex_hooks.rs` |
+| 로컬 설치·갱신 | `start.command`, 수신자용 `ody`, `distribution/preserve.py`, `systems/project-system/src/project_codex_hooks.rs` |
 | 근거·영속 이력 | `systems/evidence-db/src/canonical_evidence/`, `project_history/`, `development_trace/`, `factory.rs` |
 | 보고 준비·원본 근거 접근 | `apps/ody-bootstrap/src/project_report_entrypoint/`, 실행 계층의 `project_cycle_catalog_reader/`와 `project_report_runtime.rs` |
 | HTML 표시 | `systems/report-frontend/src/renderer/`, `systems/report-frontend/web/` |
