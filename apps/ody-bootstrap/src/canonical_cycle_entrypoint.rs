@@ -21,6 +21,7 @@ use ody_application::services::delegated_lifecycle_service::{
     DelegatedLifecycleService, DurableDelegatedLifecycleView, validate_delegated_identities_are_fresh,
 };
 use ody_application::services::next_operation_service::NextOperationService;
+use ody_application::services::selective_verification;
 use ody_application::services::stage_report_evidence_decoder::{
     ResolvedStage7CorrectionSourceV1, decode_stage_review_finding_set_v1,
     decode_stage7_work_input_v1, stage7_work_input_for_new_reservation,
@@ -137,6 +138,10 @@ pub(crate) fn validate_protected_input(args: &[String], input: &[u8]) -> CliResu
                 options.required_non_blank("logical-agent-id")?,
                 &records[..order],
             )?;
+            if state.attempt().is_some_and(|a| a.stage() == CanonicalStage::Verification) {
+                let text = std::str::from_utf8(input)?;
+                selective_verification::preflight(text, &records[..order])?;
+            }
         }
     }
     Ok(())
@@ -1077,6 +1082,9 @@ fn reserve_dispatch_with(
                 resolved_stage7_correction_source(prefix, previous, previous_action.next())?;
             stage7_work_input_for_new_reservation(&caller_stage_work_input, &correction_source)?
         }
+    } else if attempt.stage() == CanonicalStage::Verification {
+        selective_verification::prepare(&caller_stage_work_input, prefix, attempt,
+            authority.runtime_session_id(), &turn_id)?
     } else {
         caller_stage_work_input.clone()
     };
@@ -1111,6 +1119,10 @@ fn reserve_dispatch_with(
     };
     let (expected_output, cautions, key_information, success_criteria, stop_criteria) =
         delegated_execution_contract(attempt.stage(), reporter_contract_version)?;
+    let expected_output = if attempt.stage() == CanonicalStage::Verification
+        && selective_verification::is_declared(&stage_work_input) {
+        ody_domain::canonical_delegation::STAGE8_SELECTIVE_CHECK_MATRIX_OUTPUT_CONTRACT
+    } else { expected_output };
     let cautions = format!(
         "{cautions}; 정식으로 위임받은 담당은 role_starter_path 전체와 \
          현재 작업 지시를 읽고 루트 전용 starter/00-05 시작 절차는 반복하지 마세요; 자체 명령만 \

@@ -18,6 +18,7 @@ pub mod project_report_catalog_service;
 pub mod raw_evidence_read_service;
 pub mod raw_evidence_write_service;
 pub mod stage_report_evidence_decoder;
+pub mod selective_verification;
 
 /// Machine-owned code snapshots, diffs and reference resolution.
 pub mod code_change_evidence;

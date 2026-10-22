@@ -124,8 +124,8 @@ pub(crate) fn render(contract: &NextOperationContract, context: RenderContext<'_
         "{{\"schema\":\"xavi.next_operation.v1\",\
          \"snapshot\":{{\"cycle_id\":{},\"head_order\":{},\"head_hash\":{}}},\
          \"state\":{},\"stage\":{},\"attempt\":{},{},\"stdin_delivery_instructions\":{},\
-         \"project_shell_command_usage\":\"project_shell_command_prefix는 프로젝트 프로그램 명령에 적용한다. 공통 Ody 문서와 prompt 파일은 절대 경로로 읽고 BootstrapRoot 상대 문서 읽기에 프로젝트 prefix를 붙이지 않는다. 문서 Git 조회는 -C로 BootstrapRoot를 명시한다. 공식 Ody executable/argv는 cd·환경 래퍼·redirect 없이 단독 명령으로 제출한다. actionable은 자체 argv/argv_bindings를 직접 사용하며 별도 inline_input 객체는 full 보기에만 있다.\",\
-         \"refresh_argv\":{},\"refresh_argv_bindings\":{},\"launch\":{},\"delegation_recovery\":{},\"initial_review\":{},\"followup_review\":{},\"followup_launch\":{},\"prepared_instruction\":{},\"omission_report\":{},\"delegated_review_argv\":{},\"runtime_recovery\":{},\"runtime_recovery_context\":{},\"observed_timing\":{}}}",
+         \"project_shell_command_usage\":\"프로젝트 프로그램 명령에는 project_shell_command_prefix를 적용하세요. 공통 Ody 문서와 프롬프트 파일은 절대 경로로 읽고 BootstrapRoot 상대 문서 읽기에는 프로젝트 접두 명령을 붙이지 마세요. Git 문서 조회는 -C로 BootstrapRoot를 명시적으로 선택해야 합니다. 공식 Ody 실행파일/argv는 cd, 환경 변수 래퍼, 리디렉션 없이 단독 명령으로 제출하세요. actionable에서는 argv/argv_bindings를 직접 사용하세요. 별도 inline_input 객체는 full 보기에만 있습니다.\",\
+         \"refresh_argv\":{},\"refresh_argv_bindings\":{},\"launch\":{},\"delegation_recovery\":{},\"initial_review\":{},\"followup_review\":{},\"followup_launch\":{},\"prepared_instruction\":{},\"omission_report\":{},\"delegated_review_argv\":{},\"runtime_recovery\":{},\"runtime_recovery_context\":{},\"observed_timing\":{},\"verification_view\":{}}}",
         json_string(contract.cycle_id()),
         contract.snapshot_head_order(),
         json_string(&contract.snapshot_head_hash().to_string()),
@@ -187,6 +187,7 @@ pub(crate) fn render(contract: &NextOperationContract, context: RenderContext<'_
         runtime_recovery.as_ref().map_or_else(|| "null".to_owned(), auxiliary),
         serde_json::json!(contract.runtime_recovery_context()).to_string(),
         serde_json::json!(contract.observed_timing()).to_string(),
+        serde_json::json!(contract.verification_view()).to_string(),
     )
 }
 
@@ -297,6 +298,16 @@ pub(crate) fn render_actionable(
     value["details_argv"] = serde_json::json!(details.argv);
     value["details_argv_bindings"] =
         serde_json::from_str(&json_array(details.bindings.iter().map(render_binding)))?;
+    if let Some(checks) = value["verification_view"]["checks"].as_array_mut() {
+        for check in checks {
+            if let Some(check) = check.as_object_mut() {
+                if let Some(inputs) = check.remove("inputs") {
+                    check.insert("inputs_sha256".into(), serde_json::json!(Sha256Digest::of_payload(inputs.to_string().as_bytes()).to_string()));
+                }
+            }
+        }
+        value["verification_view"]["input_detail"] = serde_json::json!("이미 검토한 검사 입력을 사용하세요. 전체 식별 정보가 필요하면 details_argv로 복원하세요. 해시는 영향 검토를 대신하지 않습니다.");
+    }
     serde_json::to_string(&value)
 }
 

@@ -520,13 +520,9 @@ fn collect_source(
                     is_return(r)
                         && r.source().related_source_record_ids().first()
                             == Some(&data.injection_id)
-                        && injection
-                            .decode_stage8_check_matrix_return(r.source().payload())
-                            .is_ok_and(|m| m.outcome() == Stage8CheckMatrixOutcome::Fail)
+                        && would_replace_actual_failure(injection, r.source().payload(),
+                            received.exact_payload())
                 })
-                && received
-                    .stage8_check_matrix()
-                    .is_ok_and(|m| m.outcome() == Stage8CheckMatrixOutcome::Pass)
             {
                 return Err(DelegatedLifecycleError::FollowupWouldReplaceActualFailure);
             }
@@ -542,6 +538,27 @@ fn collect_source(
         }
     }
     Ok(())
+}
+
+/// The same rejection is consumed by ingestion and completed-return recovery. Legacy
+/// contracts retain their original aggregate rule; selective work also freezes failed items
+/// and remaining UNRUN rows after the first failure. Evidence-only corrections remain valid.
+pub(crate) fn would_replace_actual_failure(
+    injection: &CompleteDelegatedInjection,
+    previous: &[u8],
+    incoming: &[u8],
+) -> bool {
+    let Ok(before) = injection.decode_stage8_check_matrix_return(previous) else { return false };
+    if before.outcome() != Stage8CheckMatrixOutcome::Fail { return false; }
+    let Ok(after) = injection.decode_stage8_check_matrix_return(incoming) else { return false };
+    if after.outcome() == Stage8CheckMatrixOutcome::Pass { return true; }
+    if !injection.declares_selective_verification_contract() { return false; }
+    use ody_domain::canonical_delegation::Stage8CheckState;
+    before.rows().iter().any(|old| {
+        matches!(old.state(), Stage8CheckState::Fail | Stage8CheckState::Unrun)
+            && !after.rows().iter().any(|new| new.check_id() == old.check_id()
+                && new.state() == old.state())
+    })
 }
 
 /// Whether this control is an explicit review of the selected predecessor result.

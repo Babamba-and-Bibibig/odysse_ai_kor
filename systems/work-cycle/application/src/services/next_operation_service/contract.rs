@@ -450,9 +450,15 @@ pub struct NextOperationContract {
     unavailable_reason: Option<String>,
     pub(super) delegation_recovery: Option<crate::services::delegation_recovery_service::DelegationRecoveryContract>,
     pub(super) observed_timing: Option<serde_json::Value>,
+    pub(super) verification_view: Option<serde_json::Value>,
 }
 
 impl NextOperationContract {
+    /// Complete current verification list with direct original result references, without past prompts.
+    #[must_use]
+    pub fn verification_view(&self) -> Option<&serde_json::Value> {
+        self.verification_view.as_ref()
+    }
     /// Recorded intervals supplied for final delivery, separate from execution/approval timing.
     #[must_use]
     pub fn observed_timing(&self) -> Option<&serde_json::Value> {
@@ -527,6 +533,7 @@ impl NextOperationContract {
             unavailable_reason,
             delegation_recovery: None,
             observed_timing: None,
+            verification_view: None,
         }
     }
 

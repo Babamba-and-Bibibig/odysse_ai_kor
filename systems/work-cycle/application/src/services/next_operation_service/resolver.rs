@@ -302,7 +302,8 @@ fn project_delegated_view(
                         .map(|error| error.to_string())
                 }
                 CanonicalStage::Verification => {
-                    result.stage8_check_matrix().err().map(|error| error.to_string())
+                    crate::services::selective_verification::validate_return(
+                        result.bound().reservation().injection(), result.exact_payload()).err()
                 }
                 CanonicalStage::ReportClose => {
                     result.stage9_presentation_return().err().map(|error| error.to_string())

@@ -1723,6 +1723,10 @@
     }
     const outcome = checkLabels[matrix.outcome] || `UNKNOWN (${text(matrix.outcome)})`;
     renderFacts(section, "facts", [["이번 시도의 결과", outcome], ["검사 묶음 수", values(matrix.rows).length]]);
+    if (isRecord(matrix.execution_summary)) {
+      const summary = matrix.execution_summary;
+      renderFacts(section, "facts", [["이번 신규 실행", summary.executed], ["이전 PASS 채택", summary.adopted], ["미실행·판정 보류", summary.unrun]]);
+    }
     const detail = stage8ReportDetails(matrix);
     if (detail) renderFacts(section, "facts", [["실제 검사 범위", detail.scope], ["제외·미검증·한계", detail.limitations]]);
     else add(section, "p", "summary-unavailable", "이 반환에는 검사별 이름·방법·실제 결과가 연결된 자료가 없습니다. 기록된 판정과 아래 설명·원문을 확인하세요.");
@@ -1739,7 +1743,9 @@
       add(name, "strong", null, check?.name || "검사 이름 미제공");
       add(name, "small", "check-id", row.check_id);
       add(entry, "td", null, check?.method || "기록에서 확인 불가");
-      add(entry, "td", null, check?.actual_result || "기록에서 확인 불가");
+      const resultCell = add(entry, "td", null, check?.actual_result || "기록에서 확인 불가");
+      if (check?.basis?.kind === "adopted") add(resultCell, "small", null, `이전 PASS 채택 · ${text(check.basis.source?.record_id)}`);
+      else if (check?.basis?.kind === "executed") add(resultCell, "small", null, "이번 시도에서 실행");
       add(add(entry, "td"), "span", `check-state ${whitelistedClass("check-state", row.state, checkLabels)}`, checkLabels[row.state] || "확인 불가");
     });
     if (cycle && attempt) sourceDisclosure(section, "검사 반환·근거 파일 보기", cycle, attempt.orchestration_exchange?.agent_return);

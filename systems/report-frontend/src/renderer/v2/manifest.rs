@@ -1186,7 +1186,9 @@ fn write_compact_stage8_matrix(
             check_state_code(row.state()),
         )?;
     }
-    output.push_str("]}");
+    output.push(']');
+    write_stage8_execution_summary(output, matrix)?;
+    output.push('}');
     Ok(())
 }
 
@@ -2038,7 +2040,17 @@ fn write_stage8_matrix(output: &mut String, matrix: &Stage8CheckMatrix) -> fmt::
             check_state_code(row.state()),
         )?;
     }
-    write!(output, "],\"detailed_raw_evidence\":{}}}", json_string(detail))
+    output.push(']');
+    write_stage8_execution_summary(output, matrix)?;
+    write!(output, ",\"detailed_raw_evidence\":{}}}", json_string(detail))
+}
+
+fn write_stage8_execution_summary(output: &mut String, matrix: &Stage8CheckMatrix) -> fmt::Result {
+    if let Some(summary) = matrix.execution_summary() {
+        write!(output, ",\"execution_summary\":{{\"executed\":{},\"adopted\":{},\"unrun\":{}}}",
+            summary.executed, summary.adopted, summary.unrun)?;
+    }
+    Ok(())
 }
 
 fn write_developer_presentation(
@@ -2620,6 +2632,25 @@ mod tests {
             SequenceEvidence::Observed(nz(segment_sequence)), entrance, exit, entry, cutoff,
             result, overview(), Vec::new(), Vec::new(),
         ).expect("fixture first-class segment must validate")
+    }
+
+    #[test]
+    fn selective_verification_counts_reach_compact_and_full_report_views() {
+        let (legacy, _, _) = strict_matrix("PASS");
+        let mut old = String::new();
+        write_compact_stage8_matrix(&mut old, &legacy).unwrap();
+        assert!(!old.contains("execution_summary"));
+        let matrix = legacy.with_execution_summary(ody_domain::canonical_delegation::Stage8ExecutionSummary {
+            executed:0, adopted:1, unrun:0,
+        }).unwrap();
+        for write in [write_compact_stage8_matrix, write_stage8_matrix] {
+            let mut output = String::new();
+            write(&mut output, &matrix).unwrap();
+            assert!(output.contains("\"execution_summary\":{\"executed\":0,\"adopted\":1,\"unrun\":0}"));
+        }
+        assert!(matrix.with_execution_summary(ody_domain::canonical_delegation::Stage8ExecutionSummary {
+            executed:2, adopted:16, unrun:0,
+        }).is_err());
     }
 
     #[test]

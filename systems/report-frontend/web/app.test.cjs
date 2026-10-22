@@ -130,6 +130,23 @@ test("missing legacy detail and mismatched check identities cannot produce inven
   assert.equal(frontend.stage8ReportDetails(mismatch), null);
 });
 
+test("selective verification shows adoption separately from new execution", () => {
+  const frontend = loadFrontend();
+  const matrix = verification();
+  matrix.execution_summary = { executed: 2, adopted: 16, unrun: 0 };
+  const detail = JSON.parse(matrix.detailed_raw_evidence);
+  matrix.rows = Array.from({length:18}, (_, i) => ({check_id:`C${i + 1}`,state:"pass"}));
+  detail.checks = matrix.rows.map((row, i) => ({...detail.checks[0], id:row.check_id,
+    basis:i < 16 ? {kind:"adopted",source:{record_id:"original-execution"}} : {kind:"executed"}}));
+  matrix.detailed_raw_evidence = JSON.stringify(detail);
+  frontend.renderStage8Matrix(frontend.root, matrix);
+  const text = textNodes(frontend.root).join("\n");
+  assert.ok(text.includes("이번 신규 실행"));
+  assert.ok(text.includes("이전 PASS 채택"));
+  assert.ok(text.includes("이전 PASS 채택 · original-execution"));
+  assert.ok(text.includes("이번 시도에서 실행"));
+});
+
 test("latest failure is displayed before an earlier accepted PASS, which remains available", () => {
   const frontend = loadFrontend();
   const stage = { stage: 8, attempts: [

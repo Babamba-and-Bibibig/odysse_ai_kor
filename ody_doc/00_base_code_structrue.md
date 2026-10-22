@@ -55,6 +55,7 @@ Ody는 개발 작업 절차를 지원하는 시스템이며 실행 명령은 `od
 | 변경 영역 | 직접 관련 소스 |
 | --- | --- |
 | 현재 동작과 허용 선택 | `systems/work-cycle/application/src/services/next_operation_service.rs`와 같은 이름의 디렉터리, `apps/ody-bootstrap/src/next_operation_renderer.rs` |
+| 검사별 근거와 선택 실행 | `systems/work-cycle/application/src/services/selective_verification.rs`와 위임 후속 반환 경계. 현재 전체 목록·직접 PASS 출처·변경 검토·실행 순서·반환을 검증하며 dispatch·현재 보기·판단/replay·Stage9/HTML이 같은 근거를 소비한다. 복구 ReturnProof는 재사용 차단 근거이지 PASS 채택 권위가 아니다. [선택 검증과 제품 검증기 적용](verification-reuse.md)을 따른다. |
 | 정식 지시·반환·복구 | `systems/work-cycle/domain/src/canonical_delegation.rs`, `canonical_interruption.rs`, `canonical_recovery/`, 애플리케이션 위임/복구 서비스 |
 | 훅·권한·범위·실제 알림 | `systems/project-system/src/codex_hook.rs`, `codex_hook/`, `apps/ody-bootstrap/src/codex_hook_entrypoint.rs`와 같은 이름의 디렉터리 |
 | 진행 보고·정식 위임 대기 | `activity_trace/progress_report.rs`, `delegation_control::wait_input`; 새 정식 상태·미전달 실제 결과와 실제 Post 확인을 구분하며 [05-09](05_read_before_path_that.md#guard-05-09)를 따른다. |

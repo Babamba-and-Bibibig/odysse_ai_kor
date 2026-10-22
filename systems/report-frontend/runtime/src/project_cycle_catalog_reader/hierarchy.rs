@@ -1250,14 +1250,18 @@ fn stage8_check_matrix_json(
         Stage8CheckMatrixOutcome::Fail => "fail",
         Stage8CheckMatrixOutcome::Unrun => "unrun",
     };
-    serde_json::json!({
+    let mut value = serde_json::json!({
         "rows": matrix.rows().iter().map(|row| serde_json::json!({
             "check_id": row.check_id(),
             "state": state(row.state()),
         })).collect::<Vec<_>>(),
         "outcome": outcome,
         "detailed_raw_evidence": std::str::from_utf8(matrix.detailed_raw_evidence()).ok(),
-    })
+    });
+    if let Some(s) = matrix.execution_summary() {
+        value["execution_summary"] = serde_json::json!({"executed":s.executed, "adopted":s.adopted, "unrun":s.unrun});
+    }
+    value
 }
 
 fn orchestra_decision_json(

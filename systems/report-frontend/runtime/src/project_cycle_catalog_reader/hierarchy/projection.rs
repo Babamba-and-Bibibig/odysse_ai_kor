@@ -3319,6 +3319,63 @@ mod tests {
     }
 
     #[test]
+    fn stage8_selective_return_preserves_counts_in_frozen_report_projection() {
+        use ody_domain::canonical_delegation::STAGE8_SELECTIVE_CHECK_MATRIX_OUTPUT_CONTRACT;
+        use serde_json::json;
+
+        // Authority/provenance validation belongs to lifecycle; this exercises its report consumer.
+        let frozen = json!([
+            {"key":"source","sha256":"a".repeat(64)},
+            {"key":"envelope","sha256":"b".repeat(64)},
+            {"key":"binary","sha256":"c".repeat(64)}
+        ]);
+        let origin = json!({"record_id":"original-return","order":1,
+            "payload_sha256":"d".repeat(64),"envelope_sha256":"e".repeat(64)});
+        let checks = (1..=18).map(|n| json!({
+            "id":format!("C{n:02}"),"acceptance":"required result","inputs":frozen,
+            "environment_sensitive":false,"action":if n<=16 {
+                json!({"kind":"adopt","source":origin})
+            } else {json!({"kind":"execute"})},
+            "reason":"current impact reviewed","reviewed_changes":[]
+        })).collect::<Vec<_>>();
+        let work = json!({"schema":"ody.stage8-work-plan.v1",
+            "current_task":"complete all 18 checks","change_summary":"two branches changed",
+            "frozen_inputs":frozen,"checks":checks,"execution_order":["C17","C18"],
+            "binding":{"cycle_id":"cycle-stage8-cross-segment","attempt":1,
+                "session":"runtime-session-1","turn":"runtime-turn-1",
+                "cutoff":origin,"approval":origin,"plan":origin}});
+        let mut input = stage_eight_injection_input();
+        input.expected_output = STAGE8_SELECTIVE_CHECK_MATRIX_OUTPUT_CONTRACT.into();
+        input.stage_work_input = work.to_string();
+        let injection = CompleteDelegatedInjection::new_with_return_correlation(
+            stage_eight_state(), input,
+        ).unwrap();
+        let details = json!({"schema":"xavi.stage8-report-evidence.v1",
+            "scope":"all 18 required checks","limitations":"report consumer fixture",
+            "checks":(1..=18).map(|n| json!({"id":format!("C{n:02}"),
+                "name":"required result","method":"direct evidence","actual_result":"PASS",
+                "basis":if n<=16 {json!({"kind":"adopted","source":origin})}
+                    else {json!({"kind":"executed"})}})).collect::<Vec<_>>(),
+            "artifacts":[],"verification":{"schema":"ody.stage8-execution.v1",
+                "frozen_before":frozen,"frozen_after":frozen,"executed":["C17","C18"]}});
+        let rows = (1..=18).map(|n| format!("CHECK\tC{n:02}\tPASS\n")).collect::<String>();
+        let payload = format!("{}\nXAVI_STAGE8_CHECK_MATRIX_V1\n{rows}XAVI_STAGE8_CHECK_MATRIX_END_V1\n{details}",
+            injection.delegated_return_correlation_line());
+        let injection_record = stored_stage_eight_record(
+            1, CanonicalSourceKind::InjectionBundle, injection.encode(),
+        );
+        let return_record = stored_stage_eight_record(
+            2, CanonicalSourceKind::AgentReturn, payload.into_bytes(),
+        );
+        let matrix = stage8_check_matrix(injection.attempt().sequence(), &[&return_record],
+            &[&injection_record, &return_record]).unwrap().unwrap();
+        let report = super::super::stage8_check_matrix_json(&matrix);
+        assert_eq!(report["execution_summary"], json!({"executed":2,"adopted":16,"unrun":0}));
+        assert_eq!(report["rows"].as_array().unwrap().len(), 18);
+        assert_eq!(report["detailed_raw_evidence"], details.to_string());
+    }
+
+    #[test]
     fn cross_segment_stage8_lineage_decodes_previous_injection_for_visible_return() {
         let previous_segment_injection = stage_eight_injection();
         let expected_human_return = "XAVI_STAGE8_CHECK_MATRIX_V1\nCHECK\tfocused\tPASS\nCHECK\tdeferred\tUNRUN\nXAVI_STAGE8_CHECK_MATRIX_END_V1";

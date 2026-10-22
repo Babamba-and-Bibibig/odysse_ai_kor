@@ -682,7 +682,7 @@ fn stage8_check_matrix(
     };
     let matrix = if injection.declares_stage8_check_matrix_contract() {
         Some(
-            injection.decode_stage8_check_matrix_return(return_record.source().payload()).map_err(
+            ody_application::services::selective_verification::validate_return(&injection, return_record.source().payload()).map_err(
                 |error| integrity(format!("Stage 8 정형 검사표를 해독할 수 없습니다: {error}")),
             )?,
         )

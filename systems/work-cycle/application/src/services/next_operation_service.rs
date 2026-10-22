@@ -61,6 +61,11 @@ impl NextOperationService {
             snapshot.records(), snapshot.state())
             .map_err(|error| NextOperationServiceError::Unavailable(error.to_string()))?;
         contract.runtime_recovery_context = super::runtime_recovery_service::context(snapshot.records(), snapshot.state());
+        if matches!(contract.current_stage(), Some(ody_domain::canonical_cycle::CanonicalStage::Verification
+            | ody_domain::canonical_cycle::CanonicalStage::Correction)) {
+            contract.verification_view = super::selective_verification::current_view(snapshot.records())
+                .map_err(NextOperationServiceError::Unavailable)?;
+        }
         Ok(contract)
     }
 }

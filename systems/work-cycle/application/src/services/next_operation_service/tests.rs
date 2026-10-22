@@ -280,6 +280,45 @@ fn typed_stage8_outcome_exposes_exact_policy() {
 }
 
 #[test]
+fn selective_verification_policy_uses_the_full_return_contract() {
+    use serde_json::json;
+    use ody_domain::canonical_delegation::STAGE8_SELECTIVE_CHECK_MATRIX_OUTPUT_CONTRACT;
+    let frozen = json!([{"key":"source","sha256":"a".repeat(64)},
+        {"key":"envelope","sha256":"b".repeat(64)},{"key":"binary","sha256":"c".repeat(64)}]);
+    let reference = json!({"record_id":"prior","order":1,"payload_sha256":"d".repeat(64),"envelope_sha256":"e".repeat(64)});
+    let work = json!({"schema":"ody.stage8-work-plan.v1","current_task":"approved check","change_summary":"current inputs reviewed",
+        "frozen_inputs":frozen,"checks":[{"id":"focused","acceptance":"required result","inputs":frozen,
+        "environment_sensitive":false,"action":{"kind":"execute"},"reason":"new check","reviewed_changes":[]}],
+        "execution_order":["focused"],"binding":{"cycle_id":"cycle","attempt":1,"session":"session","turn":"turn",
+        "cutoff":reference,"approval":reference,"plan":reference}});
+    let mut input = injection_input();
+    input.expected_output = STAGE8_SELECTIVE_CHECK_MATRIX_OUTPUT_CONTRACT.into();
+    input.stage_work_input = work.to_string();
+    let state = stage_eight();
+    let injection = CompleteDelegatedInjection::new_with_return_correlation(state, input).unwrap();
+    for (outcome, corrupted) in [("PASS",false),("FAIL",false),("UNRUN",false),("PASS",true)] {
+        let mut detail=json!({"schema":"xavi.stage8-report-evidence.v1","scope":"one required check","limitations":"none",
+            "checks":[{"id":"focused","name":"required result","method":"direct","actual_result":outcome,
+            "basis":{"kind":if outcome=="UNRUN" {"unrun"} else {"executed"}}}],"artifacts":[],
+            "verification":{"schema":"ody.stage8-execution.v1","frozen_before":frozen,"frozen_after":frozen,
+            "executed":if outcome=="UNRUN" {vec![]} else {vec!["focused"]}}});
+        if corrupted {detail["verification"]["frozen_after"][0]["sha256"]=json!("f".repeat(64));}
+        let payload=format!("{}\nXAVI_STAGE8_CHECK_MATRIX_V1\nCHECK\tfocused\t{outcome}\nXAVI_STAGE8_CHECK_MATRIX_END_V1\n{detail}",injection.delegated_return_correlation_line());
+        let result=received_return_fixture(&injection,payload.into_bytes());
+        let pairs=alternative_pairs(state,&result);
+        if outcome=="PASS" && !corrupted {
+            assert_eq!(pairs,vec![(JudgmentKind::AcceptedForReport,NextDecision::Enter(CanonicalStage::ReportClose))]);
+        } else if outcome=="FAIL" {
+            assert!(pairs.contains(&(JudgmentKind::VerificationCorrectionRequired,NextDecision::Enter(CanonicalStage::Correction))));
+        } else {
+            assert_eq!(pairs,vec![(JudgmentKind::RetryTest,NextDecision::RetryCurrent)]);
+        }
+        let contract=resolver::delegated_view_for_test(state,DurableDelegatedLifecycleView::ResultReceivedUnjudged(result));
+        assert_eq!(contract.return_validation_error().is_some(),corrupted);
+    }
+}
+
+#[test]
 fn case14_stage5_to7_return_diagnostics_preserve_acceptance_and_retry() {
     use crate::services::stage_report_evidence_decoder::{
         ResolvedStage7CorrectionSourceV1, decode_stage_review_finding_set_v1,

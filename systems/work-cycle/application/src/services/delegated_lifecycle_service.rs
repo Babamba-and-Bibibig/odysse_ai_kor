@@ -2858,6 +2858,8 @@ fn validate_injection_source(
     let reviewed_revision = initial_review::validate_revision(source, injection, records)?;
 
     validate_injection_authority(injection, records, reviewed_revision.is_some())?;
+    super::selective_verification::validate_injection(injection, records)
+        .map_err(|_| DelegatedLifecycleError::InvalidSource("선택 검증 계획의 범위, 기준점, 소유자 또는 PASS 근거가 유효하지 않습니다"))?;
     if !latest_delegated_formal_owner(records).is_none_or(|owner| {
         owner.runtime().runtime_session_ref().value()
             == Some(injection.expected_runtime_session_id())
@@ -3923,7 +3925,8 @@ fn validate_typed_stage8_judgment(
     kind: JudgmentKind,
     next: NextDecision,
 ) -> DelegatedLifecycleResult<Stage8CheckMatrixOutcome> {
-    let matrix = result.stage8_check_matrix().map_err(|_| {
+    let matrix = super::selective_verification::validate_return(
+        result.bound().reservation().injection(), result.exact_payload()).map_err(|_| {
         DelegatedLifecycleError::LifecycleConflict(
             "Stage 8 judgment requires the exact declared check matrix",
         )
@@ -3953,7 +3956,7 @@ fn validate_prospective_stage8_judgment(
             ))
         };
     }
-    let Ok(matrix) = result.stage8_check_matrix() else {
+    let Ok(matrix) = super::selective_verification::validate_return(injection, result.exact_payload()) else {
         return if retry {
             Ok(())
         } else {
@@ -4546,7 +4549,8 @@ fn validate_persisted_delegated_judgment(
         )
     })?;
     if reservation.injection().stage_code_change_contract_version()
-        == Some(ody_domain::project_report::StageCodeChangeVersion::V3) {
+        == Some(ody_domain::project_report::StageCodeChangeVersion::V3)
+        || reservation.injection().declares_selective_verification_contract() {
         validate_typed_judgment_with_evidence(result, action.kind(), action.next(), prior)?;
     }
     let delegated_stage = reservation.injection().attempt().stage();
