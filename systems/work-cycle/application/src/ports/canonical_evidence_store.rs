@@ -699,6 +699,11 @@ fn validate_direct_lineage_with_authority(
     prior: &[StoredCanonicalSource],
     authority: Option<&RecoveryAuthority>,
 ) -> Result<(), CanonicalCommitValidationError> {
+    if crate::services::control_boundary_service::root_turn_recovery::is_record(record) {
+        return crate::services::control_boundary_service::root_turn_recovery::record_is_exact(record, prior)
+            .then_some(())
+            .ok_or_else(|| lineage_mismatch("root 턴 복구 계보가 유효하지 않습니다"));
+    }
     if matches!(record.action(), Some(PersistedCycleAction::Judgment(action)) if action.kind() == JudgmentKind::FailureTerminated)
     {
         let evidence = ody_domain::canonical_close::FailureTerminationEvidenceV1::decode(
@@ -940,6 +945,14 @@ fn settled_control_semantic_position(records: &[StoredCanonicalSource]) -> Optio
             continue;
         }
         match prefix[position].action() {
+            Some(PersistedCycleAction::Control(action))
+                if action.kind() == PersistedControlKind::RootTurnRecovery =>
+            {
+                crate::services::control_boundary_service::root_turn_recovery::record_is_exact(
+                    &prefix[position], &prefix[..position],
+                ).then_some(())?;
+                semantic_end = position;
+            }
             Some(PersistedCycleAction::Control(action))
                 if action.kind() == PersistedControlKind::UserContinuation =>
             {
@@ -2128,6 +2141,11 @@ fn validate_control_source(
     kind: PersistedControlKind,
     payload: &[u8],
 ) -> Result<(), CanonicalCommitValidationError> {
+    if kind == PersistedControlKind::RootTurnRecovery {
+        return crate::services::control_boundary_service::root_turn_recovery::validate_source(before, source, payload)
+            .then_some(())
+            .ok_or_else(|| lineage_mismatch("root 턴 복구 원문이 유효하지 않습니다"));
+    }
     if kind == PersistedControlKind::UserContinuation {
         return crate::services::control_boundary_service::validate_user_continuation_source(
             before, source, payload,
@@ -2188,6 +2206,7 @@ fn validate_control_source(
         return validate_post_judgment_recovery_source(before, source, payload);
     }
     let expected = match kind {
+        PersistedControlKind::RootTurnRecovery => unreachable!("root turn recovery was validated above"),
         PersistedControlKind::VerificationExecution => {
             unreachable!("검증 실행은 해당 타입의 출처 검증기를 통해 반환됐습니다")
         }

@@ -228,6 +228,24 @@ fn sidecar_path(path: &Path, suffix: &str) -> PathBuf {
 }
 
 impl RawEvidenceReader for SqliteRawEvidenceReader {
+    fn latest_cycle_summary(
+        &self,
+        cycle_id: &str,
+        kind: &str,
+        summary: &str,
+        before_row: Option<i64>,
+    ) -> RawEvidenceReadResult<Option<RawEvidenceRecord>> {
+        self.connection()?.query_row(
+            "SELECT id, event_id, cycle_id, user_turn_id, kind, role_name,
+                summary, body, metadata_json, sequence_no, content_hash, created_at
+             FROM development_trace_entries
+             WHERE cycle_id = ?1 AND kind = ?2 AND summary = ?3
+               AND (?4 IS NULL OR id < ?4)
+             ORDER BY id DESC LIMIT 1",
+            params![cycle_id, kind, summary, before_row], row_to_record,
+        ).optional().map_err(Into::into)
+    }
+
     fn latest_cycle_kind_matching(
         &self,
         cycle_id: &str,

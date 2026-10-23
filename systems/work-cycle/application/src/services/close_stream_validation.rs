@@ -310,11 +310,13 @@ pub(crate) fn validate_non_success_terminal_source(
     let mut blocking_position =
         prefix.len().checked_sub(1).ok_or(CloseStreamValidationError::MissingStage9Completion)?;
     while matches!(prefix[blocking_position].action(), Some(PersistedCycleAction::Control(action))
-        if action.kind() == PersistedControlKind::UserContinuation)
+        if matches!(action.kind(), PersistedControlKind::UserContinuation | PersistedControlKind::RootTurnRecovery))
     {
         if !super::control_boundary_service::user_continuation_record_is_exact(
             &prefix[blocking_position],
             &prefix[..blocking_position],
+        ) && !super::control_boundary_service::root_turn_recovery::record_is_exact(
+            &prefix[blocking_position], &prefix[..blocking_position],
         ) {
             return Err(CloseStreamValidationError::InvalidInterveningControl);
         }
@@ -919,6 +921,11 @@ fn validate_intervening_control_rows(
             return Err(CloseStreamValidationError::InvalidInterveningControl);
         };
         match control.kind() {
+            PersistedControlKind::RootTurnRecovery => {
+                if !super::control_boundary_service::root_turn_recovery::record_is_exact(record, &records[..position]) {
+                    return Err(CloseStreamValidationError::InvalidInterveningControl);
+                }
+            }
             PersistedControlKind::UserContinuation => {
                 if !super::control_boundary_service::user_continuation_record_is_exact(
                     record,

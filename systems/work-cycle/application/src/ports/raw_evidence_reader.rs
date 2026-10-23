@@ -9,6 +9,19 @@ pub type RawEvidenceReadResult<T> = Result<T, RawEvidenceReadError>;
 
 /// Read-only persistence boundary for exact-cycle evidence queries.
 pub trait RawEvidenceReader: Send + Sync {
+    /// Reads the newest exact cycle/kind/summary candidate before an optional row.
+    /// The consumer validates the body and its authority; summary is only a filter.
+    ///
+    /// # Errors
+    /// Returns an adapter error when persistent storage cannot perform the query.
+    fn latest_cycle_summary(
+        &self,
+        cycle_id: &str,
+        kind: &str,
+        summary: &str,
+        before_row: Option<i64>,
+    ) -> RawEvidenceReadResult<Option<RawEvidenceRecord>>;
+
     /// Lists every stored row for one exact cycle in database row order.
     ///
     /// # Errors

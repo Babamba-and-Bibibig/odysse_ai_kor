@@ -9,6 +9,26 @@ pub struct RawEvidenceReadService {
 }
 
 impl RawEvidenceReadService {
+    /// Selects one exact candidate without loading unrelated trace bodies.
+    ///
+    /// # Errors
+    /// Returns an error for invalid inputs or a persistence failure.
+    pub fn latest_cycle_summary(
+        &self,
+        cycle_id: &str,
+        kind: &str,
+        summary: &str,
+        before_row: Option<i64>,
+    ) -> RawEvidenceReadResult<Option<RawEvidenceRecord>> {
+        for (name, value) in [("cycle_id", cycle_id), ("kind", kind), ("summary", summary)] {
+            validate_required_identifier(name, value)?;
+        }
+        if before_row.is_some_and(|row| row <= 0) {
+            return Err("before_row는 양수여야 합니다".into());
+        }
+        self.reader.latest_cycle_summary(cycle_id, kind, summary, before_row)
+    }
+
     /// Creates a read service from its outbound adapter.
     #[must_use]
     pub fn new(reader: impl RawEvidenceReader + 'static) -> Self {

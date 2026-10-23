@@ -315,9 +315,17 @@ fn token_judgment_wire(judgment: JudgmentKind) -> Result<&'static str, fmt::Erro
         JudgmentKind::UserTerminated => "user-terminated",
         JudgmentKind::FailureTerminated => "failure-terminated",
         JudgmentKind::VerificationCorrectionRequired => "verification-correction-required",
+        JudgmentKind::VerificationPlanRevisionRequired => "verification-plan-revision-required",
         _ => return Err(fmt::Error),
     };
     Ok(value)
+}
+
+#[test]
+fn case2_field_plan_revision_is_serialized_for_both_report_consumers() {
+    let kind = JudgmentKind::VerificationPlanRevisionRequired;
+    assert_eq!(token_judgment_wire(kind).unwrap(), "verification-plan-revision-required");
+    assert_eq!(judgment_kind_code(kind).unwrap(), "verification-plan-revision-required");
 }
 
 fn write_project_roadmap(
@@ -2121,6 +2129,9 @@ fn judgment_kind_code(kind: JudgmentKind) -> Result<&'static str, fmt::Error> {
         JudgmentKind::FailureTerminated => Ok("failure-terminated"),
         JudgmentKind::VerificationCorrectionRequired => {
             Ok("verification-correction-required")
+        }
+        JudgmentKind::VerificationPlanRevisionRequired => {
+            Ok("verification-plan-revision-required")
         }
         _ => Err(fmt::Error),
     }

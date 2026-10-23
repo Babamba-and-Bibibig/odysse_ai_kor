@@ -209,6 +209,14 @@ fn decode_stage(value: &str) -> CycleCatalogReadResult<CanonicalStage> {
     }
 }
 
+#[test]
+fn case2_field_plan_revision_report_wire_decodes_without_changing_legacy_values() {
+    assert_eq!(decode_judgment("verification-plan-revision-required").unwrap(), JudgmentKind::VerificationPlanRevisionRequired);
+    assert_eq!(decode_judgment("verification-correction-required").unwrap(), JudgmentKind::VerificationCorrectionRequired);
+    assert_eq!(decode_judgment("correction-requires-stage2").unwrap(), JudgmentKind::CorrectionRequiresStage2);
+    assert!(decode_judgment("unknown-plan-revision").is_err());
+}
+
 fn decode_judgment(value: &str) -> CycleCatalogReadResult<JudgmentKind> {
     match value {
         "request-accepted" => Ok(JudgmentKind::RequestAccepted),
@@ -241,6 +249,7 @@ fn decode_judgment(value: &str) -> CycleCatalogReadResult<JudgmentKind> {
         "user-terminated" => Ok(JudgmentKind::UserTerminated),
         "failure-terminated" => Ok(JudgmentKind::FailureTerminated),
         "verification-correction-required" => Ok(JudgmentKind::VerificationCorrectionRequired),
+        "verification-plan-revision-required" => Ok(JudgmentKind::VerificationPlanRevisionRequired),
         _ => Err(integrity("정식 판단 전송 값을 지원하지 않습니다")),
     }
 }

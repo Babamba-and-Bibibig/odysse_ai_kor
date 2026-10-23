@@ -3,11 +3,74 @@
 use super::*;
 use serde_json::Value;
 
+pub(super) struct NoticeState {
+    pub label: String,
+    pub closeout: Option<project_documents::CloseoutNotice>,
+}
+
+impl NoticeState {
+    pub(super) fn accept_user_closeout(
+        &self,
+        input: &CodexHookInput,
+        response: CodexHookResponse,
+    ) -> CodexHookResponse {
+        if let Some(closeout) = &self.closeout
+            && closeout.kind == "user" && closeout.owns(input)
+            && matches!(response.control_response(), CodexHookResponse::AddUserPromptContext { .. })
+            && input.user_prompt().is_some_and(|prompt| is_user_termination_prompt(prompt.prompt()))
+        {
+            response.with_notice(closeout.acceptance())
+        } else {
+            response
+        }
+    }
+
+    pub(super) fn startup_closeout(&self, cycle: &str) -> Option<String> {
+        self.closeout.as_ref().map(|closeout|
+            format!("Ody 작업싸이클 {cycle}: {}. 기존 종료 요청·문서 마감 소유권을 보존했습니다. 세션 시작만으로 제품 작업이나 마감 소유권을 재개하지 않습니다.", closeout.label))
+    }
+}
+
+pub(super) fn for_cycle(
+    root: &RootContext<'_>,
+    records: &[StoredCanonicalSource],
+    state: CycleState,
+) -> EntryResult<NoticeState> {
+    let closeout = project_documents::closeout_notice(root, records, state)?;
+    let stage = state_label(state);
+    let label = closeout.as_ref().map_or(stage.clone(), |notice|
+        format!("{}\n종료 전 단계(이력): {stage}", notice.label));
+    Ok(NoticeState { label, closeout })
+}
+
+/// Read after routing: a user request, document command or Stop can change the
+/// purpose without changing the canonical Stage. Reuse the resolved stable snapshot.
+pub(super) fn current(args: &[String]) -> EntryResult<NoticeState> {
+    let options = CliOptions::parse(args)?;
+    let root = resolve_bootstrap_root(options.required_non_blank("repo-root")?)?;
+    let manager = ProjectCodexHookManager::new(root.as_path())?;
+    let installation = options.required_non_blank("installation-id")?;
+    let label = match manager.resolve_installed_association(installation)? {
+        ProjectHookAssociation::Unbound => "일반 모드",
+        ProjectHookAssociation::Pending(_) => "시작 대기",
+        ProjectHookAssociation::Bound(_) | ProjectHookAssociation::TerminalPending { .. } => {
+            let context = manager.resolve_installed_context(installation)?;
+            let snapshot = context.snapshot();
+            return for_cycle(&RootContext {
+                bootstrap_root: path_text(root.as_path(), "BootstrapRoot")?,
+                project_root: context.project_root().ok_or("알림에 ProjectRoot가 없습니다")?,
+                cycle_id: context.cycle_id(), logical_id: context.root_logical_agent_id(),
+            }, snapshot.records(), snapshot.state());
+        }
+    };
+    Ok(NoticeState { label: label.into(), closeout: None })
+}
+
 pub(super) fn encode(
     args: &[String],
     input: &CodexHookInput,
     response: &CodexHookResponse,
-    trace: Option<&activity_trace::ActivityTrace>,
+    display: Option<&EntryResult<NoticeState>>,
 ) -> EntryResult<Vec<u8>> {
     let encoded = response.encode(input)?;
     // The startup handler already labels its observed state, including failures.
@@ -16,25 +79,10 @@ pub(super) fn encode(
         return Ok(encoded);
     }
     decorate(encoded, || {
-        // Ordinary tool routing does not perform a workflow judgment. Its snapshot is
-        // already current at this received boundary (including a completed command's Post).
-        if input.tool_activity().is_some()
-            && let Some(state) = trace.and_then(|trace| trace.cycle_state)
-        {
-            return Ok(state_label(state));
-        }
-        let options = CliOptions::parse(args)?;
-        let root = resolve_bootstrap_root(options.required_non_blank("repo-root")?)?;
-        let manager = ProjectCodexHookManager::new(root.as_path())?;
-        let installation = options.required_non_blank("installation-id")?;
-        match manager.resolve_installed_association(installation)? {
-            ProjectHookAssociation::Unbound => Ok("일반 모드".into()),
-            ProjectHookAssociation::Pending(_) => Ok("시작 대기".into()),
-            ProjectHookAssociation::Bound(_) | ProjectHookAssociation::TerminalPending { .. } => {
-                // Reuse the state validated by context resolution; do not reopen the DB
-                // for a separate display query or launch another CLI/process.
-                Ok(state_label(manager.resolve_installed_context(installation)?.cycle_state()))
-            }
+        match display {
+            Some(Ok(display)) => Ok(display.label.clone()),
+            Some(Err(error)) => Err(error.to_string().into()),
+            None => Ok(current(args)?.label),
         }
     })
 }

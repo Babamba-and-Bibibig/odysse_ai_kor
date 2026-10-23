@@ -217,13 +217,13 @@ Stage 1~3과 10은 오케스트라가 직접 수행한다. Stage 4~9는 과제 �
 
 - **최초 지시:** 검사 담당 시작 지침, 승인된 정확한 검사 명령·기대 결과·필수 항목과 중단 조건을 준다.
   제품·테스트 코드나 시험 자료를 고치지 말고 실행 결과를 반환하도록 한다. 검사 범위는 §7을 따른다.
-- 루트는 같은 승인 범위의 여러 화면·언어 검사를 실제 호스트에서 재사용할 실행 단위로 지시한다. 현재 선언 runtime의 고정 driver 안에서 cwd·TMPDIR·원문 capture·소유 서버/브라우저 정리를 처리하고 외부 호출은 `cd ProjectRoot && node <정확한 driver 경로>` 같은 직접 실행으로 유지한다. 외부 환경 대입·redirect로 전체 셸 승인이 필요한 호출을 항목마다 반복하지 않는다. 필요한 `prefix_rule`은 interpreter와 정확한 driver 경로로 한정하고 broad shell/Python 권한을 요청하지 않는다. 실제 호스트 승인은 여전히 필요하며 승인 범위 확대는 별도 권한이 필요하다. 단순 검사에 새 wrapper를 만들지 않는다.
-  실제 제품 URL·검증 세션·OS 키 입력·포커스와 승인된 의미 조건을 정하고 유효한 기존 PASS를 재사용한다. CDP 사용 시 명시적 target을 고정하고 다른 브라우저는 해당 제어 방식의 세션·페이지 신원을 사용한다. 실행을 묶어도 첫 실제 실패 중단·필수 live 검수·항목별 반환·근거 보존은 유지한다.
+- 루트는 새 수정마다 새 검사 코드를 작성하고 같은 승인 범위의 여러 화면·언어 검사를 실제 호스트의 명확한 실행 단위로 지시한다. 이전 테스트 코드·driver를 복사·재사용하거나 재실행해 새 검증을 대신하지 않는다. 기대 결과는 사용자 요구·승인된 수용 조건·이번 원본 사건에서 도출한다. 현재 선언 runtime의 고정 driver 안에서 cwd·TMPDIR·원문 capture·소유 서버/브라우저 정리를 처리하고 기존 자유형/v1의 외부 호출은 `cd ProjectRoot && node <정확한 driver 경로>` 같은 직접 실행으로 유지한다. v2는 완전한 driver를 등록 명령에 포함하고 외부 호출에는 주입된 `run_argv`만 사용한다. 외부 환경 대입·redirect로 전체 셸 승인이 필요한 호출을 항목마다 반복하지 않는다. 필요한 `prefix_rule`은 interpreter와 정확한 driver 경로로 한정하고 broad shell/Python 권한을 요청하지 않는다. 실제 호스트 승인은 여전히 필요하며 승인 범위 확대는 별도 권한이 필요하다. v2의 필요한 승인은 정확한 `run_argv`의 첫 시작 전에 요청한다. `environment_sensitive`는 PASS 재사용 조건이지 호스트 권한이 아니다. 단순 검사에 새 wrapper를 만들지 않는다.
+  실제 제품 URL·검증 세션·OS 키 입력·포커스와 승인된 의미 조건을 정하고 과거 PASS는 원래 근거로 보존하되 새 수정 검증을 대신하지 않는다. CDP 사용 시 명시적 target을 고정하고 다른 브라우저는 해당 제어 방식의 세션·페이지 신원을 사용한다. 실행을 묶어도 첫 실제 실패 중단·필수 live 검수·항목별 반환·근거 보존은 유지한다.
 - **반환 검토:** 실행 명령·종료 코드·진단 출력·의미 결과와 필수 항목별 `PASS/FAIL/UNRUN`을 확인한다.
   Ody가 지정한 정형 검사표를 사용하고, 계획과 반환 항목의 누락·임의 추가·중복을 대조한다.
   종료 코드가 0인 명령의 경고·진단 출력만으로 실패를 만들지 않으며, 실제 결과 불일치는 별도로 판정한다.
-- Ody 증거가 필요한 검사는 dispatch 전에 정식 work-input JSON 최상위 `verification_evidence_files`에 준비·원문 출력·최종 baseline/index 등 필요한 새 파일을 모두 선언하고 실제 cautions의 유효 목록과 대조한다. prose·`verification_evidence_directory`만으로 파일 권한은 생기지 않는다. 자유 형식 입력은 유지한다. 기존 증거는 정확한 개별 파일을 `cat`·`wc`·`shasum`으로 읽고 필요하면 stdin으로 처리한다. 개별 파일 선언을 디렉터리 전체·Python 파일 인수의 읽기 권한으로 확대하지 않는다.
-- 이미 검토한 driver를 재사용하고 새 승인 시도에서 확인된 오류만 최소 교정한다. 고정 viewport에서 스크롤 안정 뒤 좌표를 다시 계산하고 긴 내용은 필요한 연속 이미지로 확보한다. 제목부터 마지막 필수 문장·caption까지 실제 이미지를 직접 검수하여 누락·잘림을 확인한다. 빈 section padding·DOM 수치만을 제품 품질이나 이미지 완전성의 조건으로 삼지 않는다.
+- Ody 증거가 필요한 검사는 dispatch 전에 정식 work-input JSON 최상위 `verification_evidence_files`에 준비·원문 출력·최종 baseline/index 등 필요한 새 파일을 모두 선언하고 실제 cautions의 유효 목록과 대조한다. prose·`verification_evidence_directory`만으로 파일 권한은 생기지 않는다. 자유 형식 입력은 v2를 선택하지 않은 싸이클에서 유지한다. v2 지시에는 준비 산출물·담당 역할/허용 단계·실제 완료 근거·호스트 조건을 명시한다. 제품 준비는 승인된 Implementation/Correction 또는 명시적으로 검토한 완전한 검사 adapter가 수행하며 Test의 runner 밖 mkdir/redirect/Add File·prep을 지시하지 않는다. 준비 exit 0은 품질 PASS가 아니고 준비 누락은 UNRUN이다. `verification prepare`의 `dispatch_preflight`·`definition_locked_by`는 읽기 진단이며 JSON 성공은 실행 허가가 아니다. 기존 증거는 정확한 개별 파일을 `cat`·`wc`·`shasum`으로 읽고 필요하면 stdin으로 처리한다. 개별 파일 선언을 디렉터리 전체·Python 파일 인수의 읽기 권한으로 확대하지 않는다.
+- 새 수정에는 새 검사 코드를 작성하고 새 승인 시도에서 확인된 오류만 최소 교정한다. 고정 viewport에서 스크롤 안정 뒤 좌표를 다시 계산하고 긴 내용은 필요한 연속 이미지로 확보한다. 제목부터 마지막 필수 문장·caption까지 실제 이미지를 직접 검수하여 누락·잘림을 확인한다. 빈 section padding·DOM 수치만을 제품 품질이나 이미지 완전성의 조건으로 삼지 않는다.
 - 이동·새로고침 뒤 목적 문서/동일 문서 전환과 앱 준비를 확인하며 기존 제목·고정 대기를 준비 근거로 쓰지 않는다. 검수 입력은 열린 stdin의 native session과 필요 시 TTY를 사용한다. 검수 전/중 EOF를 기억해 진행 중/후속 대기를 입력 부재로 끝낸다. 연결 수명 전체의 예기치 않은 close/error·disconnect·소유 브라우저 종료는 대기/후속 요청뿐 아니라 진행 중/후속 검수 대기에도 실패를 전달한다. 부분 결과를 보존한 뒤 소유 실행을 정리하고 정상 정리와 실패를 구분한다. 실행권·승인·검수 입력에 시간 만료를 추가하지 않는다.
 - `clone && cd`와 별도 줄 순차 명령 등 유효한 생산자 표현을 인정하면서 필수 순서를 확인한다. 줄바꿈·특정 문자열 하나를 임의의 제품 의미 조건으로 삼지 않는다. 내부 prefix 저장 알림은 승인 UI 표시·사용자 응답의 증거가 아니다.
 - 모든 필수 항목이 실제 PASS이고 오케스트라가 `AcceptedForReport`를 확정해야 Stage 9로 간다.
@@ -238,13 +238,12 @@ Stage 1~3과 10은 오케스트라가 직접 수행한다. Stage 4~9는 과제 �
 - 최초 위임의 검사 목록에는 필수 명령·의미 판정과 보조 처리를 구분하고 실제 생산자의 저장 형식과
   비교 대상을 전달한다. 전체 입력 동일성·상태에 따른 후보 차이·결과 본문·저장 ID를 각각 판정하며,
   실제 false인 비교를 동일하다는 근거로 제출하지 않는다.
-- 담당이 patch로 저장할 새 검증 기록은 루트가 정식 작업 입력 JSON의 `verification_evidence_files`
+- 기존 자유형/v1 담당이 patch로 저장할 새 검증 기록은 루트가 정식 작업 입력 JSON의 `verification_evidence_files`
   배열에 상대 파일명(예: `execution/terminal.txt`)으로 미리 등록한다. Ody가 현재 싸이클·시도의 증거
   디렉터리를 파생해 최초 지시에 넣는다. 현재 Stage8 담당만 등록된 새 파일을 추가할 수 있고 기존 파일
   수정·삭제·이동·다른 시도·제품 경로는 허용하지 않는다. 정정도 새 파일로 보존하며 담당의 범위.json을
   승인 권위로 쓰지 않는다. 루트는 최초 지시 검토에서 필요한 출력과 등록 누락을 함께 확인한다.
-- FAIL은 승인한 실패 근거로 `VerificationCorrectionRequired → Stage 7` 또는
-  `RetryTest → 새 Stage 8 시도`를 선택한다. UNRUN은 원인을 해소한 뒤 새 시도에서 검사한다.
+- 유효한 FAIL/UNRUN matrix의 실제 원인을 검토해 `VerificationCorrectionRequired → Stage 7` 또는 `RetryTest → 새 Stage 8 시도`를 선택한다. 정의·필수 목록·명령의 개정이 필요하면 `VerificationPlanRevisionRequired → Stage 2`로 돌아가 Stage 3 새 사용자 승인을 받는다. 잘못된 matrix는 이 경로의 근거가 아니다. 새 시도 ID·출력 위치만 달라지는 경우 definition version2의 명시적 `argument_bindings`를 runner가 원래 cycle/attempt에 결속한다([계약](ody_doc/verification-reuse.md#attempt-bound-argv)). 원래 FAIL·UNRUN·효과 불명 예약을 보존하며 같은 예약을 재시작하지 않는다.
 - `VerificationCorrectionRequired` 판단의 저장 성공으로 **Stage 8 → Stage 7 전환이 확정되면**, 새
   Stage 7 지시를 구성하기 전에 오케스트라가 기존 `memory save`를 수행한다. 문맥 압축 발생 여부와
   관계없이 현재 세션·싸이클 범위에서 저장하며, 의미 요약은 오케스트라가 작성한다.

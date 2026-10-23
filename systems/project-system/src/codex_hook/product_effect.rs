@@ -164,6 +164,13 @@ pub fn is_project_document_patch(input: &CodexHookInput, project_root: &Path) ->
     })
 }
 
+/// Projects explicit patch paths for display, using the same parser as effect checks.
+/// Paths are observations, not proof of permission or successful edits.
+#[must_use]
+pub fn patch_target_paths(input: &serde_json::Value) -> Option<Vec<&str>> {
+    patch_targets(input).map(|targets| targets.into_iter().map(|(_, path)| path).collect())
+}
+
 pub(super) fn patch_targets(input: &serde_json::Value) -> Option<Vec<(bool, &str)>> {
     let object = input.as_object()?;
     if object.len() != 1 {

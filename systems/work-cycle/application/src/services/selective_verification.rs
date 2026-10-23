@@ -26,7 +26,7 @@ const PLAN_SCHEMA: &str = "ody.stage8-work-plan.v1";
 const RESULT_SCHEMA: &str = "ody.stage8-execution.v1";
 
 /// Current root input guidance, shared by dispatch and next-operation.
-pub const INPUT_GUIDANCE: &str = "프로그램이 입력을 캡처하고 검사별 실행을 강제하게 하려면 현재 작업과 전체 필수 검사 목록으로 새 ody.stage8-work-request.v2 정의와 선택을 작성하세요; ody_doc/verification-reuse.md를 참고하세요. 해시를 제출하거나 저장된 계획을 복사하지 마세요. verification prepare로 직접 PASS 후보와 검토할 변경을 확인하세요; dispatch가 실제 입력을 다시 캡처합니다. 실제 의존성, 호출자와 외부 상태를 검토하세요. Execute는 주입된 verification run argv만 사용하고 result는 영수증으로 뒷받침된 사실을 생성합니다. 미확정 실행은 조회해야 하며 자동으로 다시 시작하면 안 됩니다. 기존 v1/자유형 업무는 v2를 선택하지 않은 싸이클에서만 계속 지원하며 선택한 싸이클은 하위 계약으로 바꿀 수 없습니다.";
+pub const INPUT_GUIDANCE: &str = "프로그램이 입력을 캡처하고 검사별 실행을 강제하려면 현재 작업과 전체 필수 검사 목록에서 새로운 ody.stage8-work-request.v2 정의와 선택을 구성하세요; ody_doc/verification-reuse.md를 참고하세요. 해시를 제출하거나 저장 계획을 복사하지 마세요. verification prepare로 PASS 후보, 정의 고정 근거와 dispatch_preflight를 확인하세요; 실행·호스트 권한을 부여하지 않으며 dispatch가 입력을 다시 캡처합니다. 위임 전에 current_task에 선행 산출물, 담당 역할·단계, 실제 완료 근거와 알려진 호스트 요구사항을 명시하세요. 준비 누락은 정확한 원인과 함께 UNRUN으로 반환합니다; root는 FAIL을 만들어내지 않고 verification-correction-required로 Stage 7을 선택할 수 있습니다. 실제 정의 변경은 verification-plan-revision-required로 Stage 2에 돌아가 새 Stage 3 승인을 받습니다. definition version 2는 정식 시도 ID/runtime 디렉터리를 위한 불변 typed argument_bindings를 지원하며 임의 명령 편집은 허용하지 않습니다. 의존성, caller와 외부 상태를 검토하세요; environment_sensitive는 재사용을 제어하며 호스트 권한이 아닙니다. 필요한 호스트 권한으로 주입된 verification run argv만 실행하세요; result가 영수증에 근거한 사실을 생성합니다. 미확정·완료 실행은 조회하고 같은 예약을 다시 시작하지 마세요. legacy v1/자유형은 v2를 선택하지 않은 싸이클에서만 지원하며 선택한 싸이클은 하위 계약으로 전환할 수 없습니다.";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

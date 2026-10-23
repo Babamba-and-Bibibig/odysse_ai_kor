@@ -250,11 +250,15 @@ fn typed_stage8_outcome_exposes_exact_policy() {
                 JudgmentKind::VerificationCorrectionRequired,
                 NextDecision::Enter(CanonicalStage::Correction),
             ),
+            (
+                JudgmentKind::VerificationPlanRevisionRequired,
+                NextDecision::Enter(CanonicalStage::OrchestraPlan),
+            ),
             (JudgmentKind::RetryTest, NextDecision::RetryCurrent),
         ],
     );
     let retry_only = vec![(JudgmentKind::RetryTest, NextDecision::RetryCurrent)];
-    assert_eq!(alternative_pairs(state, &unrun), retry_only);
+    assert_eq!(alternative_pairs(state, &unrun), alternative_pairs(state, &fail));
     assert_eq!(alternative_pairs(state, &opaque), retry_only);
     assert_eq!(alternative_pairs(state, &malformed), retry_only);
     assert!(pass_injection.declares_stage8_check_matrix_contract());
@@ -308,7 +312,7 @@ fn selective_verification_policy_uses_the_full_return_contract() {
         let pairs=alternative_pairs(state,&result);
         if outcome=="PASS" && !corrupted {
             assert_eq!(pairs,vec![(JudgmentKind::AcceptedForReport,NextDecision::Enter(CanonicalStage::ReportClose))]);
-        } else if outcome=="FAIL" {
+        } else if outcome=="FAIL" || outcome=="UNRUN" {
             assert!(pairs.contains(&(JudgmentKind::VerificationCorrectionRequired,NextDecision::Enter(CanonicalStage::Correction))));
         } else {
             assert_eq!(pairs,vec![(JudgmentKind::RetryTest,NextDecision::RetryCurrent)]);

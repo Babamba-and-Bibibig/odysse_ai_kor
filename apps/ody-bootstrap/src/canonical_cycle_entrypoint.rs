@@ -1178,7 +1178,7 @@ fn reserve_dispatch_with(
         let work = serde_json::from_str::<serde_json::Value>(&stage_work_input).ok();
         let runtime_bootstrap = bootstrap_root.as_deref()
             .or_else(|| Path::new(authority.repository_root()).parent())
-            .ok_or("verification ProjectRoot has no BootstrapRoot parent")?;
+            .ok_or("검증 대상 ProjectRoot에 상위 BootstrapRoot가 없습니다")?;
         let temporary = runtime_bootstrap
             .join(".xavi/validation").join(cycle_id)
             .join(format!("stage8-attempt{}/tmp", attempt.sequence()));
@@ -1199,26 +1199,28 @@ fn reserve_dispatch_with(
         let evidence_prefix = format!(".xavi/validation/{cycle_id}/stage8-attempt{}/", attempt.sequence());
         let evidence_names = serde_json::to_string(&verification_files.iter()
             .map(|path| path.strip_prefix(&evidence_prefix).unwrap_or(path)).collect::<Vec<_>>())?;
+        let managed = selective_verification::managed::is_managed(&stage_work_input);
+        let evidence_contract = if managed {
+            "관리형 V2의 증거 선언은 정확한 파일 읽기만 허용하며 실행 출력은 공식 runner만 작성합니다. 선언은 담당의 runner 밖 mkdir, redirect, Add File 또는 제품 준비를 허용하지 않습니다."
+        } else { VERIFICATION_EVIDENCE_PATH_CONTRACT };
+        let preparation_contract = if managed {
+            "runner가 선언된 runtime 디렉터리를 만들고 출력을 캡처합니다. 실행 전에 작업 입력의 선행 산출물, 담당 역할·단계, 완료 근거와 호스트 요구사항을 읽으세요. 제품 준비는 권한이 있는 Implementation/Correction 역할이 이미 완료했거나, 등록된 완전한 검사의 일부로 명시적으로 검토되어야 합니다. 준비만을 품질 PASS로 등록하지 마세요. 선행조건이 없으면 root 검토와 Stage 7 수정을 위해 UNRUN과 구체적인 누락 조건을 보존하세요. 수정 권한을 얻으려고 검사 실패를 만들어내지 마세요."
+        } else {
+            "첫 명령 전에 선언된 TMPDIR을 만들고 caller가 명시한 runtime_paths 환경을 보존하세요. 현재 검증 담당은 현재 시도에 정확히 선언된 tmp/runtime 디렉터리와 선언된 증거 파일의 상위 디렉터리를 준비할 수 있습니다. verification_evidence_files에 있는 새 파일만 만들고 직접 캡처로 원문 바이트를 보존하며 기존 증거를 덮어쓰지 마세요."
+        };
         format!(
             "{cautions}; {key_information}; 구체적인 execution_environment: {environment}; \
-             환경 표시만으로 경로 접근 권한이 생기지 않는다. {VERIFICATION_EVIDENCE_PATH_CONTRACT} \
+             환경 표시만으로 경로 접근 권한은 생기지 않습니다; {evidence_contract} \
              현재 증거 디렉터리 기준의 유효 verification_evidence_files: {evidence_names}; \
-             빈 목록이면 설명에 출력 파일이 있어도 선언된 Ody 증거 파일은 없다. \
+             설명문에 출력 파일이 있어도 빈 목록이면 선언된 Ody 증거 파일이 없습니다; \
              {VERIFICATION_RUNTIME_PATH_CONTRACT} \
              BootstrapRoot 기준의 유효 Ody runtime 디렉터리: {runtime_directories}; \
-             첫 명령 전에 선언된 TMPDIR를 만들고 호출자가 명시한 runtime_paths 환경이 \
-             제공됐으면 보존한다. 제품 출력은 승인된 작업 입력의 경로를 사용한다. \
-             BootstrapRoot 기준의 현재 검증 증거 디렉터리: \
-             .xavi/validation/{cycle_id}/stage8-attempt{}/; 그 안에서는 \
-             verification_evidence_files에 나열된 새 파일만 만들고 Ody 운영 기록으로 다시 읽는다. \
-             기존 증거 파일은 덮어쓰지 않는다. 현재 검사 담당만 \
-             정확한 현재 시도에 선언된 tmp/runtime 디렉터리와 \
-             선언된 증거 파일의 부모 디렉터리를 준비하고 사용할 수 있다. 직접 capture로 원문 출력 \
-             바이트를 보존하고 Add File·redirect 또는 명시적인 새 선언 파일 인수로 \
-             정형 기록을 만든다. JSON 데이터 인수는 파일시스템 경로가 아니라 데이터다. 첫 \
-             필수 명령 전에 호스트 sandbox의 알려진 TCP 수신기·네트워크 요구를 \
-             확인하고 필요한 호스트 실행 권한을 미리 요청한다. \
-             Ody 단계 승인은 호스트 권한을 부여하지 않는다",
+             {preparation_contract} 제품 출력은 승인된 작업 입력의 경로를 사용합니다; \
+             BootstrapRoot 기준 현재 검증 증거 디렉터리: \
+             .xavi/validation/{cycle_id}/stage8-attempt{}/; JSON 데이터 인수는 데이터이며 파일시스템 경로가 아닙니다; \
+             첫 필수 명령 전에 호스트 sandbox의 알려진 TCP listener 또는 네트워크 요구사항을 \
+             확인하고 필요한 호스트 실행 권한을 미리 요청한다; \
+             Ody 단계 승인은 호스트 권한을 부여하지 않습니다",
             attempt.sequence(),
         )
     } else {
@@ -1234,11 +1236,14 @@ fn reserve_dispatch_with(
         let result = serde_json::json!([executable,"verification","result","--repo-root",root,
             "--injection-record-id",record_id,"--scope","<observed coverage>","--limitations","<actual limitations>"]);
         let status = serde_json::json!([executable,"verification","status","--repo-root",root,"--run-id","<returned run_id>"]);
-        format!("{cautions}; MANAGED V2: run_argv={run}; result_argv={result}; status_argv={status}; \
-            선택한 검사는 execution_order 순서대로 run_argv로만 실행하세요; 이 프로그램이 출력 부모 디렉터리를 만들고 원문 출력을 캡처합니다; \
-            내장 명령을 따로 실행하거나 프로그램 출력 파일을 준비/덮어쓰지 마세요; 반복 run 요청은 원래 상태를 반환합니다; \
-            예약/시작 여부가 미확정이면 같은 실행을 관측해야 하며 새 프로세스를 시작하면 안 됩니다; 첫 FAIL에서 중단하세요; \
-            result_argv는 최종 전체 입력을 캡처하고 정확히 상관된 반환을 생성합니다; 범위/한계 설명만 제공하세요")
+        format!("{cautions}; 관리형 V2: run_argv={run}; result_argv={result}; status_argv={status}; \
+            선택한 검사는 execution_order에 따라 run_argv로만 실행하세요; 이 프로그램이 출력 상위 디렉터리를 만들고 원문 출력을 캡처합니다; \
+            내장 명령을 별도로 실행하거나 프로그램 출력 파일을 준비·덮어쓰지 마세요; 반복 실행 요청은 원래 상태를 반환합니다; \
+            미확정 예약·시작은 같은 실행을 관측해야 하며 새 프로세스를 만들면 안 됩니다; 첫 FAIL에서 중단하세요; \
+            result_argv가 최종 전체 입력을 캡처하고 정확히 상관된 반환을 생성합니다; 검사 범위·한계 설명만 제공하세요; \
+            environment_sensitive는 PASS 재사용을 제어하며 호스트 권한이 아닙니다; 필요한 호스트 권한은 정확한 run_argv에 대해 \
+            첫 프로세스 시작 전에 요청하세요; 완료됐거나 효과가 불명인 예약을 호스트 권한 변경으로 다시 시작하지 않습니다; \
+            definition version 2의 argument_bindings는 runner가 정식 cycle/attempt에서 해석하며 내장 argv를 편집하지 않습니다")
     } else if attempt.stage() == CanonicalStage::Verification {
         let executable = crate::project_context::current_executable()?;
         let root = bootstrap_root.as_deref().or_else(|| Path::new(authority.repository_root()).parent())
@@ -1542,15 +1547,16 @@ fn delegated_execution_contract(
     if stage == CanonicalStage::Verification {
         return Ok((
             STAGE8_CHECK_MATRIX_OUTPUT_CONTRACT,
-            "do not manufacture runtime or result evidence; declare exact repository-owned \
-             output paths and TMPDIR before execution; classify entries as declared expected \
-             outputs, owned transient tool residue, unexpected-but-owned residue, or unowned \
-             residue; ownership grants cleanup authority but does not make an entry expected; \
-             preserve all verification evidence until Stage 9 report readback; apply_patch may \
-             only add new evidence files explicitly declared by the root in the stored work-input \
-             JSON verification_evidence_files array, using file names relative to the current \
-             verification evidence directory provided by the harness; an agent-written scope file \
-             grants no permission; never update, delete, move or overwrite existing evidence",
+            "실행 또는 결과 근거를 조작하지 마세요; 실행 전에 저장소가 소유한 정확한 \
+             출력 경로와 TMPDIR을 선언하세요; 항목은 선언된 예상 출력, 소유한 \
+             도구 임시 잔여물, 예상하지 못했지만 소유한 잔여물, 소유하지 않은 \
+             잔여물로 구분하세요; 소유권은 정리 권한을 부여하지만 예상 항목으로 만들지는 않습니다; \
+             Stage 9 보고 재읽기까지 모든 검증 근거를 보존하세요; apply_patch는 \
+             legacy 실행 계약에서만 root가 저장된 work-input JSON의 \
+             verification_evidence_files 배열에 명시한 새 증거 파일을 추가할 수 있으며, 하네스가 제공한 \
+             현재 검증 증거 디렉터리 기준 상대 파일명을 사용합니다; 담당이 작성한 scope 파일은 \
+             권한을 부여하지 않습니다; 관리형 v2의 출력은 공식 runner만 생성합니다; \
+             기존 증거를 갱신·삭제·이동·덮어쓰지 마세요",
             "반환 원문은 오케스트라 검토 전까지 미판정 상태로 유지한다; 컴파일러나 도구의 \
              stderr가 있어도 종료 코드가 0이면 진단을 공개하는 명령 성공이며, 명시적인 의미 또는 \
              출력 불일치는 별도의 검증 실패다; 이미 제공되거나 확인한 생산자 형식을 \
@@ -1634,7 +1640,7 @@ fn delegated_execution_contract(
     }
     Ok((
         "one exact raw delegated result",
-        "do not manufacture runtime or result evidence",
+        "실행 또는 결과 근거를 조작하지 마세요",
         "raw return remains unjudged until orchestra review",
         "the exact typed result is durable",
         "stop on missing exact evidence",
@@ -2708,6 +2714,10 @@ fn judgment(value: &str, active_stage: CanonicalStage) -> CliResult<(JudgmentKin
         "verification-correction-required" => Ok((
             JudgmentKind::VerificationCorrectionRequired,
             NextDecision::Enter(CanonicalStage::Correction),
+        )),
+        "verification-plan-revision-required" => Ok((
+            JudgmentKind::VerificationPlanRevisionRequired,
+            NextDecision::Enter(CanonicalStage::OrchestraPlan),
         )),
         "accepted-for-close-operations" => {
             Ok((JudgmentKind::AcceptedForCloseOperations, NextDecision::ContinueReportClose))

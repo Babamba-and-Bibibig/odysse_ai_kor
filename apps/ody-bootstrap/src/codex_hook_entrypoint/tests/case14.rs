@@ -117,7 +117,7 @@ fn case14_verification_dispatch_delivers_execution_guidance_and_preserves_replay
             "실행 중인 native 대기 주위에 1초 미만 functions.wait 폴링을 중첩하지 마세요",
             "요청하지 않은 제품 README/status/history 동기화를 추가하지 마세요",
             "호스트 Bash 훅은 생략할 수 있습니다",
-            "현재 검사 담당만 정확한 현재 시도에 선언된 tmp/runtime 디렉터리와 선언된 증거 파일의 부모 디렉터리를 준비하고 사용할 수 있다",
+            "현재 검증 담당은 현재 시도에 정확히 선언된 tmp/runtime 디렉터리와 선언된 증거 파일의 상위 디렉터리를 준비할 수 있습니다",
             "필요한 호스트 실행 권한을 미리 요청한다",
             "승인된 작업에 브라우저 검증이 포함될 때만",
             "skills/ody_skills/references/browser-verification.md",
@@ -243,7 +243,7 @@ fn case15_unlinked_root_stop_waits_for_input_but_connected_questions_keep_work_a
             "hook_event_name":"Stop", "stop_hook_active":active,
         }));
         assert!(output.get("decision").is_none(), "{output}");
-        assert!(output["systemMessage"].as_str().unwrap().contains("정식 실행 turn"), "{output}");
+        assert!(output["systemMessage"].as_str().unwrap().contains("실행권 연결 대기"), "{output}");
         assert_eq!(c21_f_bytes(&fixture), before, "Stop must not replay delegated work");
     }
     for (session, turn, agent) in [

@@ -409,8 +409,7 @@ fn project_cutoff_stage8_correction_failure(
     if cutoff.record.source().stage() != CanonicalStage::Verification
         || cutoff.record.source().kind() != CanonicalSourceKind::OrchestraJudgment
         || action.expected_stage() != CanonicalStage::Verification
-        || action.kind() != JudgmentKind::VerificationCorrectionRequired
-        || action.next() != NextDecision::Enter(CanonicalStage::Correction)
+        || !is_stage8_correction_route(action.kind(), action.next())
     {
         return Ok(None);
     }
@@ -452,24 +451,44 @@ fn project_cutoff_stage8_correction_failure(
     let Some(matrix) = stage8_check_matrix(attempt_sequence, &attempt_records, &attempt_records)?
     else {
         return SegmentBoundaryResultV1::unavailable(
-            "Stage 8 정정 판단에 기준점 내 정형 FAIL 검사표가 없습니다",
+            "Stage 8 정정 판단에 기준점 내 정형 검사표가 없습니다",
         )
         .map(Some)
         .map_err(report_model_error);
     };
-    match matrix.outcome() {
-        Stage8CheckMatrixOutcome::Fail => SegmentBoundaryResultV1::available(
-            SegmentBoundaryKindV1::Failed,
-            SegmentStageAttemptV1::new(action.expected_stage(), attempt_sequence),
-            action.rationale(),
-            super::super::report_reference(cutoff.record)?,
-        )
-        .map(Some)
-        .map_err(report_model_error),
-        Stage8CheckMatrixOutcome::Pass | Stage8CheckMatrixOutcome::Unrun => Err(integrity(
-            "VerificationCorrectionRequired가 기준점 내 실패하지 않은 Stage 8 검사표와 충돌합니다",
+    SegmentBoundaryResultV1::available(
+        stage8_correction_boundary_kind(matrix.outcome())?,
+        SegmentStageAttemptV1::new(action.expected_stage(), attempt_sequence),
+        action.rationale(),
+        super::super::report_reference(cutoff.record)?,
+    ).map(Some).map_err(report_model_error)
+}
+
+fn stage8_correction_boundary_kind(outcome: Stage8CheckMatrixOutcome) -> CycleCatalogReadResult<SegmentBoundaryKindV1> {
+    match outcome {
+        Stage8CheckMatrixOutcome::Fail => Ok(SegmentBoundaryKindV1::Failed),
+        Stage8CheckMatrixOutcome::Unrun => Ok(SegmentBoundaryKindV1::InProgress),
+        Stage8CheckMatrixOutcome::Pass => Err(integrity(
+            "Stage 8 정정이 기준점 내 전체 PASS 검사표와 충돌합니다",
         )),
     }
+}
+
+fn is_stage8_correction_route(kind: JudgmentKind, next: NextDecision) -> bool {
+    matches!((kind, next),
+        (JudgmentKind::VerificationCorrectionRequired, NextDecision::Enter(CanonicalStage::Correction))
+        | (JudgmentKind::VerificationPlanRevisionRequired, NextDecision::Enter(CanonicalStage::OrchestraPlan)))
+}
+
+#[test]
+fn case2_field_unrun_correction_report_does_not_invent_failure_or_success() {
+    assert_eq!(stage8_correction_boundary_kind(Stage8CheckMatrixOutcome::Unrun).unwrap(), SegmentBoundaryKindV1::InProgress);
+    assert_eq!(stage8_correction_boundary_kind(Stage8CheckMatrixOutcome::Fail).unwrap(), SegmentBoundaryKindV1::Failed);
+    assert!(stage8_correction_boundary_kind(Stage8CheckMatrixOutcome::Pass).is_err());
+    assert!(is_stage8_correction_route(JudgmentKind::VerificationPlanRevisionRequired, NextDecision::Enter(CanonicalStage::OrchestraPlan)));
+    assert!(is_stage8_correction_route(JudgmentKind::VerificationCorrectionRequired, NextDecision::Enter(CanonicalStage::Correction)));
+    assert!(!is_stage8_correction_route(JudgmentKind::VerificationPlanRevisionRequired, NextDecision::Enter(CanonicalStage::ImplementationPlanning)));
+    assert!(!is_stage8_correction_route(JudgmentKind::AcceptedForReport, NextDecision::Enter(CanonicalStage::OrchestraPlan)));
 }
 
 fn project_segment_successor(
@@ -652,11 +671,8 @@ fn is_correction_route(action: &ody_domain::canonical_evidence::PersistedJudgmen
         (
             JudgmentKind::CorrectionRequiresStage2,
             NextDecision::Enter(CanonicalStage::OrchestraPlan),
-        ) | (
-            JudgmentKind::VerificationCorrectionRequired,
-            NextDecision::Enter(CanonicalStage::Correction),
         )
-    )
+    ) || is_stage8_correction_route(action.kind(), action.next())
 }
 
 fn validate_continuation_progress(
@@ -2467,7 +2483,9 @@ mod tests {
                 .contains("주입·반환 쌍"),
         );
 
-        for outcome in ["PASS", "UNRUN"] {
+        let unrun = project(Some("UNRUN")).unwrap().unwrap();
+        assert_eq!(unrun.kind(), Some(SegmentBoundaryKindV1::InProgress));
+        for outcome in ["PASS"] {
             let error = project(Some(outcome))
                 .expect_err("non-failing evidence must conflict with a correction judgment");
             assert_eq!(error.kind(), CycleCatalogReadErrorKind::Integrity);

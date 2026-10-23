@@ -189,7 +189,7 @@ fn managed_definition_and_selected_policy_cannot_be_downgraded() {
             begin: "begin".into(),
             end: "end".into(),
         };
-    assert!(validate_selection(&work, &records).unwrap_err().contains("정의는 고정됩니다"));
+    assert!(validate_selection(&work, &records).unwrap_err().contains("정의가 다음 근거로 고정되었습니다"));
     for raw in
         ["plain work", "{\"schema\":\"unrelated\"}", &serde_json::to_string(&request(2)).unwrap()]
     {

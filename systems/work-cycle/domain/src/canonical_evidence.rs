@@ -530,6 +530,8 @@ pub enum PersistedCycleAction {
 /// Provider-neutral control projections persisted beside, but never instead of, exact raw bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PersistedControlKind {
+    /// Host-proven continuation of the same root work chain; never a user approval (tag 15).
+    RootTurnRecovery,
     /// Exact same-session user prompt that changes the current root turn without changing state.
     UserContinuation,
     /// Program-retained before/after code evidence; does not advance the cycle.
@@ -1020,7 +1022,8 @@ fn validate_control_projection(
     let valid =
         match kind {
             PersistedControlKind::CodeChangeEvidence | PersistedControlKind::VerificationExecution => payload.len() == 33 && payload[0] == 1,
-            PersistedControlKind::CycleAuthority | PersistedControlKind::UserContinuation => {
+            PersistedControlKind::CycleAuthority | PersistedControlKind::UserContinuation
+            | PersistedControlKind::RootTurnRecovery => {
                 RecoveryAuthority::decode(payload).is_ok()
             }
             PersistedControlKind::Interruption => payload == [1],
@@ -1065,6 +1068,9 @@ fn validate_control_state(
     kind: PersistedControlKind,
 ) -> Result<(), EvidenceValidationError> {
     let valid = match kind {
+        PersistedControlKind::RootTurnRecovery => matches!(state.view(),
+            CycleStateView::Active(_) | CycleStateView::Waiting { .. }
+            | CycleStateView::ReportCloseOperations(_)),
         PersistedControlKind::VerificationExecution => matches!(state.view(), CycleStateView::Active(_) | CycleStateView::Waiting { .. } | CycleStateView::Blocked(_)),
         PersistedControlKind::CodeChangeEvidence => matches!(state.view(), CycleStateView::Active(attempt) if matches!(attempt.stage(), CanonicalStage::Implementation | CanonicalStage::Correction)),
         PersistedControlKind::UserContinuation => matches!(
@@ -1703,6 +1709,7 @@ const fn control_kind_code(kind: PersistedControlKind) -> u8 {
         PersistedControlKind::VerificationExecution => 14,
         PersistedControlKind::CodeChangeEvidence => 13,
         PersistedControlKind::UserContinuation => 12,
+        PersistedControlKind::RootTurnRecovery => 15,
         PersistedControlKind::CycleAuthority => 1,
         PersistedControlKind::Interruption => 2,
         PersistedControlKind::PermissionRequest => 3,
@@ -1722,6 +1729,7 @@ fn decode_control_kind(code: u8) -> Result<PersistedControlKind, EvidenceValidat
         14 => Ok(PersistedControlKind::VerificationExecution),
         13 => Ok(PersistedControlKind::CodeChangeEvidence),
         12 => Ok(PersistedControlKind::UserContinuation),
+        15 => Ok(PersistedControlKind::RootTurnRecovery),
         1 => Ok(PersistedControlKind::CycleAuthority),
         2 => Ok(PersistedControlKind::Interruption),
         3 => Ok(PersistedControlKind::PermissionRequest),
@@ -1785,6 +1793,7 @@ const fn judgment_kind_code(kind: JudgmentKind) -> u8 {
         JudgmentKind::UserTerminated => 29,
         JudgmentKind::FailureTerminated => 31,
         JudgmentKind::VerificationCorrectionRequired => 30,
+        JudgmentKind::VerificationPlanRevisionRequired => 32,
     }
 }
 
@@ -1820,6 +1829,7 @@ fn decode_judgment_kind(code: u8) -> Result<JudgmentKind, EvidenceValidationErro
         29 => Ok(JudgmentKind::UserTerminated),
         31 => Ok(JudgmentKind::FailureTerminated),
         30 => Ok(JudgmentKind::VerificationCorrectionRequired),
+        32 => Ok(JudgmentKind::VerificationPlanRevisionRequired),
         _ => Err(EvidenceValidationError::InvalidActionEncoding),
     }
 }

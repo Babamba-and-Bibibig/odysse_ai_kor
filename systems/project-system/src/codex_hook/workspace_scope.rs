@@ -44,28 +44,47 @@ pub fn registered_cargo(program: &Path) -> bool {
 
 /// Narrow reads allowed outside the managed runner. Unknown shell bodies never authorize execution.
 #[must_use]
-pub fn managed_read_only(input: &CodexHookInput) -> bool {
+pub fn managed_read_only(input: &CodexHookInput, bootstrap_root: &Path) -> bool {
     let Some(bash) = input.bash_pre_tool() else {
         return input.tool_activity().is_some_and(|tool| matches!(tool.tool_name,
             "Read" | "read_file" | "view_image" | "Grep" | "Glob" | "write_stdin"));
     };
     let mut words = Vec::new();
-    let safe = |words: &[Word]| {
+    let mut cwd = input.shell_working_directory().unwrap_or(bootstrap_root).to_path_buf();
+    let safe = |words: &[Word], cwd: &mut PathBuf| {
         let Some(first) = words.first() else { return true };
         let name = Path::new(&first.value).file_name().and_then(|n| n.to_str()).unwrap_or("");
-        (!first.value.contains('/') || first.value == format!("/bin/{name}")
-            || first.value == format!("/usr/bin/{name}") || first.value == format!("/opt/homebrew/bin/{name}"))
-            && matches!(name, "cat" | "head" | "tail" | "wc" | "nl" | "rg" | "grep" | "sed" | "ls" | "stat" | "shasum" | "pwd" | "cd" | "ps" | "pgrep")
+        if first.value.contains('/') && first.value != format!("/bin/{name}")
+            && first.value != format!("/usr/bin/{name}") && first.value != format!("/opt/homebrew/bin/{name}") {
+            return false;
+        }
+        // Reuse the same exact-purpose readers as Scope::command. The later scope and
+        // actor gates still check every target; recognizing a reader grants no path access.
+        if management_git_read(words, cwd, bootstrap_root).is_some()
+            || name == "sqlite3" && readonly_sqlite_database(&words[1..]).is_some() {
+            return true;
+        }
+        if name == "cd" {
+            let targets = words[1..].iter().filter(|word| !matches!(word.value.as_str(), "-L" | "-P" | "--")).collect::<Vec<_>>();
+            if targets.len() != 1 { return false; }
+            let target = Path::new(&targets[0].value);
+            let target = if target.is_absolute() { target.to_path_buf() } else { cwd.join(target) };
+            let Ok(target) = target.canonicalize() else { return false; };
+            if !target.is_dir() { return false; }
+            *cwd = target;
+            return true;
+        }
+        matches!(name, "cat" | "head" | "tail" | "wc" | "nl" | "rg" | "grep" | "sed" | "ls" | "stat" | "shasum" | "pwd" | "ps" | "pgrep")
             && read_only_reader(name, &words[1..]) && !reader_follows_links(name, &words[1..])
     };
     for token in tokenize(bash.command()) {
         match token {
             Token::Word(word) if word.literal && !word.redirection => words.push(word),
-            Token::Separator => { if !safe(&words) { return false; } words.clear(); },
+            Token::Separator => { if !safe(&words, &mut cwd) { return false; } words.clear(); },
             _ => return false,
         }
     }
-    safe(&words)
+    safe(&words, &mut cwd)
 }
 
 /// Local work and delegation must fail closed if the installed mode cannot be resolved.

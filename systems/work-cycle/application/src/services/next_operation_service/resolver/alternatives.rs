@@ -94,6 +94,7 @@ fn candidates(stage: CanonicalStage) -> &'static [(JudgmentKind, NextDecision)] 
         CanonicalStage::Verification => &[
             (J::AcceptedForReport, N::Enter(CanonicalStage::ReportClose)),
             (J::VerificationCorrectionRequired, N::Enter(CanonicalStage::Correction)),
+            (J::VerificationPlanRevisionRequired, N::Enter(CanonicalStage::OrchestraPlan)),
             (J::RetryTest, N::RetryCurrent),
         ],
         CanonicalStage::ReportClose => &[

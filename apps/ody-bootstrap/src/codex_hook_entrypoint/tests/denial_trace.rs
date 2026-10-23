@@ -65,7 +65,7 @@ fn case1_unadmitted_denial_records_scope_without_authority_and_replays() {
     let denied = case4_run_hook(&fixture, &installed, event);
     assert_eq!(denied["hookSpecificOutput"]["permissionDecision"], "deny");
     assert!(
-        denied["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().contains("root")
+        denied["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().contains("실행권 연결 대기")
     );
     assert!(denied["systemMessage"].as_str().unwrap().contains("활동 기록 실패"));
     assert_eq!(protected_bytes(), before);

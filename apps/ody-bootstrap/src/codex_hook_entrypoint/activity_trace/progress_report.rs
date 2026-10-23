@@ -62,8 +62,7 @@ impl ActivityTrace {
         replayed: Option<bool>,
         now: u128,
     ) -> EntryResult<Option<ProgressReport>> {
-        if self.scope_only
-            || self.role != CanonicalRole::Orchestra
+        if self.role != CanonicalRole::Orchestra
             || input.observed_runtime_agent_id().is_some()
             || replayed == Some(true)
             || !matches!(input.event_name(), "PreToolUse" | "PostToolUse" | "UserPromptSubmit")
@@ -102,7 +101,7 @@ impl ActivityTrace {
             SqliteRawEvidenceReader::open_read_only(&self.path).map(RawEvidenceReadService::new)
         }).transpose()?;
         let mut previous = None;
-        let mut evidence = None;
+        let mut candidates = Vec::new();
         if let Some(reader) = &reader {
             // v1 receipts remain immutable and still suppress their delivered slot.
             for id in [&event_id, &format!("ody-progress-v1-{cycle_hash}-{slot}")] {
@@ -112,27 +111,50 @@ impl ActivityTrace {
             for kind in ["PostToolUse", "PermissionRequest"] {
                 if let Some(candidate) = reader.latest_cycle_kind(&self.cycle, kind,
                     Some(("progress_evidence", "progress_scope", "progress_delivery")))? {
-                    let metadata: Value = serde_json::from_str(&candidate.metadata_json_raw)?;
-                    let actual = CodexHookInput::parse(candidate.body.as_bytes())?;
-                    if metadata["producer"] != "codex_hook"
-                        || metadata["actor_status"] == "scope_only"
-                        || actual.progress_evidence_identity().is_none() {
-                        return Err("진행 보고 근거가 원래 관측과 일치하지 않습니다".into());
-                    }
-                    if evidence.as_ref().is_none_or(|old: &ody_domain::raw_evidence::RawEvidenceRecord| old.row_id < candidate.row_id) {
-                        evidence = Some(candidate);
-                    }
+                    candidates.push(candidate);
                 }
             }
         }
         // Routing may have advanced/closed the cycle since ActivityTrace was resolved.
+        // A closeout owner can differ from the canonical execution turn. Validate its
+        // reporting scope independently, without promoting scope-only observations.
         let snapshot = open_evidence_read_only(&self.database)?.read_cycle_snapshot(&self.cycle)?;
-        if snapshot.state().is_terminal()
-            || root_formal_turn_status_in_records(input, snapshot.records())
-                != RootFormalTurnStatus::Current
-        {
+        if snapshot.state().is_terminal() { return Ok(None); }
+        let bootstrap = self.path.parent().and_then(Path::parent)
+            .ok_or("진행 보고 추적에 BootstrapRoot가 없습니다")?;
+        let project = bootstrap.join("project");
+        let display = super::super::stage_notice::for_cycle(&RootContext {
+            bootstrap_root: path_text(bootstrap, "BootstrapRoot")?,
+            project_root: path_text(&project, "ProjectRoot")?,
+            cycle_id: &self.cycle, logical_id: &self.root_logical_id,
+        }, snapshot.records(), snapshot.state())?;
+        let closeout = display.closeout.as_ref();
+        if let Some(closeout) = closeout {
+            if !closeout.owns(input) { return Ok(None); }
+        } else if self.scope_only || root_formal_turn_status_in_records(input, snapshot.records())
+            != RootFormalTurnStatus::Current {
             return Ok(None);
         }
+        let mut evidence = None;
+        for candidate in candidates {
+            let metadata: Value = serde_json::from_str(&candidate.metadata_json_raw)?;
+            let actual = CodexHookInput::parse(candidate.body.as_bytes())?;
+            if metadata["producer"] != "codex_hook"
+                || actual.progress_evidence_identity().is_none() {
+                return Err("진행 보고 근거가 원래 관측과 일치하지 않습니다".into());
+            }
+            if metadata["actor_status"] == "scope_only"
+                && !closeout.is_some_and(|owner| owner.observation_id(&actual)
+                    .is_some_and(|id| metadata["project_closeout_id"] == id)) {
+                // Keep old observations immutable; another owner cannot consume
+                // them as new evidence of its own document work.
+                continue;
+            }
+            if evidence.as_ref().is_none_or(|old: &ody_domain::raw_evidence::RawEvidenceRecord| old.row_id < candidate.row_id) {
+                evidence = Some(candidate);
+            }
+        }
+        if self.scope_only && evidence.is_none() { return Ok(None); }
         let head =
             snapshot.records().last().ok_or("진행 보고에는 정식 원장의 head가 필요합니다")?;
         let head_hash = head.source().envelope_hash().to_string();
@@ -147,7 +169,7 @@ impl ActivityTrace {
                 return Ok(None);
             }
         }
-        let stage = super::super::stage_notice::state_label(snapshot.state());
+        let stage = &display.label;
         let evidence_label = evidence.as_ref().map_or("정식 작업 상태".to_owned(), |row| row.summary.clone());
         let context = format!(
             "5분주기 중간보고 — 미전달 근거가 있는 실제 이벤트입니다(싸이클 시작 후 {}분). 현재 {stage}. 보고 근거: {evidence_label}. 이미 수신한 근거에서 지난 보고 이후 바뀐 작업·결과·대기 사유·남은 일만 사용자에게2~4문장으로 보고하세요. 첫 대기 안내 이후 같은 상태이면 시간 경과·wait timeout·부모의 반복 문장을 새 진척으로 보고하지 마세요. 도구 반환·승인 요청만으로 PASS나 담당 완료를 추정하지 마세요. 원문/로그 재조회·재출력이나 담당 중단·재실행을 추가하지 마세요. 정상 승인 대기는 유지하며 원래 도구 결과·현재 권한·단계·반환 검토는 그대로 처리합니다.",
@@ -167,6 +189,7 @@ impl ActivityTrace {
                     "session":input.runtime_session_id(), "turn":input.runtime_turn_id(),
                     "event":input.event_name(), "input_hash":Sha256Digest::of_payload(input.raw()).to_string(),
                     "head":head.source().record_id(), "head_hash":head_hash,
+                    "project_closeout_id":closeout.and_then(|owner| owner.observation_id(input)),
                     "evidence_row_id":evidence_cursor,
                     "evidence_event_id":evidence.as_ref().map(|row| row.event_id.as_str()),
                     "started_at":self.report_started_at.map(|value| value.to_string())}).to_string(),

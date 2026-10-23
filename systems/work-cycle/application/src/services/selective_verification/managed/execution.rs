@@ -94,6 +94,9 @@ pub struct Receipt {
     pub binding_record_id: String,
     /// Required check ID.
     pub check_id: String,
+    /// Definition v2's exact bound argv/environment. Legacy receipt bytes omit this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<Command>,
     /// Actual observation.
     pub event: Event,
 }
@@ -115,7 +118,33 @@ pub fn view(receipt: &Receipt) -> Value {
         Event::Sealed { .. } => json!({"state":"result-sealed","retry_allowed":false}),
     };
     json!({"run_id":receipt.run_id,"check_id":receipt.check_id,"injection_record_id":receipt.injection_record_id,
-        "binding_record_id":receipt.binding_record_id,"record_id":format!("{}:{}",receipt.run_id,receipt.event.suffix()),"observation":observation})
+        "binding_record_id":receipt.binding_record_id,"record_id":format!("{}:{}",receipt.run_id,receipt.event.suffix()),
+        "command_sha256":receipt.command.as_ref().map(|command|
+            Sha256Digest::of_payload(serde_json::to_string(command).expect("literal command serialization").as_bytes()).to_string()),
+        "observation":observation})
+}
+
+/// Derives the invocation from the original instruction and its durable workspace authority.
+/// All receipt replay and actual spawning use this same calculation.
+pub fn command(injection: &CompleteDelegatedInjection, records: &[StoredCanonicalSource], check_id: &str) -> Result<Command> {
+    let definition = definition(injection)?.ok_or("관리형 정의가 없습니다")?;
+    let check = definition.checks.iter().find(|c| c.id == check_id).ok_or("알 수 없는 필수 검사입니다")?;
+    if check.command.argument_bindings.is_empty() {
+        return Ok(check.command.clone());
+    }
+    let authority = crate::services::control_boundary_service::ControlBoundaryService::recovery_authority_from_snapshot(records)
+        .map_err(|e| e.to_string())?;
+    let root = std::path::Path::new(authority.repository_root()).parent()
+        .and_then(|path| path.to_str()).ok_or("ProjectRoot에 BootstrapRoot가 없습니다")?;
+    resolve_command(&check.command, injection.cycle_id(), injection.attempt().sequence().get(), root)
+}
+
+fn recorded_command(injection: &CompleteDelegatedInjection, records: &[StoredCanonicalSource], check_id: &str) -> Result<Option<Command>> {
+    if check_id == RESULT_CHECK || definition(injection)?.is_none_or(|d| d.version == 1) {
+        Ok(None)
+    } else {
+        command(injection, records, check_id).map(Some)
+    }
 }
 
 /// Selects only the new typed control tag; old RuntimeBoundary records are not reinterpreted.
@@ -182,6 +211,8 @@ pub fn validate_record(
         CompleteDelegatedInjection::decode(owner.source().payload()).map_err(|e| e.to_string())?;
     let work = plan(&injection)?.ok_or("검증 계획이 없습니다")?;
     require(work.managed.is_some(), "실행 영수증에는 v2 계약이 필요합니다")?;
+    require(data.command == recorded_command(&injection, prior, &data.check_id)?,
+        "실행 argv가 원래 정의 및 정식 시도와 다릅니다")?;
     let binding = prior
         .iter()
         .find(|r| r.source().record_id() == data.binding_record_id)
@@ -326,6 +357,7 @@ pub fn append(
         injection_record_id: owner.source().record_id().into(),
         binding_record_id: binding.source().record_id().into(),
         check_id: check_id.into(),
+        command: recorded_command(&injection, records, check_id)?,
         event,
     };
     let id = format!("{}:{}", data.run_id, data.event.suffix());

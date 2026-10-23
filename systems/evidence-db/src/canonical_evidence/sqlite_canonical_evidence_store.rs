@@ -987,6 +987,7 @@ fn validate_pending_control_gate(
                 PersistedControlKind::VerificationExecution | PersistedControlKind::CodeChangeEvidence
                 | PersistedControlKind::CycleAuthority
                 | PersistedControlKind::UserContinuation
+                | PersistedControlKind::RootTurnRecovery
                 | PersistedControlKind::PostJudgmentRecovery
                 | PersistedControlKind::DelegatedFollowup
                 | PersistedControlKind::InitialDispatchReview
@@ -1618,6 +1619,11 @@ fn source_kind_from_stored(
     code: i64,
     action: Option<&PersistedCycleAction>,
 ) -> CanonicalStoreResult<CanonicalSourceKind> {
+    if code == 7 && matches!(action, Some(PersistedCycleAction::Control(control))
+        if control.kind() == PersistedControlKind::RootTurnRecovery)
+    {
+        return Ok(CanonicalSourceKind::RuntimeBoundary);
+    }
     if code == 7
         && let Some(PersistedCycleAction::Control(control)) = action
         && control.kind() == PersistedControlKind::RuntimeRecovery

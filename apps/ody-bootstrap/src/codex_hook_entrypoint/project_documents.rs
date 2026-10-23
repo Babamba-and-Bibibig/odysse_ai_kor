@@ -16,6 +16,8 @@ use super::*;
 
 mod context_delivery;
 mod requests;
+mod notice;
+pub(super) use notice::{CloseoutNotice, closeout_notice, closeout_observation};
 
 const START_ID: &str = "project-documents-start-v1";
 const MAX_DOCUMENT_BYTES: u64 = 4 * 1024 * 1024;
@@ -360,6 +362,13 @@ fn read_pending(
             .find(|(position, _)| stored_source_is_root_control_turn(records, *position))
             .ok_or("마감 계속에 정식 owner가 없습니다")?
             .1;
+        if owner.source().role() != CanonicalRole::User
+            || owner.source().kind() != CanonicalSourceKind::UserBoundary
+        {
+            // A late closeout can retain a head from before automatic root recovery.
+            // That runtime bridge is not a user prompt and cannot transfer the closeout.
+            return Ok(None);
+        }
         let prompt = CodexHookInput::parse(owner.source().payload())?;
         if prompt.user_prompt().is_some() {
             return transfer_pending(root, records, previous, &prompt).map(Some);
@@ -372,21 +381,17 @@ fn latest_pending(
     root: &RootContext<'_>,
     records: &[StoredCanonicalSource],
 ) -> EntryResult<Option<Value>> {
-    if !configured(root)? {
-        return Ok(None);
-    }
+    // The stored intent survives lost files, including documents created after startup.
     let trace = Path::new(root.bootstrap_root).join(".xavi/development_trace.sqlite3");
     if !trace.exists() {
         return Ok(None);
     }
-    for row in RawEvidenceReadService::new(SqliteRawEvidenceReader::open_read_only(trace)?)
-        .list_cycle(root.cycle_id)?
-        .into_iter()
-        .rev()
-    {
-        if row.kind_raw != "ProjectDocuments" {
-            continue;
-        }
+    let reader = RawEvidenceReadService::new(SqliteRawEvidenceReader::open_read_only(trace)?);
+    let mut before = None;
+    while let Some(row) = reader.latest_cycle_summary(
+        root.cycle_id, "ProjectDocuments", "closeout_pending", before,
+    )? {
+        before = Some(row.row_id);
         let candidate =
             read_event(root, &row.event_id)?.ok_or("프로젝트 문서 마감 영수증이 사라졌습니다")?;
         if candidate["phase"] == "closeout_pending"
@@ -398,6 +403,15 @@ fn latest_pending(
         }
     }
     Ok(None)
+}
+
+/// Checks the cycle's closeout intent independently of the requesting turn.
+/// An automatic root recovery must not inherit or bypass document-closeout ownership.
+pub(super) fn has_pending_closeout(
+    root: &RootContext<'_>,
+    records: &[StoredCanonicalSource],
+) -> EntryResult<bool> {
+    Ok(latest_pending(root, records)?.is_some())
 }
 
 fn transfer_pending(
@@ -629,12 +643,12 @@ pub(super) fn prepare(
     kind: &str,
     reason: &str,
 ) -> EntryResult<Option<String>> {
-    if !configured(root)? || !has_work(root, records)? {
+    let previous = latest_pending(root, records)?;
+    if (previous.is_none() && !configured(root)?) || !has_work(root, records)? {
         return Ok(None);
     }
     let turn = input.runtime_turn_id().ok_or("프로젝트 문서 마감에는 실제 root turn이 필요합니다")?;
     let id = pending_id(records, input.runtime_session_id(), turn, kind)?;
-    let previous = latest_pending(root, records)?;
     if let Some(previous) = &previous
         && (previous["session"] != input.runtime_session_id() || previous["turn"] != turn)
         && previous["kind"] == "user"
@@ -853,6 +867,14 @@ pub(super) fn pre(
         }));
     }
     if !authorized {
+        if input.observed_runtime_agent_id().is_none()
+            && root_formal_turn_status_in_records(input, records) == RootFormalTurnStatus::Current
+            && has_pending_closeout(root, records)?
+        {
+            return Ok(Some(CodexHookResponse::DenyPreTool {
+                reason: "프로젝트 종료 문서 마감이 다른 턴에 속해 있습니다. 현재 정식 실행권 연결만으로 마감을 인계하거나 일반 작업을 계속할 수 없습니다. 실제 사용자 보충 입력으로 문서 마감을 이어가세요.".into(),
+            }));
+        }
         return Ok(None);
     }
     let pending = pending.unwrap();
@@ -1037,7 +1059,8 @@ pub(crate) fn require_normal_closeout(
         cycle_id: cycle,
         logical_id: "orchestra",
     };
-    if !configured(&root)? || !has_work(&root, records)? {
+    if (latest_pending(&root, records)?.is_none() && !configured(&root)?)
+        || !has_work(&root, records)? {
         return Ok(());
     }
     let pending = read_pending(&root, records, session, turn)?

@@ -47,13 +47,13 @@ pub(super) fn root_case_or_dialogue(
     }))
 }
 
-pub(super) fn managed_execution_gate(input: &CodexHookInput, snapshot: &CanonicalCycleSnapshot) -> EntryResult<Option<CodexHookResponse>> {
+pub(super) fn managed_execution_gate(input: &CodexHookInput, snapshot: &CanonicalCycleSnapshot, bootstrap_root: &Path) -> EntryResult<Option<CodexHookResponse>> {
     if input.is_pre_tool_use() && input.bash_pre_tool().is_some()
         && snapshot.state().attempt().is_some_and(|a| a.stage() == CanonicalStage::Verification)
     {
         let view = DelegatedLifecycleService::project_snapshot(snapshot.records(), snapshot.state())?;
         if view.injection().is_some_and(|i| ody_application::services::selective_verification::managed::is_managed(i.stage_work_input()))
-            && !ody_project_system::codex_hook::workspace_scope::managed_read_only(input)
+            && !ody_project_system::codex_hook::workspace_scope::managed_read_only(input, bootstrap_root)
         {
             return Ok(Some(CodexHookResponse::DenyPreTool {
                 reason: "이 Stage 8은 검사별 실행 기록을 사용합니다. 검사는 주입된 verification run 명령으로 실행하고, 재전달·불명확한 종료는 verification status로 기존 실행을 조회하세요.".into(),

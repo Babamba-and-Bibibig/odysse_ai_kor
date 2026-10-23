@@ -207,8 +207,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         return Ok(());
     }
     let binding = DelegatedLifecycleService::executing_code_binding(records, injection_id)?;
-    let check =
-        definition.checks.iter().find(|c| c.id == check_id).ok_or("알 수 없는 필수 검사입니다")?;
+    let command = execution::command(&injection, records, check_id)?;
     managed::allow_start(&injection, records, check_id)?;
     let declared = control_boundary_service::verification_evidence_files(
         injection.stage_work_input(),
@@ -224,19 +223,19 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
     ody_project_system::codex_hook::workspace_scope::verification_command(
         root,
         project,
-        &check.command,
+        &command,
         &declared,
         &runtime,
     )?;
     // A valid project path is not permission for the Test delegate to modify product files.
     // Apply the same effect gate as direct host execution to the actual registered argv.
-    let program = verification_inputs::executable(project, &check.command.program)?;
-    let workdir = verification_inputs::project_path(project, &check.command.cwd)?;
+    let program = verification_inputs::executable(project, &command.program)?;
+    let workdir = verification_inputs::project_path(project, &command.cwd)?;
     if let ody_project_system::codex_hook::product_effect::ProductEffectObservation::Known(
         effects,
     ) = ody_project_system::codex_hook::product_effect::classify_literal_command(
         program.to_str().ok_or("잘못된 검증 실행파일 경로입니다")?,
-        &check.command.args,
+        &command.args,
         &workdir,
         project,
     ) {
@@ -313,11 +312,11 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
             &injection,
             &verification_inputs::capture(project, &definition)?,
         )?;
-        Ok(Command::new(verification_inputs::executable(project, &check.command.program)?)
-            .args(&check.command.args)
-            .current_dir(verification_inputs::project_path(project, &check.command.cwd)?)
+        Ok(Command::new(verification_inputs::executable(project, &command.program)?)
+            .args(&command.args)
+            .current_dir(verification_inputs::project_path(project, &command.cwd)?)
             .env_clear()
-            .envs(&check.command.environment)
+            .envs(&command.environment)
             .stdin(Stdio::null())
             .stdout(Stdio::from(stdout))
             .stderr(Stdio::from(stderr))

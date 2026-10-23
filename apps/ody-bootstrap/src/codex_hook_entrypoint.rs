@@ -107,6 +107,7 @@ mod termination;
 #[cfg(test)]
 mod tests;
 mod user_continuation;
+mod root_turn_recovery;
 use terminal::{StopReleaseAuthority, route_stop_boundary};
 use termination::route_cycle_end_request;
 
@@ -2123,6 +2124,17 @@ fn handle_project(
             return Err(format!("{error}\n활동 기록 실패: {}", trace_errors.join("; ")).into());
         }
     };
+    // All notices for this delivery share the post-routing closeout projection.
+    // A silent wait/replay must not trigger a display query of its own.
+    let show_state = input.session_start().is_none() && replayed != Some(true)
+        && (input.user_prompt().is_some()
+            || activity_trace::tool_notice(&input, &response, trace.as_ref()).is_some());
+    let display = show_state.then(|| stage_notice::current(args));
+    let closeout = display.as_ref().and_then(|result| result.as_ref().ok())
+        .and_then(|display| display.closeout.as_ref());
+    if let Some(Ok(display)) = &display {
+        response = display.accept_user_closeout(&input, response);
+    }
     if input.is_observation_only() && trace.is_none() {
         response = response.without_notice();
     }
@@ -2152,12 +2164,12 @@ fn handle_project(
         response =
             response.with_notice(format!("{failure}활동 기록 실패: {}", trace_errors.join("; ")));
     }
-    if let Some(notice) = activity_trace::tool_notice(&input, &response, trace.as_ref()) {
+    if let Some(notice) = activity_trace::tool_notice_with_closeout(&input, &response, trace.as_ref(), closeout) {
         response = response.with_notice(notice);
     }
     let response = project_documents::recover_output(args, &input, response);
     let response = crate::short_term_memory_entrypoint::after_hook(args, &input, response);
-    let encoded = stage_notice::encode(args, &input, &response, trace.as_ref())?;
+    let encoded = stage_notice::encode(args, &input, &response, display.as_ref())?;
     let progress = trace.as_ref().and_then(|trace| {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
         match trace.prepare_progress_report(&input, &response, replayed, now) {
@@ -2507,20 +2519,11 @@ fn handle_project_response(
                     && project_documents::pending(&document_root, initial_snapshot.records(), input)?.is_some();
                 let needs_root_attachment = !state.is_terminal()
                     && !has_document_closeout
-                    && input.is_pre_tool_use()
+                    && (input.is_pre_tool_use() || input.stop().is_some())
                     && input.observed_runtime_agent_id().is_none()
                     && context.runtime_session_id() == Some(input.runtime_session_id())
                     && root_formal_turn_status_in_records(&input, initial_snapshot.records())
-                        == RootFormalTurnStatus::Casual
-                    && (matches!(&bash_pre_guard, Case4BashPreGuard::BoundMutation)
-                        || known_product_effect
-                        || memory_command.is_some()
-                        || code_command.is_some()
-                        || input.delegated_dispatch().is_some()
-                        || input.tool_activity().is_some_and(|tool| {
-                            use ody_project_system::codex_hook::activity::ToolActivityKind;
-                            tool.kind == ToolActivityKind::TriggerTurn
-                        }));
+                        == RootFormalTurnStatus::Casual;
                 if needs_root_attachment {
                     let attach_root = RootContext {
                         cycle_id: context.cycle_id(),
@@ -2544,6 +2547,21 @@ fn handle_project_response(
                         }
                         // The original protected/delegation owner still rejects an unproven
                         // turn. A failed supplemental read cannot replace that decision.
+                    }
+                    match root_turn_recovery::attach(input, &context, &attach_root) {
+                        Ok(true) if matches!(&bash_pre_guard, Case4BashPreGuard::BoundMutation) => {
+                            // This command was constructed from the preceding head. Let the
+                            // existing admission producer derive its next command from the new one.
+                            return Ok(CodexHookResponse::DenyPreTool {
+                                reason: root_turn_recovery::CONNECTED.into(),
+                            });
+                        }
+                        Err(error) if matches!(&bash_pre_guard, Case4BashPreGuard::BoundMutation) => {
+                            return Ok(CodexHookResponse::DenyPreTool {
+                                reason: format!("{} 확인 결과: {error}", root_turn_recovery::WAITING),
+                            });
+                        }
+                        _ => {}
                     }
                 }
                 let snapshot = if needs_root_attachment {
@@ -2677,7 +2695,7 @@ fn handle_project_response(
                         CodexHookResponse::DenyPreTool { reason: "Ody memory requires the current formal root and exact workspace/session".to_owned() }
                     });
                 }
-                if !ody_control && let Some(response) = product_effect::managed_execution_gate(input, &snapshot)? {
+                if !ody_control && let Some(response) = product_effect::managed_execution_gate(input, &snapshot, bootstrap_root)? {
                     return Ok(response);
                 }
                 if let Some(response) = product_effect::pre(
@@ -3182,7 +3200,15 @@ fn active_session_notice(args: &[String]) -> EntryResult<CodexHookResponse> {
     {
         return Err("session startup requires exact recovery and compact continuity".into());
     }
-    let status = if let Some(notice) = suspended_cycle_notice(&cycle, state) {
+    let display = stage_notice::for_cycle(&RootContext {
+        cycle_id: context.cycle_id(),
+        bootstrap_root: path_text(roots.bootstrap_root().as_path(), "BootstrapRoot")?,
+        project_root: path_text(roots.project_root().as_path(), "ProjectRoot")?,
+        logical_id: context.root_logical_agent_id(),
+    }, snapshot.records(), state)?;
+    let status = if let Some(notice) = display.startup_closeout(&cycle) {
+        notice
+    } else if let Some(notice) = suspended_cycle_notice(&cycle, state) {
         notice
     } else if state.is_terminal() {
         terminal_cycle_notice(context.database_path(), &RootContext {
@@ -3197,14 +3223,14 @@ fn active_session_notice(args: &[String]) -> EntryResult<CodexHookResponse> {
                 _ => state.attempt().expect("nonterminal cycle has an attempt").stage(),
             };
             format!(
-                "Ody 작업싸이클 모드: 미완료 싸이클 {cycle}, Stage {}. 첫 실제 사용자 입력에서 같은 싸이클을 자동 연결하며 기존 단계·대기·제한을 유지합니다.",
+                "Ody 작업싸이클 모드: 미완료 싸이클 {cycle}, Stage {}. 기존 승인·단계·담당·결과를 보존했습니다. 세션 시작은 실행 재개 완료가 아닙니다. 다음 실제 도구/Stop 경계에서 같은 부모의 공식 복구 계보를 확인해 연결하며, 확인할 수 없으면 실제 사용자 보충 입력의 연결을 기다립니다. 저장된 반환을 먼저 검토하고 담당·검사를 임의로 다시 만들지 마세요.",
                 stage.number(),
             )
     };
     Ok(CodexHookResponse::Continue.with_notice(stage_notice::with_label(&format!(
         "{status} 작업: {}.{pending}",
         cycle_request_summary(snapshot.records()),
-    ), &stage_notice::state_label(state))))
+    ), &display.label)))
 }
 
 fn suspended_cycle_notice(cycle: &str, state: CycleState) -> Option<String> {
@@ -3975,7 +4001,7 @@ pub(crate) fn stored_source_is_formal_turn(
         return true;
     }
     if matches!(record.action(), Some(PersistedCycleAction::Control(action))
-        if action.kind() == PersistedControlKind::UserContinuation)
+        if matches!(action.kind(), PersistedControlKind::UserContinuation | PersistedControlKind::RootTurnRecovery))
     {
         return ody_application::services::control_boundary_service::current_formal_root_record_is_exact(
             records, position,

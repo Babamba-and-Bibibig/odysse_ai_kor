@@ -63,6 +63,62 @@ pub struct Command {
     pub cwd: String,
     /// Explicit environment; no ambient environment is inherited by the command.
     pub environment: BTreeMap<String, String>,
+    /// Definition v2 only: whole argv slots resolved from the canonical attempt, never text substitution.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub argument_bindings: BTreeMap<usize, AttemptArgument>,
+}
+
+/// Reviewed operational values, separate from immutable check meaning and dependencies.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum AttemptArgument {
+    /// A cycle-local unique identifier suitable for an independent product adapter.
+    AttemptId,
+    /// A directory below this attempt's Ody runtime; no caller-supplied cycle/attempt.
+    RuntimeDirectory {
+        /// Plain relative suffix under runtime, such as `adapter/output`.
+        path: String,
+    },
+}
+
+fn plain_runtime_suffix(path: &str) -> bool {
+    !path.is_empty() && !path.contains('\\') && !path.chars().any(char::is_control)
+        && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
+}
+
+/// Pure binding from stored authority. It does not create directories or grant execution.
+pub fn resolve_command(command: &Command, cycle: &str, attempt: u64, bootstrap_root: &str) -> Result<Command> {
+    // Literal definitions predate attempt binding and retain their existing ID contract.
+    if command.argument_bindings.is_empty() {
+        return Ok(command.clone());
+    }
+    require(attempt > 0 && !cycle.is_empty()
+        && cycle.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')),
+        "정식 시도 결속이 유효하지 않습니다")?;
+    let mut resolved = command.clone();
+    for (&position, binding) in &command.argument_bindings {
+        require(command.args.get(position).is_some_and(String::is_empty),
+            "시도 결속에는 명시적으로 비어 있는 전체 argv 슬롯이 필요합니다")?;
+        resolved.args[position] = match binding {
+            AttemptArgument::AttemptId => format!("{cycle}-stage8-attempt{attempt}"),
+            AttemptArgument::RuntimeDirectory { path } => {
+                require(plain_runtime_suffix(path), "시도 runtime의 상대 하위 경로가 유효하지 않습니다")?;
+                format!("{bootstrap_root}/.xavi/validation/{cycle}/stage8-attempt{attempt}/runtime/{path}")
+            }
+        };
+    }
+    resolved.argument_bindings.clear();
+    Ok(resolved)
+}
+
+/// The same declared runtime paths are consumed by prompt guidance, scope and the runner.
+pub fn bound_runtime_directories(definition: &Definition, cycle: &str, attempt: u64) -> Vec<String> {
+    definition.checks.iter().flat_map(|check| check.command.argument_bindings.values())
+        .filter_map(|binding| match binding {
+            AttemptArgument::RuntimeDirectory { path } if plain_runtime_suffix(path) =>
+                Some(format!(".xavi/validation/{cycle}/stage8-attempt{attempt}/runtime/{path}")),
+            _ => None,
+        }).collect::<BTreeSet<_>>().into_iter().collect()
 }
 
 /// Semantic definition reviewed by the root; file contents are captured separately.
@@ -85,7 +141,7 @@ pub struct CheckDefinition {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Definition {
-    /// Definition format version, currently one.
+    /// Version one uses literal argv; version two also supports typed attempt argv bindings.
     pub version: u32,
     /// Whole-attempt source, envelope and binary input definitions.
     pub frozen: BTreeMap<String, Vec<Dependency>>,
@@ -222,7 +278,7 @@ pub fn capture_request(text: &str, snapshot: Snapshot) -> Result<String> {
 /// Validates declarations without inferring semantic dependencies from code.
 pub fn validate_definition(definition: &Definition) -> Result<()> {
     require(
-        definition.version == 1 && !definition.checks.is_empty(),
+        matches!(definition.version, 1 | 2) && !definition.checks.is_empty(),
         "잘못된 검증 정의입니다",
     )?;
     require(
@@ -267,6 +323,15 @@ pub fn validate_definition(definition: &Definition) -> Result<()> {
     )?;
     let mut ids = BTreeSet::new();
     for check in &definition.checks {
+        require(definition.version == 2 || check.command.argument_bindings.is_empty(),
+            "시도 argv 결속에는 definition version 2가 필요합니다")?;
+        for (&position, binding) in &check.command.argument_bindings {
+            require(check.command.args.get(position).is_some_and(String::is_empty),
+                "시도 결속에는 명시적으로 비어 있는 전체 argv 슬롯이 필요합니다")?;
+            if let AttemptArgument::RuntimeDirectory { path } = binding {
+                require(plain_runtime_suffix(path), "시도 runtime의 상대 하위 경로가 유효하지 않습니다")?;
+            }
+        }
         require(
             check.id != execution::RESULT_CHECK
                 && nonblank(&check.id)
@@ -458,13 +523,9 @@ fn no_later_execution_failure(
     Ok(())
 }
 
-pub(super) fn validate_selection(work: &Work, records: &[StoredCanonicalSource]) -> Result<()> {
-    let Some(managed) = &work.managed else {
-        return require(
-            !selected(records),
-            "이 싸이클은 관리형 검증을 선택했습니다; 기존 입력으로 해제할 수 없습니다",
-        );
-    };
+// Both diagnostic preparation and mutation validation use the original locking event.
+// A worker Pre is enough: absence of a per-check process is not a definition-edit permit.
+fn definition_lock(records: &[StoredCanonicalSource]) -> Result<Option<(Definition, Value)>> {
     let approval = latest(records, CanonicalSourceKind::UserApproval)?;
     for record in
         records.iter().rev().filter(|r| r.source().kind() == CanonicalSourceKind::InjectionBundle)
@@ -475,7 +536,7 @@ pub(super) fn validate_selection(work: &Work, records: &[StoredCanonicalSource])
             continue;
         }
         let Some(previous) = plan(&injection)?.and_then(|w| w.managed) else { continue };
-        let started = records.iter().any(|r| {
+        let started = records.iter().find(|r| {
             r.source()
                 .related_source_record_ids()
                 .first()
@@ -485,13 +546,32 @@ pub(super) fn validate_selection(work: &Work, records: &[StoredCanonicalSource])
                     || matches!(r.action(), Some(PersistedCycleAction::DelegatedDispatch(a))
                     if a.boundary().phase() == DelegatedDispatchPhase::PreToolUse))
         });
-        if started {
-            require(
-                previous.definition == managed.definition,
-                "실행된 의존성/명령 정의는 고정됩니다(현재 승인 기준); 실제 정의 변경은 승인 계획에서 검토하세요",
-            )?;
-            break;
+        if let Some(event) = started {
+            let kind = if execution::is_record(event) { "execution-record" }
+                else if followup::is_return(event) { "return" }
+                else { "delegation-pre" };
+            return Ok(Some((previous.definition, json!({
+                "injection_record_id":record.source().record_id(),
+                "event_record_id":event.source().record_id(),
+                "kind":kind,
+                "approval_record_id":approval.source().record_id(),
+            }))));
         }
+    }
+    Ok(None)
+}
+
+pub(super) fn validate_selection(work: &Work, records: &[StoredCanonicalSource]) -> Result<()> {
+    let Some(managed) = &work.managed else {
+        return require(
+            !selected(records),
+            "이 싸이클은 관리형 검증을 선택했습니다; 기존 입력으로 해제할 수 없습니다",
+        );
+    };
+    if let Some((previous, locked_by)) = definition_lock(records)? {
+        require(previous == managed.definition, &format!(
+            "의존성/명령 정의가 다음 근거로 고정되었습니다: {locked_by}; 준비 교정 또는 결속된 새 시도에서도 이를 보존하세요; 실제 정의 변경에는 유효한 FAIL/UNRUN 반환, verification-plan-revision-required를 통한 Stage 2 복귀와 새 Stage 3 사용자 승인이 필요합니다"
+        ))?;
     }
     for check in &work.checks {
         if let Some(run) = execution::unresolved(records, &check.id)? {
@@ -605,13 +685,18 @@ pub fn allow_start(
 /// Compact review material; no historical instruction bodies are copied into a fresh request.
 pub fn review(text: &str, records: &[StoredCanonicalSource]) -> Result<Value> {
     let work = decode(text)?.ok_or("관리형 캡처 요청이 없습니다")?;
+    let preflight = super::preflight(text, records);
+    let locked_by = definition_lock(records)?.map(|(_, evidence)| evidence);
     let mut checks = Vec::new();
     for check in &work.checks {
         let origin = candidate(&work, check, records)?;
         checks.push(json!({"id":check.id,"candidate":origin,"changes_to_review":origin.as_ref()
             .map(|s| changes(records,s.order)),"unresolved_run":execution::unresolved(records,&check.id)?}));
     }
-    Ok(json!({"schema":"ody.verification-review.v2","checks":checks}))
+    Ok(json!({"schema":"ody.verification-review.v2","checks":checks,
+        "dispatch_preflight":{"valid":preflight.is_ok(),"error":preflight.err()},
+        "definition_locked_by":locked_by,"execution_authorized":false,
+        "preparation":"읽기 전용 입력 캡처와 dispatch 사전 검사입니다; 제품 준비·예약·호스트 권한 부여·실행은 수행하지 않았습니다. dispatch에서 현재 상태를 다시 확인하세요."}))
 }
 
 /// Serializes measured execution facts; callers provide only coverage and limitations prose.

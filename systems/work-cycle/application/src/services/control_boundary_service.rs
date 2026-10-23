@@ -1,6 +1,7 @@
 //! Provider-neutral ingress, recovery, permission, compact, and Stop use cases.
 
 mod user_continuation;
+pub mod root_turn_recovery;
 
 pub(crate) use user_continuation::{
     record_matches_authority as continuation_record_matches_authority,
@@ -120,7 +121,11 @@ pub const VERIFICATION_EVIDENCE_PATH_CONTRACT: &str =
 
 /// Shared input guidance for producers and consumers of verification runtime paths.
 pub const VERIFICATION_RUNTIME_PATH_CONTRACT: &str =
-    "선택 항목 runtime_paths는 문자열 TMPDIR·runtime_root와 문자열 배열 input_roots/output_roots를 사용합니다. .xavi/validation/<cycle-id>/stage8-attempt<sequence>/tmp 또는 runtime 아래 경로만 현재 시도의 Ody 실행 접근을 허용합니다. runtime은 지원되는 키가 아닙니다. 다른 환경 값과 제품 출력 경로에는 기존 검사가 적용됩니다. 자유 형식 작업 입력도 유효합니다.";
+    "선택적 runtime_paths는 문자열 TMPDIR·runtime_root와 문자열 배열 input_roots/output_roots를 사용합니다. \
+     .xavi/validation/<cycle-id>/stage8-attempt<sequence>/tmp 또는 runtime 아래 경로만 \
+     현재 시도의 Ody runtime 접근을 허용합니다; runtime은 지원되는 키가 아닙니다. 다른 환경 \
+     값과 제품 출력 경로에는 기존 검사를 유지합니다. legacy/자유형 작업 입력은 \
+     해당 싸이클이 관리형 v2를 선택하기 전까지만 유효합니다.";
 
 /// Ody-owned runtime directories of this exact verification attempt. Other supplied
 /// environment values retain their existing project/host checks and grant no Ody access.
@@ -144,6 +149,14 @@ pub fn verification_runtime_directories(
             directories.extend(runtime.get(key).and_then(serde_json::Value::as_array).into_iter().flatten()
                 .filter_map(serde_json::Value::as_str).map(str::to_owned));
         }
+    }
+    if let Some(input) = input.as_ref().filter(|input| matches!(input.get("schema").and_then(serde_json::Value::as_str),
+        Some(super::selective_verification::managed::PLAN_SCHEMA | super::selective_verification::managed::REQUEST_SCHEMA)))
+        && let Some(definition) = input.get("managed").and_then(|m| m.get("definition"))
+        && let Ok(definition) = serde_json::from_value::<super::selective_verification::managed::Definition>(definition.clone())
+        && super::selective_verification::managed::validate_definition(&definition).is_ok() {
+        directories.extend(super::selective_verification::managed::bound_runtime_directories(
+            &definition, cycle_id, attempt_sequence));
     }
     let root_prefix = format!("{bootstrap_root}/");
     directories.into_iter().filter_map(|path| {
@@ -368,6 +381,14 @@ fn resolve_control_suffix(
             continue;
         }
         match prefix[position].action() {
+            Some(PersistedCycleAction::Control(action))
+                if action.kind() == PersistedControlKind::RootTurnRecovery =>
+            {
+                if !root_turn_recovery::record_is_exact(&prefix[position], &prefix[..position]) {
+                    return Err(ControlBoundaryError::InvalidControlSource);
+                }
+                semantic_end = position;
+            }
             Some(PersistedCycleAction::Control(action))
                 if action.kind() == PersistedControlKind::UserContinuation =>
             {
@@ -2469,6 +2490,7 @@ pub fn current_formal_root_record_is_exact(
 ) -> bool {
     records.get(position).is_some_and(|record| {
         user_continuation_record_is_exact(record, &records[..position])
+            || root_turn_recovery::record_is_exact(record, &records[..position])
             || stored_formal_owner_source_is_exact(records, position)
     })
 }
@@ -2658,6 +2680,11 @@ fn identity_stream_matches(
         let Some(authority) = active.as_ref() else {
             return false;
         };
+        if root_turn_recovery::is_record(record)
+            && !root_turn_recovery::record_matches_authority(record, &records[..position], authority)
+        {
+            return false;
+        }
         if matches!(record.action(), Some(PersistedCycleAction::Control(action))
             if action.kind() == PersistedControlKind::UserContinuation)
             && !user_continuation::record_matches_authority(record, &records[..position], authority)
@@ -2686,6 +2713,7 @@ fn identity_stream_matches(
                     record.action(),
                     Some(PersistedCycleAction::Control(control))
                         if control.kind() == PersistedControlKind::PostJudgmentRecovery
+                            || control.kind() == PersistedControlKind::RootTurnRecovery
                             || control.kind() == PersistedControlKind::DelegatedFollowup
                             || control.kind() == PersistedControlKind::DelegationRecovery
                             || control.kind() == PersistedControlKind::RuntimeRecovery

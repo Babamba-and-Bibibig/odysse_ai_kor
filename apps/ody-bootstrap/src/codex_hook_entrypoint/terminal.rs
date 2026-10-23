@@ -343,7 +343,7 @@ pub(super) fn route_stop_boundary_with_outcome(
                 {
                     return Ok(StopBoundaryOutcome::new(
                         CodexHookResponse::Continue.with_notice(
-                            "Ody의 현재 응답은 정식 실행 turn에 연결되지 않아 복구 검토를 포함한 제어 명령을 실행할 수 없습니다. 막힌 위치와 보존한 작업을 알리고 실제 사용자 보충 입력을 기다리세요. 자동 재시작·Stop 안내는 사용자 입력을 대신하지 않습니다. 기존 싸이클·단계·승인은 유지되며 응답 종료가 싸이클 종료·연결 해제·재실행 권한을 만들지 않습니다.",
+                            format!("{} 응답 종료는 싸이클 종료·연결 해제·실행 재개가 아닙니다.", super::root_turn_recovery::WAITING),
                         ),
                         None,
                     ));

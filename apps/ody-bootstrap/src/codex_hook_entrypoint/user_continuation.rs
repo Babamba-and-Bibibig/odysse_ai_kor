@@ -59,6 +59,13 @@ fn capture_precedes_only_earlier_continuations(
             continue;
         }
         let record = &records[position];
+        if matches!(record.action(), Some(PersistedCycleAction::Control(action))
+            if action.kind() == PersistedControlKind::RootTurnRecovery)
+        {
+            // This already validated, state-neutral bridge carries no newer user decision.
+            // A prompt received during its host read must still supersede that bridge.
+            continue;
+        }
         if !matches!(record.action(), Some(PersistedCycleAction::Control(action))
             if action.kind() == PersistedControlKind::UserContinuation)
         {
@@ -394,7 +401,7 @@ pub(super) fn observe(
             .unwrap_or_else(|error| Some(format!("보충 입력 뒤 담당 상태 확인 실패: {error}; 기존 근거와 승인 범위는 유지됩니다")))
             .unwrap_or_default();
         Ok(CodexHookResponse::AddUserPromptContext {
-            context: format!("Ody 보충 입력이 현재 정식 턴에 연결됐습니다. 단계와 기존 승인·담당은 유지되며, 제품 실행은 현재 담당에게만 허용됩니다. 연결 전 상태 스냅샷의 명령을 재사용하지 말고 다음 제어 실행 전에 기존 상태 조회로 최신 head와 argv를 확인하세요.\n{recovery}"),
+            context: format!("Ody 보충 입력이 현재 정식 턴에 연결됐습니다. 단계와 기존 승인·담당은 유지되며, 제품 실행은 현재 담당에게만 허용됩니다. 입력 연결은 담당 시작·검사 실행·반환 검토 완료를 뜻하지 않습니다. 저장된 반환과 실행 효과를 먼저 확인하고, 연결 전 상태 스냅샷의 명령을 재사용하지 말고 다음 제어 실행 전에 기존 상태 조회로 최신 head와 argv를 확인하세요.\n{recovery}"),
         })
     } else {
         Ok(CodexHookResponse::AddUserPromptContext {

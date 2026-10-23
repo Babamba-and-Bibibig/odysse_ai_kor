@@ -323,6 +323,7 @@ pub fn capture(root: &Path, definition: &Definition) -> Result<Snapshot> {
         let mut tool = check.command.clone();
         tool.args.clear();
         tool.environment.clear();
+        tool.argument_bindings.clear();
         crate::codex_hook::workspace_scope::verification_command(
             root.parent().ok_or("ProjectRoot에 부모 경로가 없습니다")?,
             root,
@@ -397,6 +398,7 @@ mod tests {
                 args: vec![],
                 cwd: ".".into(),
                 environment: BTreeMap::new(),
+                argument_bindings: BTreeMap::new(),
             },
             environment_sensitive: false,
         });

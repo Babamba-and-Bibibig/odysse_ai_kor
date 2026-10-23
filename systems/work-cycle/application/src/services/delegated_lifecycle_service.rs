@@ -2887,6 +2887,7 @@ fn latest_delegated_formal_owner_record(
         .find(|(position, record)| {
             formal_owner_handoff_record_is_exact(records, *position)
                 || user_continuation_record_is_exact(record, &records[..*position])
+                || super::control_boundary_service::root_turn_recovery::record_is_exact(record, &records[..*position])
         })
         .map(|(_, record)| record)
 }
@@ -4029,9 +4030,13 @@ const fn prospective_stage8_pair_is_valid(
             JudgmentKind::AcceptedForReport,
             NextDecision::Enter(CanonicalStage::ReportClose)
         ) | (
-            Stage8CheckMatrixOutcome::Fail,
+            Stage8CheckMatrixOutcome::Fail | Stage8CheckMatrixOutcome::Unrun,
             JudgmentKind::VerificationCorrectionRequired,
             NextDecision::Enter(CanonicalStage::Correction)
+        ) | (
+            Stage8CheckMatrixOutcome::Fail | Stage8CheckMatrixOutcome::Unrun,
+            JudgmentKind::VerificationPlanRevisionRequired,
+            NextDecision::Enter(CanonicalStage::OrchestraPlan)
         ) | (
             Stage8CheckMatrixOutcome::Fail | Stage8CheckMatrixOutcome::Unrun,
             JudgmentKind::RetryTest,
@@ -5225,3 +5230,7 @@ impl std::error::Error for DelegatedLifecycleError {}
 
 /// Delegated lifecycle result type.
 pub type DelegatedLifecycleResult<T> = Result<T, DelegatedLifecycleError>;
+
+#[cfg(test)]
+#[path = "case2_stage8_recovery_20261023.rs"]
+mod case2_stage8_recovery_20261023;

@@ -178,8 +178,10 @@ pub enum JudgmentKind {
     UserTerminated,
     /// A recorded failure prevented completion; no user termination was manufactured.
     FailureTerminated,
-    /// Stage 8 verification failed and requires a new Stage 7 correction attempt.
+    /// Stage 8 failed or could not run and requires a new Stage 7 correction attempt.
     VerificationCorrectionRequired,
+    /// A reviewed Stage 8 result requires a revised plan and fresh Stage 3 user approval.
+    VerificationPlanRevisionRequired,
 }
 
 impl JudgmentKind {
@@ -705,6 +707,11 @@ fn transition_from_delegated_stage(
             JudgmentKind::VerificationCorrectionRequired,
             NextDecision::Enter(CanonicalStage::Correction),
         ) => enter_immediate(attempt, CanonicalStage::Correction),
+        (
+            CanonicalStage::Verification,
+            JudgmentKind::VerificationPlanRevisionRequired,
+            NextDecision::Enter(CanonicalStage::OrchestraPlan),
+        ) => enter_immediate(attempt, CanonicalStage::OrchestraPlan),
         (
             CanonicalStage::ReportClose,
             JudgmentKind::AcceptedForCloseOperations,
