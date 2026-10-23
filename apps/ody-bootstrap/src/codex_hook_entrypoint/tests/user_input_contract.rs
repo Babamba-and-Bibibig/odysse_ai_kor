@@ -202,6 +202,7 @@ impl Harness {
             &self.fixture.installation_id,
             "session-old",
         )
+        .map(|_| ())
     }
 }
 

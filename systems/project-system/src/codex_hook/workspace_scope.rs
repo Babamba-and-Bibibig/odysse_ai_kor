@@ -17,6 +17,57 @@ const PATH_KEYS: &[&str] = &[
     "destination_path",
 ];
 
+/// Applies the existing path policy to literal managed argv without fabricating a host event.
+pub fn verification_command(
+    bootstrap_root: &Path, project_root: &Path,
+    command: &ody_application::services::selective_verification::managed::Command,
+    evidence_files: &[String], runtime_directories: &[String],
+) -> Result<(), String> {
+    let (skill_roots, plugin_cache) = skill_locations(bootstrap_root);
+    let scope = Scope { bootstrap_root, project_root, mode: WorkspaceMode::WorkCycle,
+        evidence_files, evidence_read_files: evidence_files, runtime_directories,
+        is_verification_delegate: true, skill_roots, plugin_cache, cargo: installed_cargo_path() };
+    let mut cwd = crate::verification_inputs::project_path(project_root, &command.cwd).map_err(|e| e.to_string())?;
+    let program = if Path::new(&command.program).is_absolute() { command.program.clone() }
+        else { crate::verification_inputs::project_path(project_root, &command.program).map_err(|e| e.to_string())?.to_string_lossy().into_owned() };
+    let words = command.environment.iter().map(|(k,v)| format!("{k}={v}"))
+        .chain(std::iter::once(program)).chain(command.args.iter().cloned())
+        .map(|value| Word { value, literal: true, quoted: true, redirection: false }).collect::<Vec<_>>();
+    scope.command(&words, &mut cwd, true)
+}
+
+/// Only the existing registered Cargo entry can authorize Rustup's fixed metadata queries.
+#[must_use]
+pub fn registered_cargo(program: &Path) -> bool {
+    installed_cargo_path().as_deref() == Some(program)
+}
+
+/// Narrow reads allowed outside the managed runner. Unknown shell bodies never authorize execution.
+#[must_use]
+pub fn managed_read_only(input: &CodexHookInput) -> bool {
+    let Some(bash) = input.bash_pre_tool() else {
+        return input.tool_activity().is_some_and(|tool| matches!(tool.tool_name,
+            "Read" | "read_file" | "view_image" | "Grep" | "Glob" | "write_stdin"));
+    };
+    let mut words = Vec::new();
+    let safe = |words: &[Word]| {
+        let Some(first) = words.first() else { return true };
+        let name = Path::new(&first.value).file_name().and_then(|n| n.to_str()).unwrap_or("");
+        (!first.value.contains('/') || first.value == format!("/bin/{name}")
+            || first.value == format!("/usr/bin/{name}") || first.value == format!("/opt/homebrew/bin/{name}"))
+            && matches!(name, "cat" | "head" | "tail" | "wc" | "nl" | "rg" | "grep" | "sed" | "ls" | "stat" | "shasum" | "pwd" | "cd" | "ps" | "pgrep")
+            && read_only_reader(name, &words[1..]) && !reader_follows_links(name, &words[1..])
+    };
+    for token in tokenize(bash.command()) {
+        match token {
+            Token::Word(word) if word.literal && !word.redirection => words.push(word),
+            Token::Separator => { if !safe(&words) { return false; } words.clear(); },
+            _ => return false,
+        }
+    }
+    safe(&words)
+}
+
 /// Local work and delegation must fail closed if the installed mode cannot be resolved.
 #[must_use]
 pub fn requires_mode(input: &CodexHookInput) -> bool {
@@ -968,7 +1019,7 @@ fn document(path: &Path) -> bool {
     })
 }
 
-fn resolve(cwd: &Path, text: &str) -> Result<PathBuf, String> {
+pub(super) fn resolve(cwd: &Path, text: &str) -> Result<PathBuf, String> {
     if text.is_empty() || text.contains('\0') || text.starts_with('~') {
         return Err(format!("절대 위치를 확인할 수 없는 경로: {text:?}"));
     }

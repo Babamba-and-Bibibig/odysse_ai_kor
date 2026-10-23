@@ -534,6 +534,8 @@ pub enum PersistedControlKind {
     UserContinuation,
     /// Program-retained before/after code evidence; does not advance the cycle.
     CodeChangeEvidence,
+    /// Program-observed Stage 8 execution, without a stage transition (codec tag 14).
+    VerificationExecution,
     /// Original runtime return proof or explicit root recovery review (codec tag 11).
     RuntimeRecovery,
     /// Review of stored initial instruction material before launch (codec tag 10).
@@ -1017,7 +1019,7 @@ fn validate_control_projection(
 ) -> Result<(), EvidenceValidationError> {
     let valid =
         match kind {
-            PersistedControlKind::CodeChangeEvidence => payload.len() == 33 && payload[0] == 1,
+            PersistedControlKind::CodeChangeEvidence | PersistedControlKind::VerificationExecution => payload.len() == 33 && payload[0] == 1,
             PersistedControlKind::CycleAuthority | PersistedControlKind::UserContinuation => {
                 RecoveryAuthority::decode(payload).is_ok()
             }
@@ -1063,6 +1065,7 @@ fn validate_control_state(
     kind: PersistedControlKind,
 ) -> Result<(), EvidenceValidationError> {
     let valid = match kind {
+        PersistedControlKind::VerificationExecution => matches!(state.view(), CycleStateView::Active(_) | CycleStateView::Waiting { .. } | CycleStateView::Blocked(_)),
         PersistedControlKind::CodeChangeEvidence => matches!(state.view(), CycleStateView::Active(attempt) if matches!(attempt.stage(), CanonicalStage::Implementation | CanonicalStage::Correction)),
         PersistedControlKind::UserContinuation => matches!(
             state.view(),
@@ -1697,6 +1700,7 @@ fn decode_wait_reason(code: u8) -> Result<WaitReason, EvidenceValidationError> {
 
 const fn control_kind_code(kind: PersistedControlKind) -> u8 {
     match kind {
+        PersistedControlKind::VerificationExecution => 14,
         PersistedControlKind::CodeChangeEvidence => 13,
         PersistedControlKind::UserContinuation => 12,
         PersistedControlKind::CycleAuthority => 1,
@@ -1715,6 +1719,7 @@ const fn control_kind_code(kind: PersistedControlKind) -> u8 {
 
 fn decode_control_kind(code: u8) -> Result<PersistedControlKind, EvidenceValidationError> {
     match code {
+        14 => Ok(PersistedControlKind::VerificationExecution),
         13 => Ok(PersistedControlKind::CodeChangeEvidence),
         12 => Ok(PersistedControlKind::UserContinuation),
         1 => Ok(PersistedControlKind::CycleAuthority),

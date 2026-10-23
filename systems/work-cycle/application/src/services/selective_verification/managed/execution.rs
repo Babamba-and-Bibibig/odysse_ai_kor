@@ -1,0 +1,472 @@
+//! One immutable start claim per check/attempt. Receipt replay never starts a process.
+
+use super::*;
+use crate::ports::canonical_evidence_store::CommitDisposition;
+use crate::services::{
+    canonical_evidence_service::CanonicalEvidenceService,
+    delegated_lifecycle_service::DelegatedLifecycleService,
+};
+use ody_domain::canonical_cycle::CycleState;
+use ody_domain::canonical_evidence::{
+    CanonicalSourceEnvelope, CanonicalSourceInput, CycleStateFingerprint, PersistedControlKind,
+    Sha256Digest,
+};
+
+const SCHEMA: &str = "ody.verification-run.v1";
+/// Reserved identity for the final whole-input observation, including all-adopted attempts.
+pub const RESULT_CHECK: &str = "__ody_result__";
+
+/// An immutable raw-output file, relative to BootstrapRoot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Artifact {
+    /// Exact declared file path.
+    pub path: String,
+    /// Digest calculated after closing the actual output file.
+    pub sha256: String,
+}
+
+/// Actual program observations, not AI-submitted result assertions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum Event {
+    /// Durable claim written before any subprocess creation.
+    Reserved {
+        /// Actual inputs immediately before reserving execution.
+        before: Snapshot,
+    },
+    /// Observed successful spawn. Absence of a completion does not prove ongoing execution.
+    Started {
+        /// PID observed from the successful spawn, never inferred from process search.
+        pid: u32,
+    },
+    /// Observed termination. Input capture failure is retained rather than fabricating PASS.
+    Finished {
+        /// PID of the original child.
+        pid: u32,
+        /// Actual exit code; None denotes signal termination.
+        exit_code: Option<i32>,
+        /// Actual inputs after wait returned.
+        after: Option<Snapshot>,
+        /// Available closed raw output files; missing observations require an error.
+        artifacts: Vec<Artifact>,
+        /// Failure to observe final inputs or outputs, retained as uncertainty.
+        error: Option<String>,
+    },
+    /// The producer knows spawn was never successful. Never inferred from missing PID/output.
+    NotStarted {
+        /// An actual setup/spawn failure observed by the claiming producer.
+        error: String,
+    },
+    /// Final whole-input observation, required even when no subprocess was needed.
+    Sealed {
+        /// Program-captured final snapshot.
+        after: Snapshot,
+    },
+}
+
+impl Event {
+    fn suffix(&self) -> &'static str {
+        match self {
+            Self::Reserved { .. } => "reserved",
+            Self::Started { .. } => "started",
+            Self::Finished { .. } => "finished",
+            Self::NotStarted { .. } => "not-started",
+            Self::Sealed { .. } => "sealed",
+        }
+    }
+    /// Whether no further subprocess may be launched for this claim.
+    pub fn terminal(&self) -> bool {
+        matches!(self, Self::Finished { .. } | Self::NotStarted { .. } | Self::Sealed { .. })
+    }
+}
+
+/// Stored execution identity and facts. The instruction and binding are immutable references.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Receipt {
+    schema: String,
+    /// Stable identity across tool-call retransmissions and same-attempt instruction revisions.
+    pub run_id: String,
+    /// Original instruction source.
+    pub injection_record_id: String,
+    /// Original actual worker binding.
+    pub binding_record_id: String,
+    /// Required check ID.
+    pub check_id: String,
+    /// Actual observation.
+    pub event: Event,
+}
+
+/// Compact query response. Full snapshots remain in the canonical record, not every tool reply.
+pub fn view(receipt: &Receipt) -> Value {
+    let observation = match &receipt.event {
+        Event::Reserved { .. } => json!({"state":"start-unconfirmed","retry_allowed":false}),
+        Event::Started { pid } => {
+            json!({"state":"completion-unobserved","pid":pid,"retry_allowed":false})
+        }
+        Event::Finished { pid, exit_code, artifacts, error, .. } => {
+            json!({"state":"finished","pid":pid,"exit_code":exit_code,
+            "artifacts":artifacts,"observation_error":error,"retry_allowed":false})
+        }
+        Event::NotStarted { error } => {
+            json!({"state":"not-started","error":error,"retry_allowed":false})
+        }
+        Event::Sealed { .. } => json!({"state":"result-sealed","retry_allowed":false}),
+    };
+    json!({"run_id":receipt.run_id,"check_id":receipt.check_id,"injection_record_id":receipt.injection_record_id,
+        "binding_record_id":receipt.binding_record_id,"record_id":format!("{}:{}",receipt.run_id,receipt.event.suffix()),"observation":observation})
+}
+
+/// Selects only the new typed control tag; old RuntimeBoundary records are not reinterpreted.
+pub fn is_record(record: &StoredCanonicalSource) -> bool {
+    matches!(record.action(), Some(PersistedCycleAction::Control(a))
+        if a.kind() == PersistedControlKind::VerificationExecution)
+}
+
+/// Reads an already-selected typed receipt.
+pub fn decode(record: &StoredCanonicalSource) -> Result<Receipt> {
+    require(is_record(record), "검증 실행 기록이 아닙니다")?;
+    let data: Receipt =
+        serde_json::from_slice(record.source().payload()).map_err(|e| e.to_string())?;
+    require(data.schema == SCHEMA, "알 수 없는 검증 실행 스키마입니다")?;
+    Ok(data)
+}
+
+/// Deterministic execution key; an arbitrary tool ID cannot reset duplicate protection.
+pub fn run_id(injection: &CompleteDelegatedInjection, check_id: &str) -> String {
+    let key = json!([injection.cycle_id(), injection.attempt().sequence().get(), check_id]);
+    format!("verification-run-{}", Sha256Digest::of_payload(key.to_string().as_bytes()))
+}
+
+/// Returns the latest actual observation, including unresolved reservations.
+pub fn status(records: &[StoredCanonicalSource], id: &str) -> Result<Option<Receipt>> {
+    for record in records.iter().rev().filter(|r| is_record(r)) {
+        let receipt = decode(record)?;
+        if receipt.run_id == id {
+            return Ok(Some(receipt));
+        }
+    }
+    Ok(None)
+}
+
+/// A new attempt cannot silently discard an unresolved execution of the same check.
+pub fn unresolved(records: &[StoredCanonicalSource], check_id: &str) -> Result<Option<String>> {
+    let mut latest = BTreeMap::new();
+    for record in records.iter().filter(|r| is_record(r)) {
+        let receipt = decode(record)?;
+        if receipt.check_id == check_id {
+            latest.insert(receipt.run_id.clone(), receipt);
+        }
+    }
+    Ok(latest.into_values().find(|r| !r.event.terminal()).map(|r| r.run_id))
+}
+
+/// Output names are derived by the program and declared in the instruction before execution.
+pub fn output_names(check_id: &str) -> [String; 2] {
+    let key = Sha256Digest::of_payload(check_id.as_bytes());
+    [format!("execution/managed/{key}.stdout"), format!("execution/managed/{key}.stderr")]
+}
+
+/// Validates the stored receipt using its original prefix, without consulting current files.
+pub fn validate_record(
+    record: &StoredCanonicalSource,
+    prior: &[StoredCanonicalSource],
+) -> Result<()> {
+    let data = decode(record)?;
+    let owner = prior
+        .iter()
+        .find(|r| r.source().record_id() == data.injection_record_id)
+        .ok_or("검증 지시가 없습니다")?;
+    let injection =
+        CompleteDelegatedInjection::decode(owner.source().payload()).map_err(|e| e.to_string())?;
+    let work = plan(&injection)?.ok_or("검증 계획이 없습니다")?;
+    require(work.managed.is_some(), "실행 영수증에는 v2 계약이 필요합니다")?;
+    let binding = prior
+        .iter()
+        .find(|r| r.source().record_id() == data.binding_record_id)
+        .ok_or("검증 담당 결속이 없습니다")?;
+    let source = record.source();
+    require(
+        data.run_id == run_id(&injection, &data.check_id)
+            && source.record_id() == format!("{}:{}", data.run_id, data.event.suffix())
+            && source.source_ref() == format!("program-verification:{}", source.record_id())
+            && source.cycle_id() == injection.cycle_id()
+            && source.stage() == CanonicalStage::Verification
+            && source.role() == CanonicalRole::Test
+            && source.kind() == CanonicalSourceKind::RuntimeBoundary
+            && source.runtime() == binding.source().runtime()
+            && source.related_source_record_ids()
+                == [data.injection_record_id.clone(), data.binding_record_id.clone()],
+        "검증 영수증의 신원, 담당 또는 계보가 다릅니다",
+    )?;
+    let previous = status(prior, &data.run_id)?;
+    match &data.event {
+        Event::Sealed { after } => {
+            require(
+                data.check_id == RESULT_CHECK
+                    && previous.is_none()
+                    && record.before_state() == injection.state_fingerprint(),
+                "최종 스냅샷 신원이 잘못됐습니다",
+            )?;
+            let current =
+                DelegatedLifecycleService::executing_code_binding(prior, &data.injection_record_id)
+                    .map_err(|e| e.to_string())?;
+            require(
+                current.source().record_id() == data.binding_record_id,
+                "최종 스냅샷 담당이 현재 담당이 아닙니다",
+            )?;
+            matches_snapshot(&injection, after)?;
+            for check in &work.checks {
+                require(
+                    unresolved(prior, &check.id)?.is_none(),
+                    "미확정 실행을 봉인할 수 없습니다",
+                )?;
+            }
+        }
+        Event::Reserved { before } => {
+            require(
+                data.check_id != RESULT_CHECK
+                    && record.before_state() == injection.state_fingerprint(),
+                "시작 예약이 현재 예약이 아닙니다",
+            )?;
+            require(
+                status(prior, &run_id(&injection, RESULT_CHECK))?.is_none(),
+                "결과가 이미 봉인됐습니다; 실행이 닫혔습니다",
+            )?;
+            require(
+                previous.is_none(),
+                "검사에 이미 시작 예약이 있습니다; 기존 상태를 조사하세요",
+            )?;
+            let current =
+                DelegatedLifecycleService::executing_code_binding(prior, &data.injection_record_id)
+                    .map_err(|e| e.to_string())?;
+            require(
+                current.source().record_id() == data.binding_record_id,
+                "검증 담당이 현재 담당이 아닙니다",
+            )?;
+            matches_snapshot(&injection, before)?;
+            super::allow_start(&injection, prior, &data.check_id)?;
+        }
+        Event::Started { pid } => {
+            require(
+                *pid != 0
+                    && previous.as_ref().is_some_and(|p| matches!(p.event, Event::Reserved { .. })),
+                "시작 관측에 미확정 예약이 없습니다",
+            )?;
+        }
+        Event::NotStarted { error } => {
+            require(
+                nonblank(error)
+                    && previous.as_ref().is_some_and(|p| matches!(p.event, Event::Reserved { .. })),
+                "미시작 증거는 실제 시작 또는 시작 불명 상태를 대체할 수 없습니다",
+            )?;
+        }
+        Event::Finished { pid, after, artifacts, error, .. } => {
+            require(
+                *pid != 0
+                    && previous.as_ref().is_some_and(|p| match p.event {
+                        Event::Reserved { .. } => true,
+                        Event::Started { pid: original } => original == *pid,
+                        _ => false,
+                    }),
+                "완료가 원래 시작 예약과 다릅니다",
+            )?;
+            if let Some(after) = after {
+                validate_snapshot(&work.managed.as_ref().unwrap().definition, after)?;
+            }
+            require(
+                after.is_some() || error.as_deref().is_some_and(nonblank),
+                "최종 입력이 없으면 명시적 캡처 오류가 필요합니다",
+            )?;
+            let prefix = format!(
+                ".xavi/validation/{}/stage8-attempt{}/",
+                injection.cycle_id(),
+                injection.attempt().sequence()
+            );
+            let names = output_names(&data.check_id).map(|n| format!("{prefix}{n}"));
+            require(
+                (artifacts.len() == 2 || error.as_deref().is_some_and(nonblank))
+                    && artifacts.iter().map(|a| &a.path).collect::<BTreeSet<_>>().len()
+                        == artifacts.len()
+                    && artifacts.iter().all(|a| names.contains(&a.path))
+                    && artifacts.iter().all(|a| {
+                        a.sha256.len() == 64 && a.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+                    }),
+                "완료에는 선언된 실제 출력 해시가 필요합니다; 출력 누락에는 관측된 오류가 필요합니다",
+            )?;
+        }
+    }
+    if let Some(previous) = previous {
+        require(
+            previous.injection_record_id == data.injection_record_id
+                && previous.binding_record_id == data.binding_record_id,
+            "예약 뒤 실행 신원이 바뀌었습니다",
+        )?;
+    }
+    Ok(())
+}
+
+/// Appends one observation. Only a newly appended Reserved receipt can authorize spawn.
+pub fn append(
+    service: &CanonicalEvidenceService,
+    records: &[StoredCanonicalSource],
+    state: CycleState,
+    owner: &StoredCanonicalSource,
+    binding: &StoredCanonicalSource,
+    check_id: &str,
+    event: Event,
+    captured_at: &str,
+) -> Result<bool> {
+    let injection =
+        CompleteDelegatedInjection::decode(owner.source().payload()).map_err(|e| e.to_string())?;
+    let data = Receipt {
+        schema: SCHEMA.into(),
+        run_id: run_id(&injection, check_id),
+        injection_record_id: owner.source().record_id().into(),
+        binding_record_id: binding.source().record_id().into(),
+        check_id: check_id.into(),
+        event,
+    };
+    let id = format!("{}:{}", data.run_id, data.event.suffix());
+    let payload = serde_json::to_vec(&data).map_err(|e| e.to_string())?;
+    if let Some(old) = records.iter().find(|r| r.source().record_id() == id) {
+        require(
+            old.source().payload() == payload,
+            "실행 관측이 불변 영수증과 충돌합니다",
+        )?;
+        return Ok(false);
+    }
+    let source = CanonicalSourceEnvelope::new(
+        CanonicalSourceInput {
+            record_id: id.clone(),
+            cycle_id: injection.cycle_id().into(),
+            source_ref: format!("program-verification:{id}"),
+            stage: CanonicalStage::Verification,
+            role: CanonicalRole::Test,
+            kind: CanonicalSourceKind::RuntimeBoundary,
+            captured_at: captured_at.into(),
+            runtime: binding.source().runtime().clone(),
+            related_source_record_ids: vec![data.injection_record_id, data.binding_record_id],
+        },
+        payload,
+    )
+    .map_err(|e| e.to_string())?;
+    let order = records.last().map_or(0, |r| r.order().get());
+    let projection = crate::services::code_change_evidence::projection(source.payload());
+    let candidate = StoredCanonicalSource::new(
+        std::num::NonZeroU64::new(order + 1).ok_or("영수증 순서가 범위를 초과했습니다")?,
+        source.clone(),
+        CycleStateFingerprint::of(state),
+        CycleStateFingerprint::of(state),
+        Some(
+            PersistedCycleAction::control(
+                state,
+                PersistedControlKind::VerificationExecution,
+                projection.clone(),
+            )
+            .map_err(|e| e.to_string())?,
+        ),
+    );
+    validate_record(&candidate, records)?;
+    let receipt = service
+        .append_control_action(
+            state,
+            order,
+            source,
+            PersistedControlKind::VerificationExecution,
+            projection,
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(receipt.disposition() == CommitDisposition::Appended)
+}
+
+/// Verifies actual executions against matrix rows and the same immutable plan.
+pub(in crate::services::selective_verification) fn validate_matrix_receipts(
+    injection: &CompleteDelegatedInjection,
+    matrix: &Stage8CheckMatrix,
+    records: &[StoredCanonicalSource],
+) -> Result<()> {
+    let work = plan(injection)?.ok_or("검증 계획이 없습니다")?;
+    let sealed = status(records, &run_id(injection, RESULT_CHECK))?
+        .ok_or("최종 전체 입력 관측이 없습니다")?;
+    let Event::Sealed { after } = sealed.event else {
+        return Err("최종 관측이 잘못됐습니다".into());
+    };
+    matches_snapshot(injection, &after)?;
+    let detail: Value =
+        serde_json::from_slice(matrix.detailed_raw_evidence()).map_err(|e| e.to_string())?;
+    let declared: Execution =
+        serde_json::from_value(detail["verification"].clone()).map_err(|e| e.to_string())?;
+    let mut actual = Vec::new();
+    for record in records.iter().filter(|r| is_record(r)) {
+        let receipt = decode(record)?;
+        if receipt.run_id != run_id(injection, &receipt.check_id) {
+            continue;
+        }
+        require(
+            records.iter().any(|owner| {
+                owner.source().record_id() == receipt.injection_record_id
+                    && owner.source().payload() == injection.encode()
+            }),
+            "실행이 다른 지시에 속합니다",
+        )?;
+        match &receipt.event {
+            Event::Finished { exit_code, after, artifacts, error, .. } => {
+                require(
+                    error.is_none() || *exit_code != Some(0),
+                    "정상 종료에 완전한 실행 관측이 없습니다",
+                )?;
+                require(
+                    detail["checks"].as_array().is_some_and(|checks| {
+                        checks.iter().any(|check| {
+                            check["id"].as_str() == Some(&receipt.check_id)
+                                && check["observation_error"].as_str() == error.as_deref()
+                        })
+                    }),
+                    "반환이 실제 실행 관측 오류를 누락했습니다",
+                )?;
+                matches_snapshot(
+                    injection,
+                    after.as_ref().ok_or("실행에 최종 입력 캡처가 없습니다")?,
+                )?;
+                let row = matrix
+                    .rows()
+                    .iter()
+                    .find(|r| r.check_id() == receipt.check_id)
+                    .ok_or("실행 검사가 검사표에 없습니다")?;
+                require(
+                    row.state()
+                        == if *exit_code == Some(0) {
+                            Stage8CheckState::Pass
+                        } else {
+                            Stage8CheckState::Fail
+                        },
+                    "검사표가 실제 프로세스 결과와 다릅니다",
+                )?;
+                for artifact in artifacts {
+                    require(
+                        detail["artifacts"].as_array().is_some_and(|items| {
+                            items.iter().any(|a| {
+                                a["path"].as_str() == Some(&artifact.path)
+                                    && a["sha256"].as_str() == Some(&artifact.sha256)
+                            })
+                        }),
+                        "반환이 실제 실행 출력을 누락하거나 바꿨습니다",
+                    )?;
+                }
+                actual.push(receipt.check_id.clone());
+            }
+            _ => {}
+        }
+    }
+    for check in &work.checks {
+        if let Some(receipt) = status(records, &run_id(injection, &check.id))? {
+            require(
+                receipt.event.terminal(),
+                "실행이 미확정입니다; 반환하거나 재실행하지 말고 기존 실행을 조사하세요",
+            )?;
+        }
+    }
+    require(actual == declared.executed, "주장한 실행 목록이 프로그램 영수증과 다릅니다")
+}

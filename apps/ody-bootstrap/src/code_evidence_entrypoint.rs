@@ -7,6 +7,7 @@ use ody_application::services::delegated_lifecycle_service::{
     DelegatedLifecycleService, DurableDelegatedLifecycleView,
 };
 use ody_domain::canonical_evidence::CanonicalSourceKind;
+use ody_domain::canonical_evidence::Sha256Digest;
 use ody_domain::project_report::StageCodeChangeVersion;
 use ody_evidence_db::CanonicalEvidenceStoreFactory;
 use ody_project_system::project_codex_hooks::{ProjectCodexHookManager, ProjectHookState};
@@ -110,7 +111,8 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         println!(
             "{}",
             json!({"cycle_id":cycle,"injection_record_id":injection_record.source().record_id(),
-            "capture_argv":[prefix[0],prefix[1],"capture","--repo-root",root,"--injection-record-id",injection_record.source().record_id(),"--input-json","<JSON array of ProjectRoot-relative paths>"],
+            "project_root":root.join("project"),
+            "capture_argv":[prefix[0],prefix[1],"capture","--repo-root",root,"--injection-record-id",injection_record.source().record_id(),"--input-json","<JSON array of {path:ProjectRoot-relative,intent:modify|create|delete}>"],
             "seal_argv":[prefix[0],prefix[1],"seal","--repo-root",root,"--injection-record-id",injection_record.source().record_id(),"--input-json","<JSON array of {path,reason,language}>"],
             "instruction":"첫 수정 전에 capture한다. 수정 후 seal한다. 후속 작업에서도 최초 before snapshot을 유지한다. seal이 반환한 정확한 짧은 참조만 최종 답변에 복사한다. 루트/검수: code-evidence read --record-id를 사용하고 --path로 실제 hunk를 선택한다."})
         );
@@ -131,18 +133,25 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         injection_record.source().record_id(),
         binding.source().record_id(),
     )?;
-    let (paths, meanings): (Vec<String>, Option<Vec<FileMeaning>>) = match command.as_str() {
-        "capture" => (serde_json::from_str(options.required_non_blank("input-json")?)?, None),
-        "seal" => (
-            before.iter().map(|file| file.path.clone()).collect(),
-            Some(serde_json::from_str(options.required_non_blank("input-json")?)?),
-        ),
+    let project_root = root.join("project");
+    let (files, meanings): (_, Option<Vec<FileMeaning>>) = match command.as_str() {
+        "capture" => {
+            let requests: Vec<ody_project_system::code_snapshot::CaptureRequest> =
+                serde_json::from_str(options.required_non_blank("input-json")?)?;
+            (ody_project_system::code_snapshot::capture_before(&project_root, &requests, &before)?, None)
+        }
+        "seal" => (ody_project_system::code_snapshot::capture(&project_root,
+            &before.iter().map(|file| file.path.clone()).collect::<Vec<_>>())?,
+            Some(serde_json::from_str(options.required_non_blank("input-json")?)?)),
         _ => return Err("지원하지 않는 코드 근거 명령입니다".into()),
     };
-    let files = ody_project_system::code_snapshot::capture(&root.join("project"), &paths)?;
+    let paths = files.iter().map(|file| file.path.clone()).collect::<Vec<_>>();
+    let summary = if command == "capture" {
+        Some(capture_summary(&project_root, &files, &before)?)
+    } else { None };
     if command == "capture" && paths.iter().all(|path| before.iter().any(|file| &file.path == path))
     {
-        println!("{}", json!({"first_before_preserved":paths}));
+        println!("{}", json!({"first_before_preserved":paths,"cycle_id":cycle,"project_root":project_root,"first_before":summary}));
         return Ok(());
     }
     let writer = CanonicalEvidenceService::new(
@@ -163,7 +172,43 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
     if command == "seal" {
         print!("{short}");
     } else {
-        println!("{}", json!({"captured_first_before":paths,"cycle_id":cycle}));
+        let captured = paths.iter().filter(|path| !before.iter().any(|file| &file.path == *path)).collect::<Vec<_>>();
+        println!("{}", json!({"captured_first_before":captured,"cycle_id":cycle,"project_root":project_root,"first_before":summary}));
     }
     Ok(())
+}
+
+fn capture_summary(
+    root: &Path,
+    files: &[code_change_evidence::SnapshotFile],
+    before: &[code_change_evidence::SnapshotFile],
+) -> Result<serde_json::Value> {
+    files.iter().map(|file| {
+        let bytes = file.bytes()?;
+        Ok(json!({"path":file.path,"resolved_path":root.join(&file.path),
+            "exists":bytes.is_some(),"sha256":bytes.as_deref().map(|bytes| Sha256Digest::of_payload(bytes).to_string()),
+            "preserved":before.iter().any(|old| old.path == file.path)}))
+    }).collect::<Result<Vec<_>>>().map(serde_json::Value::Array)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn case4_summary_describes_retained_first_bytes_and_absence() {
+        use code_change_evidence::SnapshotFile;
+        let first = vec![SnapshotFile::new("old".into(), Some(b"first\r\n")).unwrap()];
+        let files = vec![first[0].clone(), SnapshotFile::new("new".into(), None).unwrap(),
+            SnapshotFile::new("empty".into(), Some(b"")).unwrap()];
+        let summary = capture_summary(Path::new("/repo/project"), &files, &first).unwrap();
+        assert_eq!(summary[0]["resolved_path"], "/repo/project/old");
+        assert_eq!(summary[0]["sha256"], Sha256Digest::of_payload(b"first\r\n").to_string());
+        assert_eq!(summary[0]["preserved"], true);
+        assert_eq!(summary[1]["exists"], false);
+        assert!(summary[1]["sha256"].is_null());
+        assert_eq!(summary[1]["preserved"], false);
+        assert_eq!(summary[2]["exists"], true);
+        assert_eq!(summary[2]["sha256"], Sha256Digest::of_payload(b"").to_string());
+    }
 }

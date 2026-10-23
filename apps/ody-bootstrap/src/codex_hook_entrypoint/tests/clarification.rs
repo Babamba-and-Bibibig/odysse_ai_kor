@@ -607,7 +607,7 @@ fn case13_other_states_keep_their_operation_after_plain_continuation() {
         );
         let notice = response["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
         assert!(notice.contains("상태 스냅샷"));
-        assert!(notice.contains("최신 최신 상태와 argv"));
+        assert!(notice.contains("최신 head와 argv"));
         assert!(!notice.contains("\"next_operation\""), "do not repeat the full control context");
         assert!(!fixture.canonical.parent().unwrap().join("clarification-candidate.json").exists());
         assert_eq!(case4_record_count(&fixture), before + 1);

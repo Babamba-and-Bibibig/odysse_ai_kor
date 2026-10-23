@@ -22,7 +22,7 @@ pub(super) fn root_case_or_dialogue(
     let dialogue = input.tool_activity().is_some_and(|tool| {
         matches!(tool.tool_name,
             "request_user_input" | "request_user_input_async" | "clock.sleep" | "clocksleep"
-                | "collaboration.wait_agent" | "collaborationwait_agent")
+                ) || tool.delegated_wait_outcome().is_some()
     });
     let case_addition = ody_project_system::codex_hook::product_effect::is_case_document_addition(input, bootstrap_root);
     if !dialogue && !case_addition {
@@ -38,13 +38,29 @@ pub(super) fn root_case_or_dialogue(
             input, snapshot.state().view(), snapshot.records().last().map(|record| record.source()),
         );
     Ok(Some(if allowed {
-        // Dialogue remains usable even if a delegation projection is unavailable.
-        // Reuse this validated snapshot: native wait takes this early route.
+        // Ordinary dialogue is independent of delegation. A native wait must
+        // consume the current recovery/return state before optional normalization.
         delegation_control::wait_input(input, cycle_id, &snapshot, bootstrap_root)
-            .ok().flatten().unwrap_or(CodexHookResponse::Continue)
+            ?.unwrap_or(CodexHookResponse::Continue)
     } else {
         CodexHookResponse::DenyPreTool { reason: "Ody Case 기록과 사용자 대화에는 영속 상태의 현재 root가 필요합니다; 프로젝트 실행 권한은 부여하지 않습니다".to_owned() }
     }))
+}
+
+pub(super) fn managed_execution_gate(input: &CodexHookInput, snapshot: &CanonicalCycleSnapshot) -> EntryResult<Option<CodexHookResponse>> {
+    if input.is_pre_tool_use() && input.bash_pre_tool().is_some()
+        && snapshot.state().attempt().is_some_and(|a| a.stage() == CanonicalStage::Verification)
+    {
+        let view = DelegatedLifecycleService::project_snapshot(snapshot.records(), snapshot.state())?;
+        if view.injection().is_some_and(|i| ody_application::services::selective_verification::managed::is_managed(i.stage_work_input()))
+            && !ody_project_system::codex_hook::workspace_scope::managed_read_only(input)
+        {
+            return Ok(Some(CodexHookResponse::DenyPreTool {
+                reason: "이 Stage 8은 검사별 실행 기록을 사용합니다. 검사는 주입된 verification run 명령으로 실행하고, 재전달·불명확한 종료는 verification status로 기존 실행을 조회하세요.".into(),
+            }));
+        }
+    }
+    Ok(None)
 }
 
 pub(super) fn pre(
@@ -56,11 +72,12 @@ pub(super) fn pre(
     project_root: &Path,
     mut scope_denial: Option<CodexHookResponse>,
 ) -> EntryResult<Option<CodexHookResponse>> {
-    let no_effects = std::collections::BTreeSet::new();
-    let effects = match observation {
-        ProductEffectObservation::Known(effects) => effects,
-        _ if scope_denial.is_none() => return Ok(None),
-        _ => &no_effects,
+    let code_stage = snapshot.state().attempt().is_some_and(|attempt|
+        matches!(attempt.stage(), CanonicalStage::Implementation | CanonicalStage::Correction));
+    let mut effects = match observation {
+        ProductEffectObservation::Known(effects) => effects.clone(),
+        _ if scope_denial.is_none() && !code_stage => return Ok(None),
+        _ => std::collections::BTreeSet::new(),
     };
     let records = snapshot.records();
     let state = snapshot.state();
@@ -75,6 +92,10 @@ pub(super) fn pre(
     } else {
         ProductEffectActor::NonCurrent
     };
+    let code_injection = delegate.as_ref().and_then(|view| view.injection())
+        .filter(|injection| code_stage && injection.stage_code_change_contract_version()
+            == Some(ody_domain::project_report::StageCodeChangeVersion::V3))
+        .map(|injection| injection.encode());
     let verification = state.attempt().is_some_and(|attempt| attempt.stage() == CanonicalStage::Verification);
     let mut declared = Vec::new();
     let mut runtime = Vec::new();
@@ -120,10 +141,39 @@ pub(super) fn pre(
     if scope_denial.is_some() {
         return Ok(scope_denial);
     }
+    let code_paths = if code_injection.is_some() {
+        match ody_project_system::codex_hook::product_effect::explicit_code_write_paths(
+            input, bootstrap_root, project_root,
+        ) {
+            Ok(paths) => paths,
+            Err(reason) => return Ok(Some(code_capture_denial(&reason))),
+        }
+    } else { std::collections::BTreeSet::new() };
+    if !code_paths.is_empty() { effects.insert(ProductEffect::DirectWrite); }
     if effects.is_empty() {
         return Ok(None);
     }
-    let Err(reason) = product_effect_gate(state, actor, effects) else { return Ok(None) };
+    let Err(reason) = product_effect_gate(state, actor, &effects) else {
+        if let Some(encoded) = code_injection.filter(|_| !code_paths.is_empty()) {
+            let injection = records.iter().find(|record|
+                record.source().kind() == CanonicalSourceKind::InjectionBundle
+                    && record.source().payload() == encoded)
+                .ok_or("코드 쓰기 지시 주입이 없습니다")?;
+            let binding = DelegatedLifecycleService::executing_code_binding(records, injection.source().record_id())?;
+            let (before, _) = ody_application::services::code_change_evidence::before_files(
+                records, injection.source().record_id(), binding.source().record_id(),
+            )?;
+            let missing = code_paths.iter().filter(|path| !before.iter().any(|file| &file.path == *path))
+                .cloned().collect::<Vec<_>>();
+            if !missing.is_empty() {
+                return Ok(Some(code_capture_denial(&format!(
+                    "현재 담당·시도에 최초 원본이 없는 실제 편집 대상: {}. ProjectRoot={}",
+                    missing.join(", "), project_root.display(),
+                ))));
+            }
+        }
+        return Ok(None);
+    };
     let stage = state.attempt().map_or(0, |attempt| attempt.stage().number());
     let explanation = match reason {
         "WrongActor" => "이 프로그램 작업은 현재 정식 실행 담당만 수행할 수 있습니다",
@@ -144,6 +194,11 @@ pub(super) fn pre(
         "[Ody · 작업싸이클 모드] 실행 거부: {explanation}. 현재 단계: {stage}, 요청 주체: {actor_name}, 작업: {work}. 진단: {reason}. 현재 허용 작업 조회에서 정식 담당과 다음 행동을 확인하세요."
     );
     Ok(Some(CodexHookResponse::DenyPreTool { reason: notice.clone() }.with_notice(notice)))
+}
+
+fn code_capture_denial(reason: &str) -> CodexHookResponse {
+    let notice = format!("[Ody · 코드 변경 근거] 편집 전 거부: {reason}. 주입된 code-evidence capture에 실제 ProjectRoot 상대 path와 intent(modify/create/delete)를 제공하고 성공한 최초 before를 확인한 뒤 같은 편집을 수행하세요. 이미 잃은 원본은 현재 파일이나 HEAD로 복원하지 마세요.");
+    CodexHookResponse::DenyPreTool { reason: notice.clone() }.with_notice(notice)
 }
 
 pub(super) fn current_child(

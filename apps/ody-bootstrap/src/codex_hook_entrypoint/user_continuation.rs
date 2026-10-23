@@ -273,9 +273,9 @@ pub(super) fn attach_pending(
     root: &RootContext<'_>,
     installation_id: &str,
     session_id: &str,
-) -> EntryResult<()> {
+) -> EntryResult<Option<CodexHookInput>> {
     if !Path::new(root.bootstrap_root).join(".xavi/development_trace.sqlite3").exists() {
-        return Ok(());
+        return Ok(None);
     }
     let records = open_evidence_read_only(database)?.read_cycle(root.cycle_id)?;
     let reader = raw_reader(root)?;
@@ -319,10 +319,13 @@ pub(super) fn attach_pending(
             }
         }
     }
+    let mut connected = None;
     for row in reader.user_continuation_receipts(root.cycle_id, session_id, after_row_id)? {
-        let _ = attach_one(&row, database, root, installation_id, &store)?;
+        if attach_one(&row, database, root, installation_id, &store)? {
+            connected = Some(CodexHookInput::parse(row.body.as_bytes())?);
+        }
     }
-    Ok(())
+    Ok(connected)
 }
 
 /// A completed Post keeps its original result even if delayed prompt attachment is unavailable.
@@ -333,7 +336,13 @@ pub(super) fn after_post(
     installation_id: &str,
     session_id: &str,
 ) -> CodexHookResponse {
-    let _ = attach_pending(database, root, installation_id, session_id);
+    if let Ok(Some(input)) = attach_pending(database, root, installation_id, session_id) {
+        match recover_returns::after_user_input(&input, database, root) {
+            Ok(Some(context)) => return response.with_notice(context),
+            Err(error) => return response.with_notice(format!("지연 입력 연결 뒤 담당 상태 확인 실패: {error}; 원래 Post 결과와 실행 효과는 유지됩니다")),
+            Ok(None) => {}
+        }
+    }
     response
 }
 
@@ -381,8 +390,11 @@ pub(super) fn observe(
             },
         );
     if connected {
+        let recovery = recover_returns::after_user_input(input, context.database_path(), root)
+            .unwrap_or_else(|error| Some(format!("보충 입력 뒤 담당 상태 확인 실패: {error}; 기존 근거와 승인 범위는 유지됩니다")))
+            .unwrap_or_default();
         Ok(CodexHookResponse::AddUserPromptContext {
-            context: "Ody 보충 입력이 현재 정식 턴에 연결됐습니다. 단계와 기존 승인·담당은 유지되며, 제품 실행은 현재 담당에게만 허용됩니다. 연결 전 상태 스냅샷의 명령을 재사용하지 말고 다음 제어 실행 전에 기존 상태 조회로 최신 최신 상태와 argv를 확인하세요.".to_owned(),
+            context: format!("Ody 보충 입력이 현재 정식 턴에 연결됐습니다. 단계와 기존 승인·담당은 유지되며, 제품 실행은 현재 담당에게만 허용됩니다. 연결 전 상태 스냅샷의 명령을 재사용하지 말고 다음 제어 실행 전에 기존 상태 조회로 최신 head와 argv를 확인하세요.\n{recovery}"),
         })
     } else {
         Ok(CodexHookResponse::AddUserPromptContext {

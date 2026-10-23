@@ -2155,6 +2155,7 @@ fn handle_project(
     if let Some(notice) = activity_trace::tool_notice(&input, &response, trace.as_ref()) {
         response = response.with_notice(notice);
     }
+    let response = project_documents::recover_output(args, &input, response);
     let response = crate::short_term_memory_entrypoint::after_hook(args, &input, response);
     let encoded = stage_notice::encode(args, &input, &response, trace.as_ref())?;
     let progress = trace.as_ref().and_then(|trace| {
@@ -2179,6 +2180,9 @@ fn handle_project(
     };
     stdout.write_all(&encoded)?;
     stdout.flush()?;
+    if let Err(error) = project_documents::acknowledge_output(args, &response) {
+        eprintln!("Ody 프로젝트 문맥은 출력됐지만 전달 영수증 저장은 실패했습니다: {error}");
+    }
     if let Some(progress) = &progress && let Err(error) = progress.acknowledge() {
         eprintln!("Ody 중간보고 문맥은 출력됐지만 영수증 저장은 실패했습니다: {error}");
     }
@@ -2193,6 +2197,9 @@ fn handle_project_response(
     input: &CodexHookInput,
     observations_replayed: &mut Option<bool>,
 ) -> EntryResult<CodexHookResponse> {
+    if project_documents::is_handoff_continuation(args, input)? {
+        return Ok(CodexHookResponse::Continue);
+    }
     let user_prompt_intent = input.user_prompt().map(|prompt| user_prompt_intent(prompt.prompt()));
     if input.session_start().is_some() {
         return Ok(active_session_notice(args).unwrap_or_else(|error| {
@@ -2347,6 +2354,14 @@ fn handle_project_response(
                 reason: "코드 capture/seal은 현재 Stage 5/7 담당만 사용할 수 있습니다".into(),
             });
         }
+        let verification_command = input.bash_pre_tool().and_then(|bash| {
+            let arguments = parse_single_shell_command(bash.command()).ok()?;
+            (arguments.first().map(String::as_str) == current_hook_executable().ok()?.to_str()
+                && crate::verification_entrypoint::is_command(&arguments)).then_some(arguments)
+        });
+        if verification_command.is_some() && !matches!(&association, ProjectHookAssociation::Bound(_)) {
+            return Ok(CodexHookResponse::DenyPreTool { reason: "관리형 검증에는 활성 작업싸이클이 필요합니다".into() });
+        }
         let memory_command = input.bash_pre_tool().and_then(|bash| {
             let arguments = parse_single_shell_command(bash.command()).ok()?;
             let executable = current_hook_executable().ok()?;
@@ -2391,7 +2406,7 @@ fn handle_project_response(
                                 }
                     })
             })
-        }) || memory_command.is_some() || code_command.is_some() || document_command.is_some();
+        }) || memory_command.is_some() || code_command.is_some() || document_command.is_some() || verification_command.is_some();
         let scope_denial = if !ody_control || matches!(&association, ProjectHookAssociation::Unbound)
             && input.observed_runtime_agent_id().is_some()
         {
@@ -2566,10 +2581,14 @@ fn handle_project_response(
                 if input.stop().is_some()
                     && let Some(outcome) = project_documents::resume_stop(&context, &bound_root, input)?
                 {
+                    let released = outcome.release_authority().is_some();
                     release_terminal_cycle_after_stop(
                         &manager, installation_id, &context, input, &bound_root, outcome.release_authority(),
                     )?;
-                    return Ok(outcome.into_response());
+                    let response = outcome.into_response();
+                    return if released {
+                        project_documents::after_release(&bound_root, context.database_path(), input, response)
+                    } else { Ok(response) };
                 }
                 if input.subagent_start().is_some() {
                     return reconcile_delegated_event(
@@ -2599,6 +2618,29 @@ fn handle_project_response(
                         || followup::targets_formal_worker(input, &records))
                 {
                     return followup::pre(input, context.database_path(), &bound_root);
+                }
+                if let Some(arguments) = &verification_command {
+                    let delegate = product_effect::current_child(input, records, state)?;
+                    let view = DelegatedLifecycleService::project_snapshot(records, state)?;
+                    let injection = view.injection();
+                    let injection_id = injection.and_then(|i| records.iter().find(|r|
+                        r.source().kind() == CanonicalSourceKind::InjectionBundle && r.source().payload() == i.encode()))
+                        .map(|r| r.source().record_id());
+                    let root = root_formal_turn_status_in_records(input, records) == RootFormalTurnStatus::Current;
+                    let action = arguments.get(2).map(String::as_str);
+                    let managed = injection.is_some_and(|i| ody_application::services::selective_verification::managed::is_managed(i.stage_work_input()));
+                    let actor = match action {
+                        Some("prepare") => root && state.attempt().is_some_and(|a| a.stage() == CanonicalStage::Verification),
+                        Some("run") => delegate.is_some() && managed,
+                        Some("result") => delegate.is_some() && injection.is_some_and(|i|
+                            i.attempt().stage() == CanonicalStage::Verification && i.declares_stage8_check_matrix_contract()),
+                        Some("status") => root || delegate.is_some(),
+                        _ => false,
+                    };
+                    let allowed = actor && crate::verification_entrypoint::matches_scope(arguments, bootstrap_root, injection_id);
+                    return Ok(if allowed { CodexHookResponse::Continue } else { CodexHookResponse::DenyPreTool {
+                        reason: "검증에는 현재 담당, 정확한 지시와 작업공간이 필요합니다".into(),
+                    }});
                 }
                 if let Some(arguments) = &code_command {
                     let delegate = product_effect::current_child(input, records, state)?;
@@ -2635,6 +2677,9 @@ fn handle_project_response(
                         CodexHookResponse::DenyPreTool { reason: "Ody memory requires the current formal root and exact workspace/session".to_owned() }
                     });
                 }
+                if !ody_control && let Some(response) = product_effect::managed_execution_gate(input, &snapshot)? {
+                    return Ok(response);
+                }
                 if let Some(response) = product_effect::pre(
                     input, &snapshot, &product_effect, context.cycle_id(), bootstrap_root,
                     project_root, scope_denial,
@@ -2644,7 +2689,7 @@ fn handle_project_response(
                 if matches!(&bash_pre_guard, Case4BashPreGuard::IrrelevantBash) {
                     return Ok(CodexHookResponse::Continue);
                 }
-                if let Ok(Some(response)) = delegation_control::wait_input(input, context.cycle_id(), &snapshot, bootstrap_root) {
+                if let Some(response) = delegation_control::wait_input(input, context.cycle_id(), &snapshot, bootstrap_root)? {
                     return Ok(response);
                 }
                 if relevant_bash_post {
@@ -2931,7 +2976,9 @@ fn handle_project_response(
                     "Ody terminal association release could not be confirmed: {error}"
                 )));
             }
-            return Ok(response);
+            return if release_authority.is_some() {
+                project_documents::after_release(&root, context.database_path(), input, response)
+            } else { Ok(response) };
         }
         let delegated_view = match state.view() {
             CycleStateView::Active(attempt)

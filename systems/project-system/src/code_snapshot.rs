@@ -2,10 +2,88 @@
 
 use ody_application::services::code_change_evidence::SnapshotFile;
 use ody_domain::project_report::DevelopmentEvidencePathV1;
+use serde::Deserialize;
+use std::collections::BTreeSet;
 use std::error::Error;
 use std::fs;
 use std::io::Read;
 use std::path::{Component, Path};
+
+/// Intent applies to a file's first capture, never to a replacement of retained evidence.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CaptureIntent {
+    /// An existing file will be edited.
+    Modify,
+    /// A new file will be created.
+    Create,
+    /// An existing file will be removed.
+    Delete,
+}
+
+/// New capture input with an explicit existence expectation.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CaptureTarget {
+    /// Exact ProjectRoot-relative path; prefixes are never guessed or removed.
+    pub path: String,
+    /// Expected operation before the first edit.
+    pub intent: CaptureIntent,
+}
+
+/// Legacy path arrays remain valid for existing files; absence requires explicit create intent.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+pub enum CaptureRequest {
+    /// An existing file to modify.
+    Existing(String),
+    /// A file with explicit intent.
+    Intended(CaptureTarget),
+}
+
+impl CaptureRequest {
+    /// Returns the supplied path without rewriting it.
+    pub fn path(&self) -> &str {
+        match self {
+            Self::Existing(path) => path,
+            Self::Intended(target) => &target.path,
+        }
+    }
+}
+
+/// Checks first-capture intent while preserving exact first bytes on repeated/followup requests.
+/// No canonical record is written unless the entire request succeeds.
+pub fn capture_before(
+    root: &Path,
+    requests: &[CaptureRequest],
+    retained: &[SnapshotFile],
+) -> Result<Vec<SnapshotFile>, Box<dyn Error + Send + Sync>> {
+    if requests.is_empty() {
+        return Err("capture에는 파일이 하나 이상 필요합니다".into());
+    }
+    let mut seen = BTreeSet::new();
+    requests.iter().map(|request| {
+        let path = request.path();
+        DevelopmentEvidencePathV1::new(path.to_owned())?;
+        if !seen.insert(path) {
+            return Err(format!("중복 캡처 경로: {path}").into());
+        }
+        if let Some(first) = retained.iter().find(|file| file.path == path) {
+            return Ok(first.clone());
+        }
+        let file = capture(root, &[path.to_owned()])?.remove(0);
+        let create = matches!(request, CaptureRequest::Intended(CaptureTarget { intent: CaptureIntent::Create, .. }));
+        if create == file.bytes_hex.is_some() {
+            return Err(format!(
+                "캡처 의도가 파일 상태와 다릅니다: ProjectRoot={}, path={path}, resolved={}, exists={}; {}",
+                root.display(), root.join(path).display(), file.bytes_hex.is_some(),
+                if create { "create는 파일 부재를 요구합니다; 기존 파일에는 modify/delete를 사용하세요" }
+                else { "modify/delete는 기존 파일을 요구합니다; ProjectRoot 상대 경로를 확인하거나 새 파일에 명시적으로 {path,intent:create}를 사용하세요" },
+            ).into());
+        }
+        Ok(file)
+    }).collect()
+}
 
 /// Reads exact bytes within ProjectRoot, including explicit absence for new/deleted files.
 pub fn capture(

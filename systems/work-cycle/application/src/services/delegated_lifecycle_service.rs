@@ -1529,6 +1529,10 @@ fn validate_records_uncached(
             super::code_change_evidence::validate_record(record, &records[..position])
                 .map_err(|_| DelegatedLifecycleError::PersistedLifecycleInvalid("유효하지 않은 프로그램 생성 코드 근거입니다"))?;
         }
+        if super::selective_verification::managed::execution::is_record(record) {
+            super::selective_verification::managed::execution::validate_record(record, &records[..position])
+                .map_err(|_| DelegatedLifecycleError::PersistedLifecycleInvalid("잘못된 관리형 검증 실행입니다"))?;
+        }
         if super::runtime_recovery_service::decode(record)
             .map_err(|error| DelegatedLifecycleError::PersistedLifecycleInvalid(error.0))?
             .is_some()
@@ -2431,7 +2435,7 @@ pub(crate) fn validate_accepted_stage9_reporter(
             "accepted Stage 8 judgment has no replayed exact raw return",
         ))?;
     let stage8_outcome =
-        validate_typed_stage8_judgment(stage8_result, stage8_action.kind(), stage8_action.next())?;
+        validate_typed_stage8_judgment(stage8_result, stage8_action.kind(), stage8_action.next(), records)?;
     if stage8_outcome != Stage8CheckMatrixOutcome::Pass {
         return Err(DelegatedLifecycleError::PersistedLifecycleInvalid(
             "accepted Stage 9 reporter does not descend from an exact Stage 8 PASS matrix",
@@ -3478,7 +3482,7 @@ pub(crate) fn validate_typed_judgment_with_evidence(
     if injection.attempt().stage() != CanonicalStage::Verification {
         return Ok(());
     }
-    validate_prospective_stage8_judgment(result, kind, next)
+    validate_prospective_stage8_judgment(result, kind, next, records)
 }
 
 fn validate_future_report_evidence_judgment(
@@ -3924,9 +3928,10 @@ fn validate_typed_stage8_judgment(
     result: &ResultReceivedUnjudged,
     kind: JudgmentKind,
     next: NextDecision,
+    records: &[StoredCanonicalSource],
 ) -> DelegatedLifecycleResult<Stage8CheckMatrixOutcome> {
-    let matrix = super::selective_verification::validate_return(
-        result.bound().reservation().injection(), result.exact_payload()).map_err(|_| {
+    let matrix = super::selective_verification::validate_return_with_records(
+        result.bound().reservation().injection(), result.exact_payload(), records).map_err(|_| {
         DelegatedLifecycleError::LifecycleConflict(
             "Stage 8 judgment requires the exact declared check matrix",
         )
@@ -3944,6 +3949,7 @@ fn validate_prospective_stage8_judgment(
     result: &ResultReceivedUnjudged,
     kind: JudgmentKind,
     next: NextDecision,
+    records: &[StoredCanonicalSource],
 ) -> DelegatedLifecycleResult<()> {
     let retry = kind == JudgmentKind::RetryTest && next == NextDecision::RetryCurrent;
     let injection = result.bound().reservation().injection();
@@ -3956,7 +3962,7 @@ fn validate_prospective_stage8_judgment(
             ))
         };
     }
-    let Ok(matrix) = super::selective_verification::validate_return(injection, result.exact_payload()) else {
+    let Ok(matrix) = super::selective_verification::validate_return_with_records(injection, result.exact_payload(), records) else {
         return if retry {
             Ok(())
         } else {
@@ -3978,6 +3984,7 @@ fn validate_persisted_typed_judgment_mutation(
     result: &ResultReceivedUnjudged,
     kind: JudgmentKind,
     next: NextDecision,
+    records: &[StoredCanonicalSource],
 ) -> DelegatedLifecycleResult<()> {
     let injection = result.bound().reservation().injection();
     let stage = injection.attempt().stage();
@@ -3997,7 +4004,7 @@ fn validate_persisted_typed_judgment_mutation(
         let injection = result.bound().reservation().injection();
         if !injection.declares_stage8_check_matrix_contract()
             || !matches!(
-                result.stage8_check_matrix().map(|matrix| matrix.outcome()),
+                super::selective_verification::validate_return_with_records(injection, result.exact_payload(), records).map(|matrix| matrix.outcome()),
                 Ok(Stage8CheckMatrixOutcome::Fail)
             )
         {
@@ -4007,7 +4014,7 @@ fn validate_persisted_typed_judgment_mutation(
         }
         return Ok(());
     }
-    validate_prospective_stage8_judgment(result, kind, next)
+    validate_prospective_stage8_judgment(result, kind, next, records)
 }
 
 const fn prospective_stage8_pair_is_valid(
@@ -4557,7 +4564,7 @@ fn validate_persisted_delegated_judgment(
     if delegated_stage == CanonicalStage::Verification
         || delegated_stage == CanonicalStage::ReportClose
     {
-        validate_persisted_typed_judgment_mutation(result, action.kind(), action.next()).map_err(
+        validate_persisted_typed_judgment_mutation(result, action.kind(), action.next(), prior).map_err(
             |_| {
                 DelegatedLifecycleError::PersistedLifecycleInvalid(
                     "typed delegated judgment does not match its exact result contract",

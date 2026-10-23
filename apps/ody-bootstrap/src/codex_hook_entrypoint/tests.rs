@@ -2,7 +2,9 @@ use std::fs;
 mod activity_trace;
 mod app_server_trace;
 mod case1;
+mod case2;
 mod case4_maintenance;
+mod case5;
 mod case12;
 mod case13;
 mod case14;
@@ -5356,6 +5358,15 @@ fn seed_report_fixture_with_start_order(parent: &Path, stage8_outcome: Option<&s
     stop_at_stage8_binding: bool, stop_before_stage8_dispatch: bool, code_mode: u8,
     early_start_stage: Option<CanonicalStage>,
 ) -> WaitingRecoveryFixture {
+    seed_report_fixture_with_verification(parent, stage8_outcome, stop_at_stage8_binding,
+        stop_before_stage8_dispatch, code_mode, early_start_stage, None)
+}
+
+fn seed_report_fixture_with_verification(parent: &Path, stage8_outcome: Option<&str>,
+    stop_at_stage8_binding: bool, stop_before_stage8_dispatch: bool, code_mode: u8,
+    early_start_stage: Option<CanonicalStage>,
+    verification: Option<&dyn Fn(&Path) -> String>,
+) -> WaitingRecoveryFixture {
     let fixture =
         seed_stage4_recovery_fixture(parent, Stage4RecoveryPhase::AwaitingInjection, None);
     let (records, mut state) = c18_snapshot(&fixture.canonical);
@@ -5387,6 +5398,7 @@ fn seed_report_fixture_with_start_order(parent: &Path, stage8_outcome: Option<&s
                 else { STAGE_CODE_CHANGE_SET_OUTPUT_CONTRACT }
             }
             CanonicalStage::Review => STAGE_REVIEW_FINDING_SET_OUTPUT_CONTRACT,
+            CanonicalStage::Verification if verification.is_some() => ody_domain::canonical_delegation::STAGE8_SELECTIVE_CHECK_MATRIX_OUTPUT_CONTRACT,
             CanonicalStage::Verification => STAGE8_CHECK_MATRIX_OUTPUT_CONTRACT,
             _ => unreachable!(),
         };
@@ -5413,6 +5425,13 @@ fn seed_report_fixture_with_start_order(parent: &Path, stage8_outcome: Option<&s
                 &correction_source,
             )
             .unwrap()
+        } else if stage == CanonicalStage::Verification && verification.is_some() {
+            let raw = verification.unwrap()(&fixture.project_root);
+            let captured = ody_project_system::verification_inputs::prepare_request(&raw, &fixture.project_root).unwrap();
+            let (prefix, _) = c18_snapshot(&fixture.canonical);
+            ody_application::services::selective_verification::prepare(&captured, &prefix,
+                ody_domain::canonical_delegation::DelegatedAttempt::from_active(state).unwrap(),
+                "session-old", "turn-stage4-owner").unwrap()
         } else if stage == CanonicalStage::Verification {
             serde_json::json!({"verification_evidence_files":["execution/terminal.stdout", "execution/result.json"]})
                 .to_string()

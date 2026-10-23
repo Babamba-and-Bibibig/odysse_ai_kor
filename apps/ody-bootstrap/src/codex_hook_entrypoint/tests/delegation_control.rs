@@ -145,7 +145,9 @@ fn case1_wait_input_late_confirmation_and_lower_policy_use_actual_consumption() 
     let mut post = first;
     post["hook_event_name"] = json!("PostToolUse");
     post["tool_input"] = proposed;
-    post["tool_response"] = json!({"timed_out":false,"message":"Wait interrupted by new input."});
+    // This fixture tests actual receive-window consumption, not worker state.
+    // User-input recovery and its real host observation are covered by Case3.
+    post["tool_response"] = json!({"timed_out":true,"message":"Wait timed out."});
     activity_trace::c13_hook(&fixture, post);
     let confirmed = activity_trace::c13_hook(&fixture, case1_wait(json!({"timeout_ms":10_000}), "host-confirmed-next"));
     assert_eq!(confirmed["hookSpecificOutput"]["updatedInput"]["timeout_ms"], 3_600_000);

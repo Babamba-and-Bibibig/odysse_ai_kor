@@ -957,7 +957,7 @@ fn validate_intervening_control_rows(
             | PersistedControlKind::PreCompact
             | PersistedControlKind::PostCompact
             | PersistedControlKind::PostJudgmentRecovery => {}
-            PersistedControlKind::CodeChangeEvidence
+            PersistedControlKind::VerificationExecution | PersistedControlKind::CodeChangeEvidence
             | PersistedControlKind::CycleAuthority | PersistedControlKind::Interruption => {
                 return Err(CloseStreamValidationError::InvalidInterveningControl);
             }

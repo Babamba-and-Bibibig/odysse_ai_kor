@@ -1,0 +1,700 @@
+//! V2 uses program-captured inputs in the canonical injection and typed execution receipts.
+//! Filesystem and process operations belong to the outer adapter; replay never reads today's disk.
+
+use super::*;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// State-neutral, immutable per-check execution facts in the existing canonical stream.
+pub mod execution;
+
+/// Fresh caller input, containing dependency definitions and decisions, never caller hashes.
+pub const REQUEST_SCHEMA: &str = "ody.stage8-work-request.v2";
+/// Stored program-produced instruction.
+pub const PLAN_SCHEMA: &str = "ody.stage8-work-plan.v2";
+
+/// One deterministic input definition. Locations used only for display are deliberately absent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Dependency {
+    /// Stable identity within this check or frozen group.
+    pub id: String,
+    /// Actual bytes selected by the adapter.
+    pub source: InputSource,
+}
+
+/// Supported, explicit input scopes; arbitrary scripts cannot supply their own digest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum InputSource {
+    /// Exact file, optionally retaining absence as a distinct value.
+    File {
+        /// ProjectRoot-relative file.
+        path: String,
+        /// Whether absence is an explicit input value.
+        allow_missing: bool,
+    },
+    /// Unique exact delimiter lines; start/end line numbers are not input identities.
+    Section {
+        /// ProjectRoot-relative UTF-8 file.
+        path: String,
+        /// Unique exact opening line.
+        begin: String,
+        /// Unique exact closing line.
+        end: String,
+    },
+    /// Sorted file manifest with explicit, versioned relative exclusions.
+    Tree {
+        /// ProjectRoot-relative directory.
+        path: String,
+        /// Explicit output exclusions relative to this directory.
+        exclude: Vec<String>,
+    },
+}
+
+/// Exact command and its complete explicit environment. The runner does not use a shell.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Command {
+    /// Absolute tool path or ProjectRoot-relative program path; no PATH lookup.
+    pub program: String,
+    /// Literal argv, preserving empty arguments and boundaries.
+    pub args: Vec<String>,
+    /// ProjectRoot-relative working directory, with `.` for the root.
+    pub cwd: String,
+    /// Explicit environment; no ambient environment is inherited by the command.
+    pub environment: BTreeMap<String, String>,
+}
+
+/// Semantic definition reviewed by the root; file contents are captured separately.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckDefinition {
+    /// Stable required check ID.
+    pub id: String,
+    /// Approved acceptance condition.
+    pub acceptance: String,
+    /// Complete local inputs, including implementation, helpers, fixtures and configuration.
+    pub dependencies: Vec<Dependency>,
+    /// Actual command, included in input identity.
+    pub command: Command,
+    /// External-state-dependent checks must execute in the current attempt.
+    pub environment_sensitive: bool,
+}
+
+/// Complete required definitions. Changing bytes does not require changing this declaration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Definition {
+    /// Definition format version, currently one.
+    pub version: u32,
+    /// Whole-attempt source, envelope and binary input definitions.
+    pub frozen: BTreeMap<String, Vec<Dependency>>,
+    /// All approved required checks, including adopted and unrun checks.
+    pub checks: Vec<CheckDefinition>,
+}
+
+/// Program observations; the production dispatch adapter always constructs these afresh.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Snapshot {
+    /// Whole-attempt group digests.
+    pub frozen: Vec<Input>,
+    /// Per-check dependencies, command and executable digests.
+    pub checks: BTreeMap<String, Vec<Input>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Selection {
+    id: String,
+    action: Action,
+    reason: String,
+    reviewed_changes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rerun_request: Option<SourceRef>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Request {
+    schema: String,
+    current_task: String,
+    change_summary: String,
+    definition: Definition,
+    selections: Vec<Selection>,
+    execution_order: Vec<String>,
+    #[serde(default)]
+    verification_evidence_files: Vec<String>,
+    #[serde(default)]
+    runtime_paths: Option<RuntimePaths>,
+}
+
+/// Immutable definition and actual captured values carried by the existing injection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManagedPlan {
+    /// Reviewed input and command definition.
+    pub definition: Definition,
+    /// Actual program observation at dispatch.
+    pub snapshot: Snapshot,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    rerun_requests: BTreeMap<String, SourceRef>,
+}
+
+/// Identifies the selected version without interpreting legacy/free-form work.
+pub fn is_managed(text: &str) -> bool {
+    serde_json::from_str::<Value>(text)
+        .ok()
+        .is_some_and(|v| matches!(v["schema"].as_str(), Some(REQUEST_SCHEMA | PLAN_SCHEMA)))
+}
+
+/// Extracts only a fresh definition, rejecting supplied snapshots/hashes and old bound plans.
+pub fn request_definition(text: &str) -> Result<Option<Definition>> {
+    if !is_managed(text) {
+        return Ok(None);
+    }
+    let request: Request = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    require(request.schema == REQUEST_SCHEMA, "저장된 계획이 아닌 새 v2 요청을 제출하세요")?;
+    validate_definition(&request.definition)?;
+    Ok(Some(request.definition))
+}
+
+/// Compiles a fresh caller request with values supplied by the filesystem adapter.
+pub fn capture_request(text: &str, snapshot: Snapshot) -> Result<String> {
+    let request: Request = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    require(request.schema == REQUEST_SCHEMA, "새 관리형 요청이 필요합니다")?;
+    validate_snapshot(&request.definition, &snapshot)?;
+    let ids = request.selections.iter().map(|s| &s.id).collect::<BTreeSet<_>>();
+    require(
+        ids.len() == request.selections.len()
+            && ids == request.definition.checks.iter().map(|c| &c.id).collect(),
+        "selections에는 모든 필수 검사가 정확히 한 번씩 있어야 합니다",
+    )?;
+    let checks = request
+        .definition
+        .checks
+        .iter()
+        .map(|definition| {
+            let selection = request.selections.iter().find(|s| s.id == definition.id).unwrap();
+            Check {
+                id: definition.id.clone(),
+                acceptance: definition.acceptance.clone(),
+                inputs: snapshot.checks[&definition.id].clone(),
+                environment_sensitive: definition.environment_sensitive,
+                action: selection.action.clone(),
+                reason: selection.reason.clone(),
+                reviewed_changes: selection.reviewed_changes.clone(),
+            }
+        })
+        .collect();
+    let work = Work {
+        schema: REQUEST_SCHEMA.into(),
+        current_task: request.current_task,
+        change_summary: request.change_summary,
+        frozen_inputs: snapshot.frozen.clone(),
+        checks,
+        execution_order: request.execution_order,
+        verification_evidence_files: request.verification_evidence_files,
+        runtime_paths: request.runtime_paths,
+        binding: None,
+        managed: Some(ManagedPlan {
+            definition: request.definition,
+            snapshot,
+            rerun_requests: request
+                .selections
+                .into_iter()
+                .filter_map(|s| s.rerun_request.map(|r| (s.id, r)))
+                .collect(),
+        }),
+    };
+    let mut work = work;
+    for check in &work.checks {
+        for path in execution::output_names(&check.id) {
+            if !work.verification_evidence_files.contains(&path) {
+                work.verification_evidence_files.push(path);
+            }
+        }
+    }
+    shape(&work)?;
+    serde_json::to_string(&work).map_err(|e| e.to_string())
+}
+
+/// Validates declarations without inferring semantic dependencies from code.
+pub fn validate_definition(definition: &Definition) -> Result<()> {
+    require(
+        definition.version == 1 && !definition.checks.is_empty(),
+        "잘못된 검증 정의입니다",
+    )?;
+    require(
+        definition.frozen.keys().map(String::as_str).collect::<BTreeSet<_>>()
+            == BTreeSet::from(["binary", "envelope", "source"]),
+        "전체 입력 고정에는 source/envelope/binary가 필요합니다",
+    )?;
+    let validate_dependencies = |dependencies: &[Dependency]| -> Result<()> {
+        require(!dependencies.is_empty(), "입력 정의는 비어 있으면 안 됩니다")?;
+        let mut ids = BTreeSet::new();
+        for dependency in dependencies {
+            require(
+                nonblank(&dependency.id) && ids.insert(&dependency.id),
+                "의존성 ID가 중복됐거나 비어 있습니다",
+            )?;
+            let path = match &dependency.source {
+                InputSource::File { path, .. } | InputSource::Tree { path, .. } => path,
+                InputSource::Section { path, begin, end } => {
+                    require(
+                        nonblank(begin)
+                            && nonblank(end)
+                            && begin != end
+                            && !begin.contains(['\r', '\n'])
+                            && !end.contains(['\r', '\n']),
+                        "구간 구분선은 서로 다른 정확한 줄이어야 합니다",
+                    )?;
+                    path
+                }
+            };
+            require(nonblank(path), "의존성 경로가 비어 있습니다")?;
+        }
+        Ok(())
+    };
+    for dependencies in definition.frozen.values() {
+        validate_dependencies(dependencies)?;
+    }
+    require(
+        definition.frozen["source"]
+            .iter()
+            .any(|d| matches!(&d.source, InputSource::Tree { path, .. } if path == ".")),
+        "source 고정에는 출력 제외를 명시한 전체 ProjectRoot 트리가 포함돼야 합니다",
+    )?;
+    let mut ids = BTreeSet::new();
+    for check in &definition.checks {
+        require(
+            check.id != execution::RESULT_CHECK
+                && nonblank(&check.id)
+                && check.id.trim() == check.id
+                && !check.id.chars().any(char::is_control)
+                && ids.insert(&check.id)
+                && nonblank(&check.acceptance),
+            "필수 검사 ID 또는 수용 조건이 잘못됐습니다",
+        )?;
+        validate_dependencies(&check.dependencies)?;
+        require(
+            nonblank(&check.command.program)
+                && nonblank(&check.command.cwd)
+                && check.command.args.iter().all(|a| !a.contains('\0'))
+                && check
+                    .command
+                    .environment
+                    .iter()
+                    .all(|(k, v)| nonblank(k) && !k.contains('=') && !v.contains('\0')),
+            "리터럴 명령/환경이 잘못됐습니다",
+        )?;
+    }
+    Ok(())
+}
+
+/// Checks the correspondence of machine observations and the fixed definition.
+pub fn validate_snapshot(definition: &Definition, snapshot: &Snapshot) -> Result<()> {
+    validate_definition(definition)?;
+    require(
+        inputs_valid(&snapshot.frozen)
+            && snapshot.frozen.len() == 3
+            && snapshot.frozen.iter().map(|i| i.key.as_str()).collect::<BTreeSet<_>>()
+                == BTreeSet::from(["source", "envelope", "binary"]),
+        "전체 입력 스냅샷이 잘못됐습니다",
+    )?;
+    require(
+        snapshot.checks.keys().collect::<BTreeSet<_>>()
+            == definition.checks.iter().map(|c| &c.id).collect(),
+        "스냅샷의 필수 검사 목록이 다릅니다",
+    )?;
+    for check in &definition.checks {
+        let inputs = &snapshot.checks[&check.id];
+        let expected = check
+            .dependencies
+            .iter()
+            .map(|d| format!("dependency:{}", d.id))
+            .chain(["command".into(), "executable".into()])
+            .collect::<BTreeSet<_>>();
+        require(
+            inputs_valid(inputs)
+                && inputs.iter().map(|i| i.key.clone()).collect::<BTreeSet<_>>() == expected,
+            "스냅샷의 의존성 목록이 다릅니다",
+        )?;
+    }
+    Ok(())
+}
+
+pub(super) fn validate_plan(work: &Work) -> Result<()> {
+    let v2 = matches!(work.schema.as_str(), REQUEST_SCHEMA | PLAN_SCHEMA);
+    require(v2 == work.managed.is_some(), "v1/v2 입력 계약과 캡처된 자료가 다릅니다")?;
+    let Some(managed) = &work.managed else { return Ok(()) };
+    validate_snapshot(&managed.definition, &managed.snapshot)?;
+    require(
+        same_inputs(&work.frozen_inputs, &managed.snapshot.frozen)
+            && work.checks.len() == managed.definition.checks.len(),
+        "관리형 계획이 캡처된 입력과 다릅니다",
+    )?;
+    for check in &work.checks {
+        let d = managed
+            .definition
+            .checks
+            .iter()
+            .find(|d| d.id == check.id)
+            .ok_or("알 수 없는 관리형 검사입니다")?;
+        require(
+            check.acceptance == d.acceptance
+                && check.environment_sensitive == d.environment_sensitive
+                && same_inputs(&check.inputs, &managed.snapshot.checks[&check.id]),
+            "관리형 검사가 캡처된 정의와 다릅니다",
+        )?;
+    }
+    require(
+        managed
+            .rerun_requests
+            .keys()
+            .all(|id| work.checks.iter().any(|c| &c.id == id && c.action == Action::Execute)),
+        "재실행 요청이 실행 대상으로 선택된 검사를 가리키지 않습니다",
+    )
+}
+
+/// Whether this cycle has selected the managed contract; a later input cannot downgrade it.
+pub fn selected(records: &[StoredCanonicalSource]) -> bool {
+    records.iter().any(|r| {
+        r.source().kind() == CanonicalSourceKind::InjectionBundle
+            && CompleteDelegatedInjection::decode(r.source().payload())
+                .ok()
+                .is_some_and(|i| is_managed(i.stage_work_input()))
+    })
+}
+
+/// Reads the fixed definition from the current stored instruction.
+pub fn definition(injection: &CompleteDelegatedInjection) -> Result<Option<Definition>> {
+    Ok(plan(injection)?.and_then(|w| w.managed.map(|m| m.definition)))
+}
+
+/// Rechecks a current program observation before or after a command.
+pub fn matches_snapshot(injection: &CompleteDelegatedInjection, current: &Snapshot) -> Result<()> {
+    let work = plan(injection)?.ok_or("관리형 계획이 없습니다")?;
+    let managed = work.managed.as_ref().ok_or("관리형 계획이 없습니다")?;
+    validate_snapshot(&managed.definition, current)?;
+    require(
+        managed.snapshot == *current,
+        "전체 입력 또는 검사 입력이 바뀌었습니다; 새로 검증된 시도를 사용하세요",
+    )
+}
+
+fn candidate(
+    work: &Work,
+    check: &Check,
+    records: &[StoredCanonicalSource],
+) -> Result<Option<SourceRef>> {
+    for record in records
+        .iter()
+        .rev()
+        .filter(|r| followup::is_return(r) && r.source().stage() == CanonicalStage::Verification)
+    {
+        let Ok(injection) = return_injection(records, record) else { continue };
+        let Ok(Some(original)) = plan(&injection) else { continue };
+        if original.managed.is_none() {
+            continue;
+        }
+        let Ok(matrix) = injection.decode_stage8_check_matrix_return(record.source().payload())
+        else {
+            continue;
+        };
+        if execution::validate_matrix_receipts(&injection, &matrix, records).is_err()
+            || no_later_execution_failure(records, record.order().get(), &check.id).is_err()
+        {
+            continue;
+        }
+        // The probe discovers evidence even when AI omitted its review list. It never approves
+        // that missing semantic review: actual adoption still uses validate_adoptions unchanged.
+        let reference = SourceRef::of(record);
+        let mut probe = work.clone();
+        for item in &mut probe.checks {
+            item.action = if item.id == check.id {
+                Action::Adopt { source: reference.clone() }
+            } else {
+                Action::Undetermined
+            };
+            item.reviewed_changes = changes(records, record.order().get());
+        }
+        if validate_adoptions(&probe, records).is_ok() {
+            return Ok(Some(reference));
+        }
+    }
+    Ok(None)
+}
+
+// An actual failed/uncertain process is evidence even when the worker was interrupted
+// before composing its return. Return formatting must never hide that later observation.
+fn no_later_execution_failure(
+    records: &[StoredCanonicalSource],
+    after: u64,
+    check: &str,
+) -> Result<()> {
+    for record in records.iter().filter(|r| r.order().get() > after && execution::is_record(r)) {
+        let receipt = execution::decode(record)?;
+        if receipt.check_id != check {
+            continue;
+        }
+        if let execution::Event::Finished { exit_code, after, error, .. } = receipt.event {
+            let owner = records
+                .iter()
+                .find(|r| r.source().record_id() == receipt.injection_record_id)
+                .ok_or("이후 실행의 소유자가 없습니다")?;
+            let instruction = CompleteDelegatedInjection::decode(owner.source().payload())
+                .map_err(|e| e.to_string())?;
+            require(
+                exit_code == Some(0)
+                    && error.is_none()
+                    && after
+                        .as_ref()
+                        .is_some_and(|snapshot| matches_snapshot(&instruction, snapshot).is_ok()),
+                "이후 실제 실행이 실패했거나 유효한 고정 입력이 없습니다; 이전 PASS로 이를 가릴 수 없습니다",
+            )?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn validate_selection(work: &Work, records: &[StoredCanonicalSource]) -> Result<()> {
+    let Some(managed) = &work.managed else {
+        return require(
+            !selected(records),
+            "이 싸이클은 관리형 검증을 선택했습니다; 기존 입력으로 해제할 수 없습니다",
+        );
+    };
+    let approval = latest(records, CanonicalSourceKind::UserApproval)?;
+    for record in
+        records.iter().rev().filter(|r| r.source().kind() == CanonicalSourceKind::InjectionBundle)
+    {
+        let injection = CompleteDelegatedInjection::decode(record.source().payload())
+            .map_err(|e| e.to_string())?;
+        if injection.approval_evidence_record_id() != approval.source().record_id() {
+            continue;
+        }
+        let Some(previous) = plan(&injection)?.and_then(|w| w.managed) else { continue };
+        let started = records.iter().any(|r| {
+            r.source()
+                .related_source_record_ids()
+                .first()
+                .is_some_and(|id| id == record.source().record_id())
+                && (followup::is_return(r)
+                    || execution::is_record(r)
+                    || matches!(r.action(), Some(PersistedCycleAction::DelegatedDispatch(a))
+                    if a.boundary().phase() == DelegatedDispatchPhase::PreToolUse))
+        });
+        if started {
+            require(
+                previous.definition == managed.definition,
+                "실행된 의존성/명령 정의는 고정됩니다(현재 승인 기준); 실제 정의 변경은 승인 계획에서 검토하세요",
+            )?;
+            break;
+        }
+    }
+    for check in &work.checks {
+        if let Some(run) = execution::unresolved(records, &check.id)? {
+            return Err(format!(
+                "검사 {}에 미확정 실행 {run}이 있습니다; 채택하거나 재실행하지 말고 조사하세요",
+                check.id
+            ));
+        }
+        if let Action::Adopt { source: reference } = &check.action {
+            let origin = source(records, reference)?;
+            let injection = return_injection(records, origin)?;
+            require(
+                definition(&injection)?.is_some(),
+                "캡처된 정의가 없는 과거 해시는 v2 PASS로 인증할 수 없습니다",
+            )?;
+            let matrix = injection
+                .decode_stage8_check_matrix_return(origin.source().payload())
+                .map_err(|e| e.to_string())?;
+            execution::validate_matrix_receipts(&injection, &matrix, records)?;
+            no_later_execution_failure(records, origin.order().get(), &check.id)?;
+        }
+        if check.action != Action::Execute {
+            continue;
+        }
+        let forced = managed.rerun_requests.get(&check.id);
+        if let Some(reference) = forced {
+            let request = source(records, reference)?;
+            require(
+                request.source().kind() == CanonicalSourceKind::UserBoundary
+                    && request.source().role() == CanonicalRole::User,
+                "명시적 재실행은 루트가 해석한 실제 사용자 요청을 참조해야 합니다",
+            )?;
+            for prior in records.iter().filter(|r| execution::is_record(r)) {
+                let receipt = execution::decode(prior)?;
+                if receipt.check_id != check.id
+                    || !matches!(receipt.event, execution::Event::Reserved { .. })
+                {
+                    continue;
+                }
+                let owner = records
+                    .iter()
+                    .find(|r| r.source().record_id() == receipt.injection_record_id)
+                    .ok_or("실행 소유자가 없습니다")?;
+                let prior_injection = CompleteDelegatedInjection::decode(owner.source().payload())
+                    .map_err(|e| e.to_string())?;
+                if let Some(old) = plan(&prior_injection)?.and_then(|p| p.managed) {
+                    require(
+                        old.rerun_requests.get(&check.id) != Some(reference)
+                            || execution::status(records, &receipt.run_id)?.is_some_and(|run| {
+                                matches!(run.event, execution::Event::NotStarted { .. })
+                            }),
+                        "이 검사의 명시적 재실행 요청은 이미 소비됐습니다",
+                    )?;
+                }
+            }
+        }
+        if let Some(origin) = candidate(work, check, records)? {
+            require(
+                forced.is_some_and(|r| r.order > origin.order),
+                &format!(
+                    "검사 {}에 이미 재사용 가능한 PASS {}가 있습니다; 검토/채택하거나 새 명시적 사용자 재실행 요청을 참조하세요",
+                    check.id, origin.record_id
+                ),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Latest authority, input evidence, PASS validity and execution order before a new claim.
+pub fn allow_start(
+    injection: &CompleteDelegatedInjection,
+    records: &[StoredCanonicalSource],
+    check_id: &str,
+) -> Result<()> {
+    let work = plan(injection)?.ok_or("관리형 지시가 없습니다")?;
+    require(work.managed.is_some(), "관리형 실행에는 v2가 필요합니다")?;
+    let position = work
+        .execution_order
+        .iter()
+        .position(|id| id == check_id)
+        .ok_or("검사가 실행 대상으로 선택되지 않았습니다")?;
+    // Previously completed checks have already consumed their one-shot rerun references.
+    // Revalidate only the proposed start, retaining the complete required inventory.
+    let mut pending = work.clone();
+    for check in &mut pending.checks {
+        if check.id != check_id && check.action == Action::Execute {
+            check.action = Action::Undetermined;
+        }
+    }
+    pending.execution_order = vec![check_id.to_owned()];
+    pending.managed.as_mut().unwrap().rerun_requests.retain(|id, _| id == check_id);
+    super::validate_selection(&pending, records)?;
+    for id in &work.execution_order[..position] {
+        let previous = execution::status(records, &execution::run_id(injection, id))?
+            .ok_or("이전 필수 검사가 실행되지 않았습니다")?;
+        let execution::Event::Finished {
+            exit_code: Some(0), after: Some(after), error: None, ..
+        } = previous.event
+        else {
+            return Err(
+                "이전 검사 실패, 미실행 또는 미확정 상태입니다; 다음 검사를 시작하지 마세요"
+                    .into(),
+            );
+        };
+        matches_snapshot(injection, &after)?;
+    }
+    Ok(())
+}
+
+/// Compact review material; no historical instruction bodies are copied into a fresh request.
+pub fn review(text: &str, records: &[StoredCanonicalSource]) -> Result<Value> {
+    let work = decode(text)?.ok_or("관리형 캡처 요청이 없습니다")?;
+    let mut checks = Vec::new();
+    for check in &work.checks {
+        let origin = candidate(&work, check, records)?;
+        checks.push(json!({"id":check.id,"candidate":origin,"changes_to_review":origin.as_ref()
+            .map(|s| changes(records,s.order)),"unresolved_run":execution::unresolved(records,&check.id)?}));
+    }
+    Ok(json!({"schema":"ody.verification-review.v2","checks":checks}))
+}
+
+/// Serializes measured execution facts; callers provide only coverage and limitations prose.
+pub fn result(
+    injection: &CompleteDelegatedInjection,
+    records: &[StoredCanonicalSource],
+    scope: &str,
+    limitations: &str,
+) -> Result<String> {
+    require(nonblank(scope) && nonblank(limitations), "범위와 한계가 필요합니다")?;
+    let work = plan(injection)?.ok_or("관리형 계획이 없습니다")?;
+    require(work.managed.is_some(), "결과 조립기에는 관리형 검증이 필요합니다")?;
+    let mut rows = String::new();
+    let mut checks = Vec::new();
+    let mut artifacts = Vec::new();
+    let mut executed = Vec::new();
+    for check in &work.checks {
+        let observation = execution::status(records, &execution::run_id(injection, &check.id))?;
+        let observation_error = observation.as_ref().and_then(|receipt| match &receipt.event {
+            execution::Event::Finished { error, .. } => error.clone(),
+            _ => None,
+        });
+        let (state, basis, actual) = match (&check.action, observation) {
+            (Action::Adopt { source }, None) => (
+                "PASS",
+                json!({"kind":"adopted","source":source}),
+                format!("채택됨 {}", source.record_id),
+            ),
+            (
+                Action::Execute,
+                Some(execution::Receipt {
+                    event:
+                        execution::Event::Finished {
+                            exit_code, after, artifacts: outputs, error, ..
+                        },
+                    ..
+                }),
+            ) => {
+                require(
+                    error.is_none() || exit_code != Some(0),
+                    "정상 종료에 완전한 관측이 없습니다; 보존된 영수증을 조사하세요",
+                )?;
+                matches_snapshot(injection, &after.ok_or("최종 입력이 없습니다")?)?;
+                executed.push(check.id.clone());
+                artifacts.extend(outputs);
+                (
+                    if exit_code == Some(0) { "PASS" } else { "FAIL" },
+                    json!({"kind":"executed"}),
+                    format!("프로세스 종료: {exit_code:?}"),
+                )
+            }
+            (_, Some(execution::Receipt { event: execution::Event::NotStarted { error }, .. })) => {
+                ("UNRUN", json!({"kind":"unrun"}), format!("프로세스 생성이 이루어지지 않았습니다: {error}"))
+            }
+            (_, None) => ("UNRUN", json!({"kind":"unrun"}), "실행을 시작하지 않았습니다".into()),
+            _ => return Err(
+                "실행이 미확정이거나 지시와 다릅니다; 원래 실행을 조사하세요"
+                    .into(),
+            ),
+        };
+        rows.push_str(&format!("CHECK\t{}\t{state}\n", check.id));
+        let command = &work
+            .managed
+            .as_ref()
+            .unwrap()
+            .definition
+            .checks
+            .iter()
+            .find(|d| d.id == check.id)
+            .unwrap()
+            .command;
+        checks.push(json!({"id":check.id,"name":check.acceptance,"method":serde_json::to_string(command).map_err(|e|e.to_string())?,
+            "actual_result":actual,"basis":basis,"observation_error":observation_error}));
+    }
+    // Matrix row order is the required inventory; execution order is independently declared.
+    executed.sort_by_key(|id| work.execution_order.iter().position(|item| item == id));
+    let details = json!({"schema":"xavi.stage8-report-evidence.v1","scope":scope,"limitations":limitations,
+        "checks":checks,"artifacts":artifacts,"verification":{"schema":RESULT_SCHEMA,
+        "frozen_before":work.frozen_inputs,"frozen_after":work.frozen_inputs,"executed":executed}});
+    let payload = format!(
+        "{}\nXAVI_STAGE8_CHECK_MATRIX_V1\n{rows}XAVI_STAGE8_CHECK_MATRIX_END_V1\n{details}",
+        injection.delegated_return_correlation_line()
+    );
+    super::validate_return_with_records(injection, payload.as_bytes(), records)?;
+    Ok(payload)
+}

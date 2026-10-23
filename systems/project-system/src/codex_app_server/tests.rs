@@ -194,8 +194,6 @@ fn case15_approval_wait_requires_exact_parent_and_latest_active_turn() {
     assert!(select_interrupted_turn(&observed, "child", "parent", "turn").unwrap().is_none());
     for (pointer, replacement) in [
         ("/thread/status/type", json!("idle")),
-        ("/thread/status/activeFlags", json!([])),
-        ("/thread/status/activeFlags", json!(["waitingOnUserInput"])),
         ("/thread/turns/0/status", json!("completed")),
         ("/thread/turns/0/status", json!("interrupted")),
     ] {
@@ -214,4 +212,38 @@ fn case15_approval_wait_requires_exact_parent_and_latest_active_turn() {
     assert!(select(&later).unwrap().is_none());
     later["thread"]["turns"][1] = observed["thread"]["turns"][0].clone();
     assert!(select(&later).is_err());
+}
+
+#[test]
+fn case3_running_requires_exact_identity_latest_turn_and_active_status() {
+    let observed = json!({"thread":{"id":"child","parentThreadId":"parent",
+        "source":{"subAgent":{"thread_spawn":{"parent_thread_id":"parent"}}},
+        "status":{"type":"active","activeFlags":[]},
+        "turns":[{"id":"turn","status":"inProgress","items":[]}]}});
+    let select = |value: &Value| select_worker_turn(value, "child", "parent", "turn");
+    assert_eq!(select(&observed).unwrap(), Some(WorkerTurnObservation::Running));
+    for pointer in ["/thread/id", "/thread/parentThreadId",
+        "/thread/source/subAgent/thread_spawn/parent_thread_id", "/thread/turns/0/id"] {
+        let mut value = observed.clone();
+        *value.pointer_mut(pointer).unwrap() = json!("unrelated");
+        assert!(select(&value).is_err());
+    }
+    for (pointer, replacement) in [
+        ("/thread/status/type", json!("idle")),
+        ("/thread/turns/0/status", json!("completed")),
+        ("/thread/turns/0/status", json!("interrupted")),
+    ] {
+        let mut value = observed.clone();
+        *value.pointer_mut(pointer).unwrap() = replacement;
+        assert!(select(&value).unwrap().is_none());
+    }
+    let mut value = observed.clone();
+    value["thread"]["turns"].as_array_mut().unwrap()
+        .push(json!({"id":"later","status":"inProgress"}));
+    assert!(select(&value).unwrap().is_none());
+    value["thread"]["turns"][1] = observed["thread"]["turns"][0].clone();
+    assert!(select(&value).is_err());
+    let mut value = observed;
+    value["thread"]["status"]["activeFlags"] = json!(null);
+    assert!(select(&value).is_err());
 }

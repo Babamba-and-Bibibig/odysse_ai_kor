@@ -140,7 +140,9 @@ pub(crate) fn validate_protected_input(args: &[String], input: &[u8]) -> CliResu
             )?;
             if state.attempt().is_some_and(|a| a.stage() == CanonicalStage::Verification) {
                 let text = std::str::from_utf8(input)?;
-                selective_verification::preflight(text, &records[..order])?;
+                let authority = ControlBoundaryService::recovery_authority_from_snapshot(&records[..order])?;
+                let captured = ody_project_system::verification_inputs::prepare_request(text, Path::new(authority.repository_root()))?;
+                selective_verification::preflight(&captured, &records[..order])?;
             }
         }
     }
@@ -1083,7 +1085,9 @@ fn reserve_dispatch_with(
             stage7_work_input_for_new_reservation(&caller_stage_work_input, &correction_source)?
         }
     } else if attempt.stage() == CanonicalStage::Verification {
-        selective_verification::prepare(&caller_stage_work_input, prefix, attempt,
+        let captured = ody_project_system::verification_inputs::prepare_request(
+            &caller_stage_work_input, Path::new(authority.repository_root()))?;
+        selective_verification::prepare(&captured, prefix, attempt,
             authority.runtime_session_id(), &turn_id)?
     } else {
         caller_stage_work_input.clone()
@@ -1143,14 +1147,17 @@ fn reserve_dispatch_with(
             .ok_or("코드 근거의 ProjectRoot에 상위 BootstrapRoot가 없습니다")?;
         let executable = crate::project_context::current_executable()?;
         let capture = serde_json::json!([executable, "code-evidence", "capture", "--repo-root", root,
-            "--injection-record-id", record_id, "--input-json", "<JSON array of relative file paths>"]);
+            "--injection-record-id", record_id, "--input-json", "<JSON array of {path:ProjectRoot-relative,intent:modify|create|delete}>"]);
         let seal = serde_json::json!([executable, "code-evidence", "seal", "--repo-root", root,
             "--injection-record-id", record_id, "--input-json", "<JSON array of {path,reason,language} for all changed captured files>"]);
-        format!("{cautions}; 수정 전에 capture_argv={capture}를 사용하고 수정 후 seal_argv={seal}를 사용한다; \
-            이 정확한 Ody 명령을 cd/redirect/환경 변수 래퍼 없이 직접 실행한다; \
-            범위 훅은 이 공식 작업을 제품 명령과 별도로 검증한다; \
-            seal이 출력한 짧은 참조만 정확히 반환하고 끝에 줄바꿈이나 설명을 붙이지 않는다; \
-            후속 작업에서도 최초 before를 보존하고 누락 근거를 재작성하지 않는다")
+        format!("{cautions}; 편집 전 capture_argv={capture} 사용; 편집 후 seal_argv={seal} 사용; \
+            이 정확한 Ody 명령을 cd/리디렉션/환경 변수 래퍼 없이 직접 사용하세요; \
+            범위 훅은 이 공식 동작을 프로젝트 명령과 별도로 검증합니다; \
+            seal이 출력한 짧은 참조만 끝 줄바꿈이나 설명 없이 정확히 반환하세요; \
+            경로는 BootstrapRoot/project 기준입니다(project/ 접두사를 다시 붙이지 마세요); \
+            최초 캡처 시 modify/delete는 기존 파일을, create는 파일 부재를 요구합니다; \
+            편집 전에 반환된 resolved_path, exists와 최초 before의 sha256을 확인하세요; \
+            후속 작업에서도 최초 before를 보존하고 누락된 근거를 다시 만들지 마세요")
     } else { cautions };
     let cautions = if attempt.stage() == CanonicalStage::Review {
         let root = bootstrap_root.as_deref().or_else(|| Path::new(authority.repository_root()).parent())
@@ -1217,6 +1224,35 @@ fn reserve_dispatch_with(
     } else {
         cautions
     };
+    let cautions = if attempt.stage() == CanonicalStage::Verification
+        && selective_verification::managed::is_managed(&stage_work_input) {
+        let executable = crate::project_context::current_executable()?;
+        let root = bootstrap_root.as_deref().or_else(|| Path::new(authority.repository_root()).parent())
+            .ok_or("검증에 BootstrapRoot가 없습니다")?;
+        let run = serde_json::json!([executable,"verification","run","--repo-root",root,
+            "--injection-record-id",record_id,"--check-id","<selected check ID>"]);
+        let result = serde_json::json!([executable,"verification","result","--repo-root",root,
+            "--injection-record-id",record_id,"--scope","<observed coverage>","--limitations","<actual limitations>"]);
+        let status = serde_json::json!([executable,"verification","status","--repo-root",root,"--run-id","<returned run_id>"]);
+        format!("{cautions}; MANAGED V2: run_argv={run}; result_argv={result}; status_argv={status}; \
+            선택한 검사는 execution_order 순서대로 run_argv로만 실행하세요; 이 프로그램이 출력 부모 디렉터리를 만들고 원문 출력을 캡처합니다; \
+            내장 명령을 따로 실행하거나 프로그램 출력 파일을 준비/덮어쓰지 마세요; 반복 run 요청은 원래 상태를 반환합니다; \
+            예약/시작 여부가 미확정이면 같은 실행을 관측해야 하며 새 프로세스를 시작하면 안 됩니다; 첫 FAIL에서 중단하세요; \
+            result_argv는 최종 전체 입력을 캡처하고 정확히 상관된 반환을 생성합니다; 범위/한계 설명만 제공하세요")
+    } else if attempt.stage() == CanonicalStage::Verification {
+        let executable = crate::project_context::current_executable()?;
+        let root = bootstrap_root.as_deref().or_else(|| Path::new(authority.repository_root()).parent())
+            .ok_or("검증에 BootstrapRoot가 없습니다")?;
+        let result = serde_json::json!([executable,"verification","result","--repo-root",root,
+            "--injection-record-id",record_id,"--input-json","<ody.stage8-result-input.v1 JSON>"]);
+        format!("{cautions}; result_argv={result}; 검사를 재실행하지 말고 이 읽기 전용 명령으로 최종 반환을 조립하세요; \
+            입력 schema=ody.stage8-result-input.v1, scope/limitations=비어 있지 않은 문자열, \
+            checks=[{{id,state:PASS|FAIL|UNRUN,name,method,actual_result}}], artifacts=[정확히 선언된 근거 이름 또는 BootstrapRoot 상대 경로]; \
+            선택 v1에는 실제 관측의 verification={{frozen_before,frozen_after,executed}}도 필요합니다; \
+            관측하지 않은 입력을 계획된 해시로 대체하지 마세요; 프로그램이 상관관계와 직접 채택 출처를 복사하고, \
+            파일 해시를 계산하며 기존 반환 계약을 검증합니다; 출력 원문을 그대로 제출하세요; \
+            형식 오류는 입력 정정만 허용하며 새 실행이나 FAIL/UNRUN 대체를 허용하지 않습니다")
+    } else { cautions };
     let injection_input = CompleteDelegatedInjectionInput {
         cycle_id: cycle_id.to_owned(),
         dispatch_id: dispatch_id.to_owned(),

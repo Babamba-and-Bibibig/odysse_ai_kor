@@ -271,7 +271,17 @@ fn case15_unlinked_root_stop_waits_for_input_but_connected_questions_keep_work_a
         "hook_event_name":"PreToolUse", "tool_name":"collaborationwait_agent",
         "tool_use_id":"continue-wait-after-question", "tool_input":{"timeout_ms":300000},
     }));
-    assert_ne!(waiting["hookSpecificOutput"]["permissionDecision"], "deny", "{waiting}");
+    // This fixture has no native worker session. The real user prompt therefore records
+    // an unknown worker state; continued conversation must not authorize another wait.
+    assert_eq!(waiting["hookSpecificOutput"]["permissionDecision"], "deny", "{waiting}");
+    assert!(waiting["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap()
+        .contains("활성/승인 대기 상태"), "{waiting}");
+    let dialogue = c13_hook(&fixture, json!({
+        "session_id":"session-old", "turn_id":"received-status-question",
+        "hook_event_name":"PreToolUse", "tool_name":"request_user_input_async",
+        "tool_use_id":"question-after-unknown-worker", "tool_input":{"questions":[{"title":"진행 상태를 확인했습니다."}]},
+    }));
+    assert_ne!(dialogue["hookSpecificOutput"]["permissionDecision"], "deny", "{dialogue}");
     let stop = c13_hook(&fixture, json!({
         "session_id":"session-old", "turn_id":"received-status-question",
         "hook_event_name":"Stop", "stop_hook_active":true,

@@ -42,7 +42,7 @@ Stage 7에서 오케스트라가 승인한 수정 근거를 최소 변경으로 
 
 ## 프로그램이 보존하는 코드 근거
 
-- 새 V3 지시는 실제 cautions의 `capture_argv`로 수정할 제품 상대 경로를 **첫 수정 전에** 보존한다. 새 파일도 생성 전에 등록한다. 파일 전문·Base64·diff 생성 스크립트를 모델 본문으로 운반하지 않는다.
+- 새 V3 지시는 실제 cautions의 `capture_argv`에 `[{"path":"제품 상대 경로","intent":"modify"}]`를 **첫 수정 전에** 제공한다. 기존 파일은 modify/delete, 새 파일은 create로 명시한다. 경로 기준은 `BootstrapRoot/project`이며 `project/`를 다시 붙이지 않는다. 응답의 `resolved_path`·`exists`·최초 원본 `sha256`을 확인한다. 실제 패치·명시적 쓰기 대상에도 같은 담당·시도의 최초 before가 필요하다. 임의 스크립트 내부 쓰기는 자동 추적되지 않으므로 해당 파일도 미리 캡처한다. 파일 전문·Base64·diff 생성 스크립트를 모델 본문으로 운반하지 않는다.
 - 수정 뒤 `seal_argv`에 변경된 포착 파일별 `path`, `reason`, `language`만 제공한다. Ody가 최초 before와 실제 after에서 전체 diff를 계산하여 정식 근거에 저장한다. 같은 시도의 후속 capture는 최초 before를 덮지 않고 seal은 누적 변경을 계산한다.
 - seal이 출력한 상관관계 첫 줄·참조 헤더·JSON만 그대로 최종 반환한다. 큰 텍스트를 `exceeds-return-bound`로 제외하지 않는다. before 누락·동시 외부 변경·근거 오류는 숨기지 않고 원래 문제를 반환한다.
 - 루트/독립 검수는 `ody code-evidence read --repo-root <BootstrapRoot> --record-id <evidence_record_id>`로 목록·이유·해시를 확인하고 필요한 파일은 `--path`로 실제 hunk를 검토한다. 저장 성공은 의미 검토 통과가 아니다. 과거 V1/V2 지시의 반환 계약과 원문은 그대로 따른다.

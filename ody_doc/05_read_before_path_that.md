@@ -112,7 +112,7 @@ Ody DB의 현재·과거·종료 기록과 저장 원문은 두 모드 모두 �
 
 독립 작업 없이 식별된 담당의 결과만 기다릴 때는 [Delegation의 대기 규칙](../skills/ody_skills/SKILL.md#delegation)에 따라 native `collaboration.wait_agent`를 사용한다. 이 무변경 대기는 일반 60초 보고·짧은 대기 지침의 예외이며 실제 도구·명시적 사용자·상위 한도 안의 가장 긴 유용한 수신 창을 사용한다. 새 사실이 없으면 진행 메시지·추가 조회·중단·재시도·후속 지시 없이 기존 대기를 이어간다. 정상 승인 대기·실제 새 입력·결과·필수 checkpoint를 보존한다. timeout·침묵·직접 만든 감시기는 실패·재시도 권한이나 독립 작업이 아니다. 자체 명령은 같은 native session에서 완료까지 소비하고 outer yield를 내부 대기보다 길게 두며 필요한 stdin·EOF·live 검수를 처리한다. 감시 cell·파일/프로세스 조회·sleep·짧은 빈 poll을 독립 작업으로 만들지 않는다.
 
-`delegation_control::wait_input`은 일반 Bound 응답과 `product_effect::root_case_or_dialogue`의 조기 반환 모두에서 같은 검증을 소비한다. 현재 정식 root가 선택된 미수신 담당의 기존 AwaitExternalBoundary(Post/Return)를 기다리는 경우만 짧은 입력을 정규화한다. Stage3·일반모드·child/과거 root·검토/복구 필요·이미 긴 입력이나 비정상 입력은 바꾸지 않는다. 선택적 `.xavi/codex-hooks/wait-policy.json`의 `max_timeout_ms`는 더 낮은 호스트/사용자 상한이며 0 또는 잘못된 설정은 정규화를 끈다. 같은 root turn·상한의 이전 제안은 같은 call의 실제 정상 Post와 일치해야 후속 호출을 계속 변경한다. Post 부재·다른 인자·오류·알 수 없는 응답이면 후속 caller 입력을 보존한다. 동일 Pre 재전송·늦은 정상 Post·명시적으로 교정한 상한을 구분하고 원래 Pre·제안·실제 Post를 별도로 보존한다. 제안이나 오류는 승인·완료·중단·재실행권이 아니다. Bash rewrite 검증과 PermissionRequest·Stop·실제 반환 검토를 유지한다. 유한 만료는 여전히 호스트 모델을 재개하므로 대기 연장이나 지침만으로 재호출 제거·절감을 주장하지 않는다.
+`delegation_control::wait_input`은 일반 Bound 응답과 `product_effect::root_case_or_dialogue`의 조기 반환 모두에서 같은 검증을 소비한다. 현재 정식 root가 선택된 미수신 담당의 기존 AwaitExternalBoundary(Post/Return)를 기다리는 경우만 짧은 입력을 정규화한다. 정규화는 Stage3·일반모드·child/과거 root·이미 긴 입력이나 비정상 입력을 바꾸지 않는다. 현재 정식 root·반환 검토/복구 필요·실행별 상태 미확인 검사는 정규화보다 먼저 적용한다. 긴/비정상 입력이나 정규화 설정으로 상태 검사를 건너뛰지 않으며 일반 질문·Case 기록은 유지한다. 정규화 실패와 상태 확인 실패를 구분한다. 선택적 `.xavi/codex-hooks/wait-policy.json`의 `max_timeout_ms`는 더 낮은 호스트/사용자 상한이며 0 또는 잘못된 설정은 정규화를 끈다. 같은 root turn·상한의 이전 제안은 같은 call의 실제 정상 Post와 일치해야 후속 호출을 계속 변경한다. Post 부재·다른 인자·오류·알 수 없는 응답이면 후속 caller 입력을 보존한다. 동일 Pre 재전송·늦은 정상 Post·명시적으로 교정한 상한을 구분하고 원래 Pre·제안·실제 Post를 별도로 보존한다. 제안이나 오류는 승인·완료·중단·재실행권이 아니다. Bash rewrite 검증과 PermissionRequest·Stop·실제 반환 검토를 유지한다. 유한 만료는 여전히 호스트 모델을 재개하므로 대기 연장이나 지침만으로 재호출 제거·절감을 주장하지 않는다.
 
 `activity_trace/progress_report`→`handle_project`는 현재 정식 root에 새 canonical head 또는 미전달 실제 결과가 있을 때만 보고 문맥을 붙인다. 5분 구간은 빈도 제한이며 시간 경과만으로 생성하지 않는다. `progress_evidence`·`progress_scope`·`progress_delivery`로 의미 결과·같은 actor/turn/작업·원래 호출을 구분한다. 재전송을 먼저 제외한 뒤 같은 작업의 연속 변화를 읽어 `A → B → A`를 보존하고 다른 작업의 끼어든 결과는 영향을 주지 않는다. 불투명 native 알림/입력과 식별된 승인 요청은 원래 사건별 첫 관측을 유지한다. 확인된 Bash 구조화 결과에서 chunk·wall time·출력 토큰 metadata만 비교에서 제외하며 실제 출력·오류·native session·다른 도구·중첩 출력은 보존한다. 필터링된 body로 원래 hash를 재계산하거나 timeout·부모 문장·보고 영수증이 자신을 재보고하게 만들지 않는다. 조회 cursor는 stdout 성공 뒤에만 영수증에 기록한다. v1 원문·동일 구간 replay·비차단 lock·명시 unlock·현재 owner/head/비종료 재검증과 Block/Deny·과거 root/child 억제를 유지한다. 부가 보고 오류는 원래 제어 응답·Stage 표시·첫 줄·알림 억제를 바꾸지 않는다.
 
@@ -133,6 +133,12 @@ root Stage8 입력 안내와 실제 Test cautions는 `VERIFICATION_EVIDENCE_PATH
 <a id="guard-05-10"></a>
 
 ## 05-10. 필수 검사 실패와 보조 오류를 구분한다
+
+명시적 v2는 실제 파일/구간/트리·명령·환경·도구 신원을 산출하고 Adopt/Execute 모두에 현재 승인·직접 PASS·이후 FAIL·변경 검토를 적용한다. 줄번호나 AI 제출 해시로 실측을 대체하지 않는다. 전체 source/envelope/binary와 외부 상태 의존을 유지하며 실제 위임 Pre 뒤 같은 승인 아래 정의·필수 목록을 좁히거나 v1/자유형으로 보호를 해제하지 않는다. 실제 argv는 예약 전에 기존 범위 검사와 `classify_literal_command`→`product_effect_gate`를 통과해야 하며 Test의 `cargo fmt`·`clippy --fix` 같은 직접 수정은 허용하지 않는다.
+
+cycle/attempt/check의 새 예약 커밋 성공자만 시작한다. 재전달·경합·응답 유실은 기존 실행 조회로 처리하며 Started/PID·시간 경과는 현재 실행 중·종료·재실행 증거가 아니다. 실제 setup/spawn 실패만 NotStarted이고 늦은 관측은 원래 주입/binding/시도에 속한다. 모두 Adopt인 경우도 최종 전체 입력 관측과 실제 출력 해시가 필요하며 수락·현재 보기·next-operation·보고 replay가 같은 영수증을 검증한다. 관측 오류가 있는 exit 0은 PASS가 아니며 실제 비정상 종료의 FAIL·잔여 UNRUN과 남은 근거를 보존한다. 등록된 검사 프로그램의 계약이지 임의 프로그램 내부나 외부 도구 전체의 sandbox가 아니다.
+
+기존·선택 v1의 `verification result --input-json`은 현재 Stage8 담당·정확한 주입과 엄격한 관측을 검증하고 correlation/basis/직접 채택 출처는 저장 지시에서, 경로/hash는 선언된 일반 파일 바이트에서 조립한다. 미선언·중복·symlink·기존 로그 변조를 거절하며 기존 validator와 최초/후속 FAIL·잔여 UNRUN을 출력 전에 확인한다. 형식 정정은 재실행·새 시도·정식 기록 추가·로그 쓰기 권한이 아니다. v2는 수동 관측으로 영수증을 우회하지 않는다. [입력 계약과 한계](verification-reuse.md#result-assembly)를 따른다.
 
 검증 공통 지시와 필수 Test starter에는 공통 규칙과 조건부 읽기 지시를 둔다. 승인된 브라우저 검사가 있을 때만 BootstrapRoot의 [브라우저 검증 상세](../skills/ody_skills/references/browser-verification.md)에서 driver·target·준비·캡처·연결 지침을 읽는다. 명령 단어로 검사 종류를 추정하거나 자유 형식 입력에 새 필수 필드를 요구하지 않는다. 실패 중단·FAIL/UNRUN·권한·근거 보존·실시간 입력·EOF·검수·시간 만료 금지는 공통 규칙으로 유지한다. 공통 starter에 브라우저 상세를 다시 중복하지 않으며 저장된 지시·해시·재생 자료는 변경하지 않는다. 입력 바이트 감소를 전체 시간 절감으로 보고하지 않는다.
 
@@ -162,6 +168,8 @@ Stage 5/7 코드 변경·Stage 6 지적·Stage 8 검사표·순서 있는 루트
 
 과거 누락 보완은 연결 해제 상태의 Ody 유지보수에서 종료된 싸이클의 정확한 원래 source와 전후 해시에 맞는 실제 바이트만 별도 자료로 추가한다. 완성 파일의 원자적 추가·동일 바이트 재실행·다른 내용 덮어쓰기 거절·조회 때 재검증을 유지한다. 원래 누락 사유·반환·판정·불변 게시본·FinalClose는 바꾸지 않는다. 보완 부재나 변조는 열람의 한계이며 완료 상태나 새 성공 근거가 아니다. 직접 검사·기존 보고서 보완·바이트 크기를 새 실전 PASS나 제공자 토큰/전체 시간 절감으로 확대하지 않는다.
 
+최초 캡처는 `{path,intent:modify|create|delete}`를 사용한다. modify/delete는 실재, create는 부재를 요구하고 구형 문자열은 기존 파일 수정으로 처리한다. 경로는 `BootstrapRoot/project` 기준이며 `project/`를 중복하지 않는다. 응답의 실제 경로·존재·hash·재사용 여부는 저장할 첫 바이트 기준이다. 현재 V3 Code/Correction의 실제 패치·명시적 파일 쓰기/출력은 같은 injection/binding의 최초 before를 편집 전에 확인한다. 읽기·데이터 문구·Git -C를 쓰기로 혼동하거나 쓰기 없는 동적 cwd를 차단하지 않는다. symlink 자체/참조 파일과 cp의 실제 출력 이름을 구분한다. 루트/Review 조회·Stage8 근거·문서 마감·유지보수 권한은 넓히지 않는다. 임의 프로그램 내부·외부 동시 쓰기 추적이나 HEAD 복원을 주장하지 않으며 저장 schema·과거 replay·seal/반환 cutoff를 보존한다.
+
 현재 코드 근거 binding은 `executing_code_binding`이 선택한 정확한 기록을 사용한다. 정식 Start가 Post보다 먼저 왔으면 Post 결속 뒤 그 Start 자체가 binding일 수 있으므로 `RuntimeIdentityBinding` 종류만 찾지 않는다. raw Start만으로 권한을 주거나 별도 binding을 합성하지 않는다. Post 부재·다른 injection/담당·반환 완료·미실행/실패 후속을 거절하며 최초 before·seal·반환 cutoff를 유지한다. Review는 실제 cautions의 `code_evidence_read_argv`에 저장된 구현 반환의 record binding만 채우고 필요한 `--path`를 추가한다. 설치 실행파일 재탐색·경로/hash 수동 전사를 요구하지 않고 과거 지시 원문은 바꾸지 않는다.
 
 <a id="guard-05-12"></a>
@@ -170,7 +178,9 @@ Stage 5/7 코드 변경·Stage 6 지적·Stage 8 검사표·순서 있는 루트
 
 루트 NonExecutionProof/RootReview는 루트 권한으로, 하위 담당 ReturnProof/ExecutionEndProof는 원래 하위·상위 계보로 검증한다. 같은 시도의 FAIL 때문에 거부된 실제 완료 후속 PASS는 검토된 새 시도의 근거가 될 수 있지만 FAIL을 덮지 않는다. 늦은 옛 반환은 새 시도의 성공이 아니다. PID 부재·Stop·경과 시간·가짜 증명은 실행 완료가 아니다. 종료된 싸이클에 새 반환을 편입하지 않고 원래 관측을 보존하며 실제 종료 연결은 별도로 처리한다.
 
-현재 정식 root turn의 실제 위임 대기 해제 알림은 PostToolUse의 정확한 wait 도구와 객체/직렬화 JSON 객체의 `timed_out:false`·`message:Wait completed.`를 확인한 뒤 기존 native 원문·proof 검증으로 회수한다. 진행 알림도 대기를 해제할 수 있으므로 알림 자체는 종료·실패 proof가 아니다. 이 경계는 observer 없이 회수하며 동기 App Server 중단 조회를 추가하지 않는다. Stop·명시적 복구의 실제 중단 관측은 유지한다. timeout·새 입력·child·다른 도구·terminal은 새 회수·재시도 권위가 아니다. 같은 알림은 동일 proof·원장 prefix를 재사용하고 제출은 제공된 `evidence_ids` 계약을 따른다.
+현재 정식 root turn의 실제 위임 대기 사건은 PostToolUse의 정확한 wait 도구와 객체/직렬화 JSON 객체의 `timed_out:false`, `Wait completed.` 또는 `Wait interrupted by new input.`를 확인해 기존 native 원문·proof 검증으로 회수한다. 정식 연결된 새 사용자 입력도 같은 경로를 사용한다. 연결 보류 뒤에는 `after_post`가 이번에 실제 연결한 최신 입력만 처리하며 새 연결 없는 Post에서 안내를 반복하지 않는다. 알림·입력은 조회 계기이지 완료·실패 proof가 아니다. native 완료를 먼저 소비하고 미완료인 정확한 parent/child/최신 turn만 기존 observer로 확인한다. timeout·child·다른 도구·terminal은 새 조회나 재시도 권위가 아니다. 같은 입력의 `DelegatedWaitEventInspected`는 원래 입력 hash를 검증하고 호스트 재조회 없이 현재 안내만 읽는다. 과거 Stop은 원래 실행으로 회수하며 현재 followup 조회를 대체하지 않는다. 현재 owner/head·반환 검토·명시적 재시도·원래 승인/FAIL과 제공된 `evidence_ids`를 보존한다.
+
+`recover_returns/wait_observation`은 기존 raw DB에서 관측을 dispatch·binding·후속 Pre에 연결하며 다음 wait는 정식 반환/복구 판단을 먼저 소비한다. Running은 정확한 최신 active/inProgress 관측이지 실제 도구 실행 증거가 아니다. WaitingOnApproval·Interrupted·None·읽기 오류를 구분하고 None/오류를 실행 중으로 바꾸지 않는다. 확인 불가 뒤 같은 실행을 계속 기다리지 않되 일반 질문·Case 기록은 유지한다. 새 실제 사건·명시적 복구의 관측으로 갱신하고 새 followup에 이전 실행의 관측을 전용하지 않는다. timeout·wait Pre에 호스트 조회·자동 승인/취소·재시도·시간 만료를 추가하지 않는다. 승인 대기는 [05-18](#guard-05-18), 실제 실패 종료는 기본 완료 원칙과 치명적 오류 예외를 함께 규정한 [05-04](#guard-05-04)를 따른다.
 
 native reader는 선택한 현재 turn의 `task_complete.error`를 부분 final보다 우선해 ExecutionEndProof로 보존한다. 현재 injection·원래 Pre/Post·현재 소비한 followup Pre·child/turn에 맞는 proof만 복구·next-operation·RetryStage에 사용한다. 중단 근거의 Continue가 아직 미실행이어도 정확한 predecessor의 늦은 종료 proof를 반영하여 오래된 예약으로 새 호출을 허용하지 않는다. 일반 반환 검토의 미사용 예약에는 이 예외를 확대하지 않으며 소비한 Pre의 정확 replay와 과거 기록 호환성을 유지한다. App Server의 inactive thread `failed`·`systemError` 관측만으로 native 완료나 Ended를 합성하지 않는다. 같은 원래 부모의 Continue는 호출 직전에 재확인하고 다른 root는 원래 child 트리의 부모 권한을 가져오지 않는다.
 
@@ -179,6 +189,8 @@ native reader는 선택한 현재 turn의 `task_complete.error`를 부분 final�
 <a id="guard-05-13"></a>
 
 ## 05-13. 저장 경합은 실행 재시도를 승인하지 않는다
+
+보고 서버 잠금 검사는 별도 단일 검사 프로세스에서 마지막 descriptor 종료를 확인해 무관한 병렬 spawn의 일시적 상속을 잠금 누수로 오판하지 않는다. 실제 자식 검사 실행·살아 있는 guard의 배타성·종료 뒤 재획득·기존 worker handoff 검사를 유지한다. 검사 격리는 런타임 잠금 완화나 검사 제외가 아니다.
 
 원본 행·최신 상태를 확보하고 읽기 트랜잭션을 끝낸 뒤 비용이 큰 검증을 수행하되 재생·무결성 검사를 생략하지 않는다. 확인된 롤백·정확한 재조회와 미확정 효과를 구분한다. 행 부재·동일 최신 상태·quick_check만으로 과거 불명 효과를 해소하지 않는다. 새 검증 상태에 동일한 관측 이벤트를 대조하며 생성·작업 실행을 반복하지 않는다. 정확한 정형 충돌에만 해당 대조를 적용한다. 실행 전에 전달·논리 식별자 고유성을 검증하고 코드가 생성한 Known 전달 식별자를 실제 argv에 전달한다. 식별자만으로 권한이 생기지 않는다.
 
@@ -205,6 +217,10 @@ native reader는 선택한 현재 turn의 `task_complete.error`를 부분 final�
 배포 준비에서는 미커밋 변경을 포함한 현재 소스·지침·언어 자료·권한과 검토 규칙을 고정하고 두 언어 후보가 필수 검토·검사를 통과한 경우에만 준비 완료로 표시한다. 게시는 저장된 통과 후보와 현재 입력이 일치할 때만 허용한다. 검토 후 변경이나 최근 실패를 이전 성공 또는 해시 갱신만으로 우회하지 않는다. 수동 진단은 게시 검토를 대신하지 않으며 개발 `git push`만으로 자동 게시된다고 설명하지 않는다.
 
 아직 게시하지 않은 커밋 이력·메타데이터·Git index 내용·정확한 바이트·실행 권한도 검토된 소스 경계 안에 있어야 한다. 두 원격을 각각 사전 검사하고 실제 부분 성공·실패·재시도를 구분한다. 현재 파일이 깨끗해도 이력에 삭제된 비공개 파일이나 개인 작성자가 있으면 게시를 거절한다. 개발 이력·개인 태그·자동 동반 태그를 공개하거나 강제 push하지 않는다. 한글 파일을 포함한 Git 경로는 NUL로 구분해 검토한다.
+
+**값을 노출하지 않는 개인정보 차단:** `editions.private_findings`·`validate_public_path`와 `distribution/audit.py`는 인증 파일명·토큰/JWT·자격증명 대입·인증 URL·개인 홈/연락처 후보를 검사한다. 정확한 공용 GitHub SSH 계정·공용 release noreply·예약 예시 도메인·기존 합성 홈 경로를 구분한다. 원문 값과 민감 파일명을 진단·로그에 재출력하지 않는다. 동일 원문 blob의 결과만 재사용하며 내용 변경을 이전 PASS로 덮지 않는다. 독립 audit과 publish 사전 검사에서 미추적/무시 파일·삭제된 과거 자료·shallow 한계를 확인하고, 도구 규칙을 검토 지문에 포함한다. 실제 검사 범위와 한계를 기록하며 GitHub 부가 자료까지 검사했다거나 향후 유출이 불가능하다고 보고하지 않는다.
+
+**manifest 해시와 연락처 구분:** `editions.manifest_privacy_text`는 정확한 `distribution/source-manifest.json`의 schema 1에서 명시된 SHA-256·Git commit 필드의 길이/소문자 hex 형식만 검사 표현에서 구분한다. 실제 파일 hash·모드·목록 검증과 원본 bytes는 그대로 유지한다. 해시 안의 숫자열 때문에 정상 게시를 막지 않되 다른 경로·필드·키·실제 연락처·자격증명·잘못된 해시·중복 JSON 키를 포괄 면제하지 않는다. 현재 파일 audit·저장 후보·공개 Git 이력에서 같은 규칙을 적용하며 개인정보 검사 자체를 건너뛰지 않는다.
 
 배포 검토의 비교 기준·검사 완료 입력·두 후보는 자동 자료 쓰기 전에 보존하고 자료·상태·이벤트의 트랜잭션 경계를 유지한다. 중단 뒤 실제 파일이 저장된 검사 완료 입력과 완전히 같을 때만 같은 검토를 완료로 복구한다. 부분 저장·추가 수정은 원래 기준으로 다시 검토하고 이전 오류를 남긴다. 삭제된 언어 자료도 이전 게시본과 게시 당시 해시로 비교하며 현재 HEAD에 있다는 이유만으로 이전 승인으로 취급하지 않는다. 배포 검토 이력은 비공개 배포 관리 자료이며 공개 소스나 사용자 작업싸이클의 정식 DB에 포함하지 않는다.
 
@@ -258,7 +274,7 @@ A→B→A 재방문을 포함한 실제 싸이클·구간 진행과 세션 내�
 
 ## 05-18. 호스트 요청 관측·화면·결정을 구분한다
 
-기존 Stop/복구 읽기에서 정확한 parent/child·유일한 최신 active/inProgress turn·waitingOnApproval을 확인하며 새 polling을 추가하지 않는다. 이는 중단/완료 proof가 아니다. 요청 hash·actor/turn과 원래 유일 Pre를 연결하고 Post가 이미 있거나 후보가 모호하면 현재 미결 요청으로 특정하지 않는다. 새 Pre가 없는 write_stdin은 실제 approval_id·parent_call_id·native session·별개 요청 수·마지막 관측 ID를 보존하되 stdin 내용이나 현재 미결 UI라는 추정을 노출하지 않는다. prefix 승인은 개별 stdin 승인·표시 증거가 아니다.
+실제 대기 사건·정식 연결된 새 사용자 입력과 기존 Stop/복구 읽기에서 정확한 parent/child·유일한 최신 active/inProgress turn·waitingOnApproval을 확인하며 새 polling을 추가하지 않는다. 이는 중단/완료 proof가 아니며 Running도 실제 도구 실행 증거가 아니다. 사건과 다음 대기의 상태 소비는 [05-12](#guard-05-12)를 따른다. 요청 hash·actor/turn과 원래 유일 Pre를 연결하고 Post가 이미 있거나 후보가 모호하면 현재 미결 요청으로 특정하지 않는다. 새 Pre가 없는 write_stdin은 실제 approval_id·parent_call_id·native session·별개 요청 수·마지막 관측 ID를 보존하되 stdin 내용이나 현재 미결 UI라는 추정을 노출하지 않는다. prefix 승인은 개별 stdin 승인·표시 증거가 아니다.
 
 정확한 승인 대기/pending permission의 WorkRemaining은 Block을 유지한다. 화면 부재를 확인하면 지원되는 호스트 응답 경로를 확인하고 자동 승인·재요청·재실행·UI 내부 원인 추정을 하지 않는다. 실제 완료는 대기 관측보다 우선하고 정식 반환 검토로 이어진다. 연결 해제는 호스트 취소·프로세스 정리 증거가 아니며 별도 정식 권한·acknowledgement가 필요하다. 늦은 사건은 원래 실행에 보존한다.
 
@@ -270,4 +286,6 @@ A→B→A 재방문을 포함한 실제 싸이클·구간 진행과 세션 내�
 
 실작업 뒤 정상 FinalClose admission·저장 및 허용된 오류/사용자 종료 전에 원래 사유·owner·head를 보존해 문서 마감을 요구한다. 현재 마감 root만 아홉 파일을 추가·갱신하며 삭제·이동·혼합·링크·새 구현/검사/위임·Ody 문서 쓰기는 허용하지 않는다. `finish`는 실제 해시·updated/unchanged 이유·02 실제 변경·현재 ender 해시 소비를 확인한다. ender 수정/복구 뒤 제공된 정확한 cycle/session/turn의 `project-docs status`로 다시 읽는다. 이후 파일 변경은 완료를 무효화한다.
 
-늦은 head는 같은 canonical prefix에 속해야 하며 원래 승인된 종료 의도를 보존하고 새 검토를 요구한다. 실제 보충 입력은 정식 인계를 거쳐 이전 turn 권한을 회수한다. 이전 세션의 사용자 종료 원문을 새 세션의 승인으로 바꾸지 않는다. 정상→실패 전환은 새 실패 검토가 필요하며 정상 완료 영수증을 재사용하지 않는다. 문서 완료는 FinalClose가 아니다. 제공된 정확한 요약을 전달하고 실제 Stop이 head/hash를 재확인해 저장한다. 정상 종료의 보호 명령·성공 뒤 도구 금지는 유지한다. 실작업 없음의 생략·미설정·초기화된 파일 유실·실제 갱신·설치·실전 인수를 구분한다. 최초 세션 등록 순서로 재정렬하거나 이력을 숨기거나 화면을 정상처럼 만들려고 불변 근거를 다시 쓰지 않는다.
+새 입력이나 늦은 head만으로 최초 문서 비교 기준을 덮지 않는다. 늦은 head는 같은 canonical prefix에 속해야 하며 원래 승인된 종료 의도를 보존하고 새 검토를 요구한다. 같은 turn의 서로 다른 실제 원문과 옛 입력 replay를 구분하고 pending 계보 전체를 순서대로 검토한다. `finish`의 `requests`에는 각 실제 입력의 `source_id`, `disposition`(`closeout` 또는 `after_closeout`), `reason`을 한 번씩 기록한다. 혼합 요청을 포함해 종료 뒤 별도 처리가 필요한 원문은 `after_closeout`으로 둔다.
+
+stdout 성공 영수증이 있는 같은 session/head/ender/압축 경계에서만 본문을 참조로 줄인다. 저장/hash 일치는 실제 읽기의 증거가 아니며 명시 status·변경 본문/head·새 session·압축 뒤 실제 재읽기를 보존한다. 실제 Stop→TerminalBound→정확한 연결 해제가 성공한 뒤에만 미처리 독립 요청을 호스트 문맥으로 전달한다. 전달 원문이 돌아오면 제어 표식 분류 전에 정확한 원문·원래 session으로 식별하며 인용된 표식을 새 사용자 명령으로 실행하지 않는다. 출력 실패는 원래 종료 이력·Unbound·root 신원·미전달 영수증으로만 복구하고 종료 효과를 반복하지 않는다. 전달은 업무 완료·종료된 싸이클 재개·새 제품 실행 권한이 아니다. 실제 보충 입력은 정식 인계를 거쳐 이전 turn 권한을 회수한다. 이전 세션의 사용자 종료 원문을 새 세션의 승인으로 바꾸지 않는다. 정상→실패 전환은 새 실패 검토가 필요하며 정상 완료 영수증을 재사용하지 않는다. 문서 완료는 FinalClose가 아니다. 제공된 정확한 요약을 전달하고 실제 Stop이 head/hash를 재확인해 저장한다. 정상 종료의 보호 명령·성공 뒤 도구 금지는 유지한다. 실작업 없음의 생략·미설정·초기화된 파일 유실·실제 갱신·설치·실전 인수를 구분한다. 최초 세션 등록 순서로 재정렬하거나 이력을 숨기거나 화면을 정상처럼 만들려고 불변 근거를 다시 쓰지 않는다.

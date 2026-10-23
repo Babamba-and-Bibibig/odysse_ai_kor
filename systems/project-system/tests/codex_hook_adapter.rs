@@ -43,6 +43,8 @@ fn case1_wait_outcomes_preserve_notifications_input_errors_and_unknown_results()
                     "tool_response":response}).to_string());
                 assert_eq!(input.tool_activity().unwrap().delegated_wait_outcome(), Some(expected));
                 assert_eq!(input.has_delegated_wait_notification(), expected == Outcome::Notification);
+                assert_eq!(input.has_delegated_wait_event(),
+                    matches!(expected, Outcome::Notification | Outcome::UserInput));
                 assert_eq!(input.progress_evidence_identity().is_some(),
                     matches!(expected, Outcome::Notification | Outcome::UserInput | Outcome::ToolError));
             }

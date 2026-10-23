@@ -1,6 +1,34 @@
 # Stage 8의 검사별 근거와 선택 실행
 
-이 문서는 Ody의 선택 검증 입력·반환 계약과 사용자 제품 검증기에 별도로 적용할 사항을 설명한다. 엔진 업데이트는 제품 스크립트를 수정하지 않는다. 기존 자유 형식 입력과 V1/V2 CHECK 반환은 유지한다. 새 계약은 root가 `cycle dispatch`의 현재 업무 입력에 `schema: "ody.stage8-work-request.v1"`를 명시할 때만 적용한다. 운영 권한·단계·마감은 [WORKFLOW.md](../WORKFLOW.md), 공통 보호는 [05-09](05_read_before_path_that.md#guard-05-09)·[05-10](05_read_before_path_that.md#guard-05-10)·[05-12](05_read_before_path_that.md#guard-05-12)를 따른다.
+이 문서는 선택 검증과 별도 제품 검증기 적용을 설명한다. 종료 코드가 전체 검사 판정을 나타내는 로컬 검증에는 `ody.stage8-work-request.v2`를 사용한다. root가 정의·전체 필수 목록·선택을 제출하고 Ody가 실제 입력을 산출해 계획·실행 직전에 대조한다. 기존 v1/자유형 입력·과거 V1/V2 CHECK 반환은 보존하지만 **v2를 선택한 싸이클은 문자열/v1/다른 스키마로 보호를 해제할 수 없다.** 엔진 업데이트는 제품 검증기를 자동 수정하지 않는다. 운영 권한·단계·기본 완료와 치명적 오류 예외·마감은 [WORKFLOW.md](../WORKFLOW.md), 공통 보호는 [05-09](05_read_before_path_that.md#guard-05-09)·[05-10](05_read_before_path_that.md#guard-05-10)·[05-12](05_read_before_path_that.md#guard-05-12)를 따른다.
+
+## v2 입력과 실제 실행
+
+새 요청은 `schema`, `current_task`, `change_summary`, `definition`, `selections`, `execution_order`를 갖는다. `verification_evidence_files`와 기존 `runtime_paths`는 선택 사항이다. `definition.version`은 1이고 `frozen`에는 `source`·`envelope`·`binary`가 모두 필요하다. 각 묶음과 검사별 `dependencies`는 `{id,source}` 목록이다.
+
+- 파일은 `{"id":"config","source":{"kind":"file","path":"config.json","allow_missing":false}}` 형식이다. ProjectRoot 상대 경로이며 부재를 입력으로 사용할 의도일 때만 `allow_missing:true`를 쓴다.
+- 구간은 `{"id":"check-a","source":{"kind":"section","path":"verify.rs","begin":"// CHECK A BEGIN","end":"// CHECK A END"}}` 형식이다. 정확한 두 구분선은 각각 한 번 나타나야 하며 두 줄을 포함한 바이트를 해시한다. 줄번호는 받지 않는다. 위치·공백이 의미에 영향을 주면 전체 파일을 사용한다.
+- 트리는 `{"id":"whole-source","source":{"kind":"tree","path":".","exclude":["target"]}}` 형식이다. source에는 전체 ProjectRoot 트리가 필수다. 제외는 승인된 산출물 범위이며 입력 은폐 수단이 아니다. `.git`·`.xavi` 내부 자료는 제외하고 symlink·상위 경로 이동은 거절한다.
+
+각 `definition.checks`는 `id`, `acceptance`, `dependencies`, `command`, `environment_sensitive`를 갖는다. `command`는 `{"program":"/exact/tool/path","args":["literal","arguments"],"cwd":".","environment":{}}` 형식이다. 프로그램은 절대 또는 ProjectRoot 상대 경로이고 PATH 검색은 하지 않는다. 지정 환경만 전달하므로 필요한 PATH·설정·도구체인 선택을 명시한다. root가 코드/helper/fixture/설정·위치·외부 상태의 실제 의존과 호출 관계를 검토하며 Ody가 의미 의존성을 자동 추론하지 않는다.
+
+프로그램은 실제 파일/구간/트리·명령·환경·실행파일 바이트를 결속한다. 등록 Cargo가 Rustup 프록시이면 고정 `which`/컴파일러 버전 조회로 선택된 Cargo·rustc와 해당 fmt/clippy/rustdoc 신원도 포함한다. `+toolchain`·명시 환경·실제 cwd를 반영하며 자동 설치를 금지한다. 메타정보 조회는 검사/빌드 실행이나 임의 probe·외부 라이브러리 소스 읽기 권한이 아니다. wrapper·플러그인·공유 라이브러리·외부 상태를 검토하고 입증하지 못하면 `environment_sensitive:true` 또는 보류로 남긴다.
+
+`selections`는 모든 필수 ID마다 `{id,action,reason,reviewed_changes}`를 한 번씩 갖는다. action은 `{"kind":"execute"}`, `{"kind":"adopt","source":<직접 원본 SourceRef>}`, `{"kind":"undetermined"}`다. 실행 ID만 `execution_order`에 넣는다. 임의 해시나 저장 계획을 새 요청으로 제출하지 않는다. 설치된 Ody의 절대 경로로 `verification prepare --repo-root <BootstrapRoot> --input-json <새 요청>`을 사용해 직접 PASS 후보·변경 검토 참조·미확인 실행 ID를 확인한다. 현재 새 입력을 정식 `cycle dispatch` stdin에 전달하면 dispatch가 실제 입력을 다시 산출한다.
+
+유효한 재사용 PASS가 있으면 근거 없는 Execute를 거절한다. root가 변경을 검토해 Adopt 또는 필요한 새 실행으로 정리한다. 명시적 재실행은 selection의 `rerun_request`에 실제 UserBoundary SourceRef(`record_id`, `order`, `payload_sha256`, `envelope_sha256`)를 연결한다. 원문이 해당 검사 재실행 요청인지 root가 판단해야 하며 임의 사용자 메시지는 근거가 아니다. 요청은 원래 PASS 뒤에 있어야 하고 검사별 예약에서 한 번 소비된다. 실제 NotStarted이면 정식 새 시도에서 같은 요청을 이어 쓸 수 있지만 효과 불명/실제 시작 뒤에는 같은 요청으로 재실행하지 않는다. 실제 위임 Pre 뒤 같은 승인 아래 정의·명령·필수 목록을 임의 변경하지 않는다. 정상 파일 내용 변경은 새 스냅샷에 반영하고 실제 정의 변경은 승인 계획 개정으로 검토한다. 미실행 지시의 기존 Revise는 유지한다.
+
+현재 Test 담당은 주입된 절대 `verification run --repo-root ... --injection-record-id ... --check-id ...`만 단독 호출한다. 내장 명령을 별도 실행하지 않는다. runner는 범위·담당/주입·실행 효과 권한·PASS 필요성·전체 입력·순서·앞선 FAIL을 확인하고 SQLite에 단일 예약을 먼저 저장한다. cycle/attempt/check는 도구 ID가 달라도 같은 실행이며 새 예약 커밋 성공자만 시작한다. 재전달은 기존 영수증을 조회한다. 기존 경로/호스트 권한을 넓히지 않고 선언된 tmp/runtime·새 출력 파일만 준비한다. 첫 FAIL 뒤 다음 검사를 시작하지 않는다.
+
+`verification status --repo-root ... --run-id ...`는 마지막 실제 관측이다. `start-unconfirmed`는 예약 뒤 시작 불명, `completion-unobserved`는 spawn 뒤 종료 불명이며 재실행 근거가 아니다. `not-started`는 실제 setup/spawn 실패를 확인한 경우이며 같은 예약을 다시 시작하지 않고 정식 반환 검토·새 시도를 거친다. 호스트 승인 대기/거부는 호스트 근거로 판단한다. PID 부재·시간 만료·응답 유실로 종료/실패를 합성하거나 대기 시간을 실행 제한으로 쓰지 않는다.
+
+`verification result --repo-root ... --injection-record-id ... --scope <실제 범위> --limitations <한계>`는 모두 Adopt인 경우도 최종 전체 입력과 실제 출력 해시를 확인하고 정확한 correlated 반환을 조립한다. AI는 설명만 제공한다. PASS는 **전체 수용 조건을 검사하는 프로그램의 exit 0**이며 준비·screenshot 생성·브라우저 기동 성공이 아니다. 필수 수동/live 판단까지 포함하는 adapter가 없거나 근거가 없으면 UNRUN/보류로 남긴다.
+
+실행·최종 입력 영수증은 기존 정식 DB의 `VerificationExecution`(코드 14)에 원래 주입/binding/시도로 저장하고 늦은 관측도 원래 소유자에 귀속한다. 수락·현재 보기·판단 대안·next-operation·보고 replay는 같은 근거를 검증한다. 출력 일부가 없어도 실제 비정상 종료와 유효한 전후 입력이 확인되면 FAIL·잔여 UNRUN, `observation_error`와 남은 출력 해시를 보존한다. 관측 오류가 있는 exit 0을 PASS로 인증하거나 오류를 숨기지 않는다. 설명 정정은 FAIL/UNRUN을 유지하며 재실행 권한이 아니다. 불명 프로세스 자동 재시작·시간 만료는 제공하지 않는다. 전후 입력 대조는 파일 잠금이나 임의 프로그램 내부 sandbox가 아니다.
+
+## 기존 v1 계약과 과거 기록
+
+아래 v1 입력·반환과 별도 제품 적용은 과거 원문/해시/replay를 보존한다. 기존 자유형 경로는 v2를 선택하기 전에만 사용할 수 있으며 v1 해시나 무근거 과거 PASS를 v2 실측으로 승격하지 않는다.
 
 ## 현재 입력을 새로 작성한다
 
@@ -49,6 +77,27 @@ root는 다음 필드로 새 객체를 작성한다. 이전 객체를 spread·ap
 로그 준비/append 분기만 바뀌었다면 새 전체 envelope를 고정하고 그 분기와 남은 필수 검사만 선택할 수 있다. 공통 helper·제품/binary/fixture/config 변경은 관련 항목도 다시 검사한다. 범위가 불명확하면 이유와 필요한 검사를 명시한다. 자동 전체 재사용이나 자동 전체 재실행 규칙을 두지 않는다.
 
 ## 반환·복구·보고
+
+<a id="result-assembly"></a>
+
+최종 기계 반환은 주입된 `result_argv`를 그대로 호출해 조립하고 출력 원문을 제출한다. **v2는 실제 영수증과 `--scope/--limitations`를 사용하며 아래 수동 관측을 받지 않는다.** 기존 자유형·선택 v1은 `verification result --repo-root <BootstrapRoot> --injection-record-id <현재 주입> --input-json '<JSON>'`에 다음을 제공한다. 이 명령은 검사·새 시도·정식 기록 추가·파일 쓰기를 하지 않는다.
+
+```json
+{
+  "schema": "ody.stage8-result-input.v1",
+  "scope": "실제로 관측한 검사 범위",
+  "limitations": "실제 한계와 미실행 범위",
+  "checks": [
+    {"id":"C01","state":"FAIL","name":"검사 이름","method":"실제 방법/대상","actual_result":"기대 대비 실제 실패"},
+    {"id":"C02","state":"UNRUN","name":"잔여 검사","method":"예정된 방법, 미실행","actual_result":"첫 필수 실패로 실행하지 않음"}
+  ],
+  "artifacts": ["execution/terminal.stdout"]
+}
+```
+
+`scope/limitations/name/method/actual_result`는 배열이 아닌 문자열이다. 전체 필수 ID와 실제 상태를 제공하고 자유형 목록은 원래 지시와 대조한다. `artifacts`는 실제 생성된 선언 파일 이름 또는 정확한 전체 BootstrapRoot 상대 경로만 받는다. 없으면 `[]`를 쓰되 누락 근거를 성공으로 바꾸지 않는다. 프로그램은 선언 경로와 일반 파일 바이트의 hash를 계산하고 미선언·중복·symlink·이전 반환 파일 변조를 거절한다. 선택 v1에는 `verification: {frozen_before, frozen_after, executed}`로 실제 측정한 전체 입력 신원·실행 순서를 추가한다. 아래 반환 예시와 같은 값 구조지만 `schema`는 조립기가 넣는다. 계획 해시를 관측으로 복사하지 않는다. basis·직접 채택 출처·correlation은 저장된 주입에서 가져오며 입력으로 받지 않는다.
+
+조립기는 기존 반환 validator와 같은 시도 FAIL 보존을 출력 전에 검사한다. 오류는 관측 입력 형식만 정정하고 실행·로그를 다시 만들지 않는다. 이미 최종 반환했다면 현재 정식 후속 실행 권한이 있어야 조립할 수 있다. 조립은 최종 반환 저장·root 검토를 대신하지 않으며 과거 계약·원문 replay를 바꾸지 않는다.
 
 기존 correlation과 모든 필수 검사에 대한 `CHECK id PASS|FAIL|UNRUN` 표를 유지한다. 상세 JSON은 `xavi.stage8-report-evidence.v1`이며 `scope`, `limitations`, `checks`, `artifacts`와 검사별 `id`, `name`, `method`, `actual_result`를 유지한다. 각 검사에 다음 `basis` 중 하나를 추가한다.
 

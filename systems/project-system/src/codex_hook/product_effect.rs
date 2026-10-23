@@ -7,6 +7,9 @@ use ody_application::services::control_boundary_service::ProductEffect;
 
 use super::CodexHookInput;
 
+mod code_writes;
+pub use code_writes::explicit_code_write_paths;
+
 /// A known effect set or an invocation that remains on its existing tool path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProductEffectObservation {
@@ -56,6 +59,38 @@ pub fn classify(
         path.is_absolute().then(|| std::fs::canonicalize(path).ok()).flatten()
     });
     classify_shell(bash.command(), workdir.as_deref(), project_root, true)
+}
+
+/// Reuses the existing effect rules for a program invocation without fabricating a host event
+/// or interpreting literal argv as a shell command. The caller must still enforce authority.
+#[must_use]
+pub fn classify_literal_command(
+    program: &str,
+    args: &[String],
+    workdir: &Path,
+    project_root: &Path,
+) -> ProductEffectObservation {
+    let words = std::iter::once(program.to_owned())
+        .chain(args.iter().cloned())
+        .map(|value| Word { value, literal: true, quoted: true, redirection: false })
+        .collect::<Vec<_>>();
+    let mut effects = BTreeSet::new();
+    let mut unknown = false;
+    classify_command(
+        &words,
+        &mut Some(workdir.to_path_buf()),
+        project_root,
+        true,
+        &mut effects,
+        &mut unknown,
+    );
+    if !effects.is_empty() {
+        ProductEffectObservation::Known(effects)
+    } else if unknown {
+        ProductEffectObservation::Unclassified
+    } else {
+        ProductEffectObservation::NoKnownProductEffect
+    }
 }
 
 /// Recognizes additions that preserve the active Ody case record's existing contents.
@@ -612,6 +647,30 @@ mod tests {
 
     fn shell(command: &str) -> ProductEffectObservation {
         classify_shell(command, Some(Path::new("/")), Path::new("/"), true)
+    }
+
+    #[test]
+    fn managed_literal_commands_keep_the_existing_effect_policy_and_argv_boundaries() {
+        for (args, expected) in [
+            (vec!["fmt"], ProductEffect::DirectWrite),
+            (vec!["fmt", "--check"], ProductEffect::Verification),
+            (vec!["clippy", "--fix"], ProductEffect::DirectWrite),
+            (vec!["test"], ProductEffect::Verification),
+        ] {
+            let args = args.into_iter().map(str::to_owned).collect::<Vec<_>>();
+            assert_eq!(
+                classify_literal_command("/tools/cargo", &args, Path::new("/"), Path::new("/")),
+                known(expected)
+            );
+        }
+        assert_eq!(
+            classify_literal_command("/bin/sh", &["-c".into(), "cargo fmt".into()], Path::new("/"), Path::new("/")),
+            known(ProductEffect::DirectWrite)
+        );
+        assert_eq!(
+            classify_literal_command("/tools/cargo", &["fmt --check".into()], Path::new("/"), Path::new("/")),
+            ProductEffectObservation::NoKnownProductEffect
+        );
     }
 
     #[test]

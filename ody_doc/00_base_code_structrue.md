@@ -44,7 +44,7 @@ Ody는 개발 작업 절차를 지원하는 시스템이며 실행 명령은 `od
 
 작업싸이클에서 Ody 문서는 읽기 전용이다. 현재 root가 `ody_doc/03_defects_and_cases.md`의 기존 내용을 보존하며 문제점만 추가하는 patch만 예외다. 기존 Case 수정·삭제·상태 변경·다른 Ody 문서·이력·별도 계획·혼합 경로·alias는 예외가 아니다.
 
-`project_documents`는 정확한 `project/doc/` 아홉 문서를 다루고 본문 판단·갱신은 오케스트라가 수행한다. 시작 영수증은 cycle별이며 구형 영수증은 원래 cycle에서만 호환한다. 마감은 원래 종료 의도·owner·head를 보존하고 현재 ender 본문을 전달하며 아홉 파일의 판정·이유·해시와 02 실제 갱신을 확인해 trace 영수증을 저장한다. 바뀐 ender는 정확한 owner 인자의 `project-docs status`로 다시 소비한다. 이후 파일 변경은 완료 확인을 무효화하며 문서 완료 자체는 FinalClose가 아니다. 실제 보충 입력은 정식 인계·원래 종료 권위·이전 owner 회수를 유지한다. [05-19](05_read_before_path_that.md#guard-05-19)를 따른다.
+`project_documents`는 정확한 `project/doc/` 아홉 문서를 다루고 본문 판단·갱신은 오케스트라가 수행한다. 시작 영수증은 cycle별이며 구형 영수증은 원래 cycle에서만 호환한다. 마감은 원래 종료 의도·owner·head를 보존하고 현재 ender 본문을 전달하며 아홉 파일의 판정·이유·해시와 02 실제 갱신을 확인한다. 새 입력이나 늦은 head만으로 최초 문서 비교 기준을 덮지 않으며 새 head/owner에는 새 검토가 필요하다. `requests`는 계보의 실제 입력을 순서대로 모아 원문별 마감 보충/종료 후 독립 요청 판단을 요구한다. `context_delivery`는 stdout 성공 영수증이 있는 같은 session/head/ender/압축 경계에서만 본문을 참조로 줄인다. 원문 저장이나 hash 일치는 모델의 실제 읽기 증거가 아니다. 명시 `project-docs status`는 전문을 다시 제공하며 본문/head 변경·새 session·압축 뒤에는 실제 재읽기가 필요하다. 이후 파일 변경은 완료를 무효화하고 문서 완료 자체는 FinalClose가 아니다. 실제 Stop·History 결속·정확한 연결 해제 뒤에만 미처리 독립 요청을 호스트 후속 문맥으로 전달한다. 출력 실패는 원래 TerminalBound·root 신원·Unbound·미전달 영수증으로 복구하며 인용된 제어 표식은 새 사용자 승인이 아니다. 전달은 업무 완료·종료된 싸이클 재개·새 제품 실행 권한이 아니다. [05-19](05_read_before_path_that.md#guard-05-19)를 따른다.
 
 일반모드·작업싸이클 모드 모두 원래 저장 위치의 Ody DB에서 현재·과거·종료된 싸이클의 저장 원문을 읽을 수 있다. 에이전트의 직접 DB·sidecar 쓰기는 금지하며 원장 변경은 Ody의 정식 저장·admission 경로가 소유한다. 조회는 종료된 싸이클의 재개나 현재 단계·담당의 실행 권한을 만들지 않는다.
 
@@ -55,7 +55,9 @@ Ody는 개발 작업 절차를 지원하는 시스템이며 실행 명령은 `od
 | 변경 영역 | 직접 관련 소스 |
 | --- | --- |
 | 현재 동작과 허용 선택 | `systems/work-cycle/application/src/services/next_operation_service.rs`와 같은 이름의 디렉터리, `apps/ody-bootstrap/src/next_operation_renderer.rs` |
-| 검사별 근거와 선택 실행 | `systems/work-cycle/application/src/services/selective_verification.rs`와 위임 후속 반환 경계. 현재 전체 목록·직접 PASS 출처·변경 검토·실행 순서·반환을 검증하며 dispatch·현재 보기·판단/replay·Stage9/HTML이 같은 근거를 소비한다. 복구 ReturnProof는 재사용 차단 근거이지 PASS 채택 권위가 아니다. [선택 검증과 제품 검증기 적용](verification-reuse.md)을 따른다. |
+| 검사별 근거와 선택 실행 | `systems/work-cycle/application/src/services/selective_verification.rs`와 `selective_verification/managed.rs`. 전체 목록·현재 승인·직접 PASS·변경 검토·이후 FAIL·실행 순서를 검증하며 Adopt/Execute에 같은 재사용 조건을 적용한다. dispatch·현재 보기·판단/replay·Stage9/HTML이 같은 근거를 소비한다. ReturnProof는 재사용 차단 근거이지 PASS 채택 권위가 아니다. [선택 검증과 제품 검증기 적용](verification-reuse.md)을 따른다. |
+| 실제 검증 입력·실행·반환 | `systems/project-system/src/verification_inputs.rs`가 실제 의존 입력을 산출하고 `apps/ody-bootstrap/src/verification_entrypoint.rs`가 prepare/run/status/result를 조립한다. 실행 판단과 기존 정식 DB의 `VerificationExecution` 영수증은 `selective_verification/managed/execution.rs`가 검증한다. Application/domain은 파일을 읽거나 프로세스를 실행하지 않는다. |
+| 기존·선택 v1 반환 조립 | `verification result --input-json`과 `selective_verification/result.rs`가 저장된 주입·엄격한 관측·실제 선언 파일 바이트로 반환을 조립한다. 실행·정식 기록 추가·로그 수정은 하지 않으며 v2는 실제 실행 영수증을 사용한다. [입력과 한계](verification-reuse.md#result-assembly)를 따른다. |
 | 정식 지시·반환·복구 | `systems/work-cycle/domain/src/canonical_delegation.rs`, `canonical_interruption.rs`, `canonical_recovery/`, 애플리케이션 위임/복구 서비스 |
 | 훅·권한·범위·실제 알림 | `systems/project-system/src/codex_hook.rs`, `codex_hook/`, `apps/ody-bootstrap/src/codex_hook_entrypoint.rs`와 같은 이름의 디렉터리 |
 | 진행 보고·정식 위임 대기 | `activity_trace/progress_report.rs`, `delegation_control::wait_input`; 새 정식 상태·미전달 실제 결과와 실제 Post 확인을 구분하며 [05-09](05_read_before_path_that.md#guard-05-09)를 따른다. |
@@ -70,7 +72,7 @@ Ody는 개발 작업 절차를 지원하는 시스템이며 실행 명령은 `od
 
 호스트 CARGO_HOME 또는 HOME/.cargo/bin의 정확한 cargo 진입점은 실행 도구로 구분하되 명령 이름·인수의 효과와 현재 담당·Stage 권한을 계속 검사한다. rustup 직접 호출·임의 alias·일반 파일 읽기/쓰기까지 예외를 넓히지 않는다. Python의 값 없는 선행 `-B` 뒤 `-c`는 같은 인라인 명령으로 식별하지만 모듈·스크립트·`--` 뒤의 `-c`는 데이터 예외를 열지 않는다. 실제 경로·cwd·실행파일 검사는 유지한다.
 
-새 Stage 5/7 코드 변경 지시는 `XAVI_STAGE_CODE_CHANGE_SET_CONTRACT_V3`를 사용한다. 현재 담당은 실제 지시의 정확한 capture/seal argv를 사용한다. 프로그램은 첫 수정 전 명시한 ProjectRoot 상대 파일의 실제 바이트 또는 부재를 보존하고, 최초 before와 실제 after에서 해시·변경 종류·전체 diff를 계산하여 상태를 바꾸지 않는 `CodeChangeEvidence` 기록으로 저장한다. AI는 파일별 변경 이유와 짧은 저장 참조를 반환하며 파일 본문이나 hunk를 전사하지 않는다. 반복 capture와 같은 시도의 후속 수정도 최초 before를 교체하지 않는다.
+새 Stage 5/7 코드 변경 지시는 `XAVI_STAGE_CODE_CHANGE_SET_CONTRACT_V3`를 사용한다. 현재 담당은 실제 지시의 정확한 capture/seal argv를 사용한다. 첫 수정 전에 `{path,intent:modify|create|delete}`로 최초 존재 의도를 명시한다. modify/delete는 기존 파일을, create는 부재를 요구하며 구형 문자열 입력은 기존 파일 수정으로 처리한다. 경로는 `BootstrapRoot/project` 기준이고 `project/`를 다시 붙이지 않는다. 응답의 `resolved_path`·`exists`·최초 before의 `sha256`을 확인한다. 명시적 패치·파일 쓰기 대상은 편집 전에 같은 injection/binding의 첫 before와 대조한다. 프로그램은 실제 바이트 또는 부재를 보존하고 최초 before와 실제 after에서 해시·변경 종류·전체 diff를 계산하여 상태를 바꾸지 않는 `CodeChangeEvidence`로 저장한다. AI는 파일별 이유와 짧은 저장 참조를 반환하며 파일 본문이나 hunk를 전사하지 않는다. 반복 capture와 실행된 후속 수정도 최초 before를 교체하지 않는다. 임의 프로그램 내부 쓰기나 외부 동시 쓰기를 자동 추적하지 않으며 누락 원본을 현재 파일이나 HEAD로 복원하지 않는다. 저장 형식과 과거 V3 계약은 바꾸지 않는다.
 
 저장된 지시가 V1/V2/V3 해석 버전을 선택하며 수락·진단·재생·보고는 같은 근거를 해석한다. 최초 반환의 binding과 후속 반환의 실제 Pre 연결, 정확한 원본·해시·순서·싸이클·시도·반환 이전 seal을 검증한다. 나중의 seal은 과거 반환 기준점을 바꾸지 않는다. `code-evidence read`는 목록·이유·해시를 제공하고 `--path`는 실제 hunk를 제공한다. 참조 형식이나 해시 일치는 의미 검수를 대신하지 않는다. 누락 before나 외부 동시 편집의 작성자를 현재 작업 트리로 추정하지 않는다.
 

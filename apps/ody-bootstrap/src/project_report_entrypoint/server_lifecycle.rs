@@ -1698,6 +1698,31 @@ mod tests {
 
     #[test]
     fn concurrent_ensure_cannot_enter_while_rollback_lifecycle_guard_is_held() {
+        // Other tests can spawn while this descriptor is open. A fork temporarily
+        // inherits its lock even with CLOEXEC, so check last-close semantics in an
+        // isolated harness without weakening the worker's deliberate lock handoff.
+        const TEST_NAME: &str = "project_report_entrypoint::server_lifecycle::tests::concurrent_ensure_cannot_enter_while_rollback_lifecycle_guard_is_held";
+        const ISOLATED_TEST: &str = "ODY_REPORT_LIFECYCLE_LOCK_TEST";
+        if std::env::var(ISOLATED_TEST).as_deref() != Ok(TEST_NAME) {
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", TEST_NAME, "--test-threads=1", "--format=pretty"])
+                .env(ISOLATED_TEST, TEST_NAME)
+                .stdin(Stdio::null())
+                .output()
+                .expect("isolated lifecycle lock test must start");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success(),
+                "stdout={stdout}\nstderr={}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(
+                stdout.contains(&format!("test {TEST_NAME} ... ok")),
+                "isolated lifecycle lock test must actually run: {stdout}"
+            );
+            return;
+        }
+
         let root = automatic_bootstrap_root("lifecycle-contention");
         let guard = ReportLifecycleGuard::acquire(root.path())
             .expect("first lifecycle entrant must acquire the advisory lock");

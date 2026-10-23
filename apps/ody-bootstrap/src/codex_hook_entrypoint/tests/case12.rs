@@ -1,6 +1,148 @@
 use super::*;
 use ody_application::services::code_change_evidence::{self, FileMeaning, SnapshotFile};
-use serde_json::json;
+use serde_json::{Value, json};
+
+#[test]
+fn case4_capture_intent_checks_existence_and_preserves_first_bytes() {
+    use ody_project_system::code_snapshot::{capture_before, CaptureRequest};
+    let directory = TestDirectory::new();
+    let root = directory.0.canonicalize().unwrap();
+    fs::write(root.join("old"), b"original\r\n").unwrap();
+    fs::write(root.join("empty"), b"").unwrap();
+    fs::create_dir(root.join("project")).unwrap();
+    fs::write(root.join("project/real"), b"nested").unwrap();
+    let parse = |value: Value| serde_json::from_value::<Vec<CaptureRequest>>(value).unwrap();
+    for bad in [json!(["project/old"]), json!([{"path":"missing","intent":"modify"}]),
+        json!([{"path":"missing","intent":"delete"}]), json!([{"path":"old","intent":"create"}]),
+        json!(["old","old"]), json!([])] {
+        assert!(capture_before(&root, &parse(bad.clone()), &[]).is_err(), "{bad}");
+    }
+    let requests = parse(json!([{"path":"old","intent":"modify"}, {"path":"empty","intent":"delete"},
+        {"path":"new","intent":"create"}, "project/real"]));
+    let first = capture_before(&root, &requests, &[]).unwrap();
+    assert_eq!(first[0].bytes().unwrap(), Some(b"original\r\n".to_vec()));
+    assert_eq!(first[1].bytes().unwrap(), Some(vec![]));
+    assert_eq!(first[2].bytes().unwrap(), None);
+    assert_eq!(first[3].path, "project/real");
+    fs::write(root.join("old"), b"changed").unwrap();
+    fs::remove_file(root.join("empty")).unwrap();
+    fs::write(root.join("new"), b"created").unwrap();
+    assert_eq!(capture_before(&root, &requests, &first).unwrap(), first);
+    assert!(serde_json::from_value::<Vec<CaptureRequest>>(json!([{"path":"old","intent":"modify","extra":true}])).is_err());
+}
+
+#[test]
+fn case4_explicit_write_paths_follow_actual_cwd_without_read_or_payload_false_positives() {
+    use ody_project_system::codex_hook::product_effect::explicit_code_write_paths;
+    let directory = TestDirectory::new();
+    let root = directory.0.canonicalize().unwrap();
+    let project = root.join("project");
+    fs::create_dir_all(project.join("sub")).unwrap();
+    let shell = |command: String| CodexHookInput::parse(&json!({
+        "session_id":"s", "turn_id":"t", "cwd":root, "hook_event_name":"PreToolUse",
+        "tool_name":"Bash", "tool_use_id":"paths", "tool_input":{"command":command,"workdir":project}
+    }).to_string()).unwrap();
+    for (command, expected) in [
+        ("printf 'text > fake'", vec![]), ("cat < input", vec![]),
+        ("printf x > 'sub/file name' 2>&1", vec!["sub/file name"]),
+        ("cd -- sub && printf x > file", vec!["sub/file"]),
+        ("cd -- sub > before-cd && printf x > after-cd", vec!["before-cd", "sub/after-cd"]),
+        ("git -C sub diff > outer", vec!["outer"]),
+        ("sh -c 'printf x > sub/file'", vec!["sub/file"]),
+        ("tee -a sub/file", vec!["sub/file"]), ("rm -f sub/file", vec!["sub/file"]),
+        ("cp source sub", vec!["sub/source"]), ("mv source sub", vec!["source", "sub/source"]),
+        ("python3 -c 'print(\"data/path\")'", vec![]),
+        ("cd $READ_DIR && cat input", vec![]),
+    ] {
+        let found = explicit_code_write_paths(&shell(command.into()), &root, &project).unwrap();
+        assert_eq!(found, expected.into_iter().map(str::to_owned).collect(), "{command}");
+    }
+    assert!(explicit_code_write_paths(&shell("printf x > $TARGET".into()), &root, &project).is_err());
+    assert!(explicit_code_write_paths(&shell("cd $WRITE_DIR && printf x > file".into()), &root, &project).is_err());
+    let patch = CodexHookInput::parse(&json!({"session_id":"s","turn_id":"t","cwd":root,
+        "hook_event_name":"PreToolUse","tool_name":"apply_patch","tool_use_id":"p",
+        "tool_input":{"input":"*** Begin Patch\n*** Update File: project/source\n*** Move to: project/sub/dest\n@@\n-old\n+new\n*** End Patch"}
+    }).to_string()).unwrap();
+    assert_eq!(explicit_code_write_paths(&patch, &root, &project).unwrap(),
+        ["source".into(), "sub/dest".into()].into_iter().collect());
+    let write = CodexHookInput::parse(&json!({"session_id":"s","turn_id":"t","cwd":project,
+        "hook_event_name":"PreToolUse","tool_name":"Write","tool_use_id":"w",
+        "tool_input":{"file_path":"sub/explicit","content":"data/only"}}).to_string()).unwrap();
+    assert_eq!(explicit_code_write_paths(&write, &root, &project).unwrap(), ["sub/explicit".into()].into_iter().collect());
+    #[cfg(unix)] {
+        fs::write(project.join("original"), b"original").unwrap();
+        std::os::unix::fs::symlink(project.join("original"), project.join("alias")).unwrap();
+        assert!(explicit_code_write_paths(&shell("printf x > alias".into()), &root, &project).is_err());
+        assert!(explicit_code_write_paths(&shell("cp original alias".into()), &root, &project).is_err());
+        assert_eq!(explicit_code_write_paths(&shell("cp alias sub".into()), &root, &project).unwrap(),
+            ["sub/alias".into()].into_iter().collect());
+    }
+}
+
+#[test]
+fn case4_current_v3_edit_requires_exact_capture_and_keeps_create_delete_and_start_binding() {
+    for stage in [CanonicalStage::Implementation, CanonicalStage::Correction] {
+        let directory = TestDirectory::new();
+        let fixture = seed_report_fixture_with_start_order(&directory.0, None, false, false,
+            if stage == CanonicalStage::Implementation { 1 } else { 3 }, Some(stage));
+        let installed = ProjectCodexHookManager::new(&fixture.bootstrap_root).unwrap()
+            .resolve_dispatch_target().unwrap().executable_path().to_path_buf();
+        let (records, state) = c18_snapshot(&fixture.canonical);
+        let view = DelegatedLifecycleService::project_snapshot(&records, state).unwrap();
+        let injection = records.iter().rev().find(|r| r.source().kind() == CanonicalSourceKind::InjectionBundle).unwrap();
+        let binding = DelegatedLifecycleService::executing_code_binding(&records, injection.source().record_id()).unwrap();
+        let mut argv = vec!["capture".into(), "--repo-root".into(), fixture.bootstrap_root.to_string_lossy().into_owned(),
+            "--injection-record-id".into(), injection.source().record_id().into(), "--input-json".into(), String::new()];
+        fs::write(fixture.project_root.join("code.txt"), b"user original\n").unwrap();
+        fs::write(fixture.project_root.join("delete.txt"), b"").unwrap();
+        argv[6] = json!([{"path":"project/code.txt","intent":"modify"}]).to_string();
+        let error = with_test_hook_executable(&installed, || crate::code_evidence_entrypoint::run(&argv)).unwrap_err().to_string();
+        assert!(error.contains("exists=false") && error.contains("project/code.txt"), "{error}");
+        assert_eq!(c18_snapshot(&fixture.canonical).0, records);
+        // A legitimate absence at another path must never authorize editing this existing file.
+        argv[6] = json!([{"path":"project/code.txt","intent":"create"}]).to_string();
+        with_test_hook_executable(&installed, || crate::code_evidence_entrypoint::run(&argv)).unwrap();
+        let event = |name: &str, tool: &str, input: Value| json!({
+            "session_id":binding.source().runtime().runtime_session_ref().value().unwrap(),
+            "turn_id":binding.source().runtime().runtime_turn_ref().value().unwrap(),
+            "agent_id":view.runtime_agent_id().unwrap(), "agent_type":"default", "cwd":fixture.bootstrap_root,
+            "hook_event_name":"PreToolUse", "tool_name":tool,"tool_use_id":name,"tool_input":input});
+        let patch = "*** Begin Patch\n*** Update File: project/code.txt\n@@\n-user original\n+changed\n*** Add File: project/new.txt\n+new\n*** Delete File: project/delete.txt\n*** End Patch";
+        let before_denial = c18_snapshot(&fixture.canonical).0;
+        let response = case4_run_hook(&fixture, &installed, event("uncaptured", "apply_patch", json!({"input":patch})));
+        assert_eq!(response["hookSpecificOutput"]["permissionDecision"], "deny", "{response}");
+        assert!(response.to_string().contains("code.txt"));
+        assert_eq!(fs::read(fixture.project_root.join("code.txt")).unwrap(), b"user original\n");
+        assert_eq!(c18_snapshot(&fixture.canonical).0, before_denial);
+        argv[6] = json!([{"path":"code.txt","intent":"modify"},{"path":"new.txt","intent":"create"},
+            {"path":"delete.txt","intent":"delete"}]).to_string();
+        with_test_hook_executable(&installed, || crate::code_evidence_entrypoint::run(&argv)).unwrap();
+        let response = case4_run_hook(&fixture, &installed, event("captured", "apply_patch", json!({"input":patch})));
+        assert_ne!(response["hookSpecificOutput"]["permissionDecision"], "deny", "{response}");
+        for (name, path, denied) in [("known-output", "code.txt", false), ("missing-output", "other.txt", true)] {
+            let response = case4_run_hook(&fixture, &installed, event(name, "Bash",
+                json!({"command":format!("printf changed > {path}"), "workdir":fixture.project_root})));
+            assert_eq!(response["hookSpecificOutput"]["permissionDecision"] == "deny", denied, "{response}");
+        }
+        fs::write(fixture.project_root.join("code.txt"), b"changed\n").unwrap();
+        fs::write(fixture.project_root.join("new.txt"), b"new\n").unwrap();
+        fs::remove_file(fixture.project_root.join("delete.txt")).unwrap();
+        let captured = c18_snapshot(&fixture.canonical).0;
+        with_test_hook_executable(&installed, || crate::code_evidence_entrypoint::run(&argv)).unwrap();
+        assert_eq!(c18_snapshot(&fixture.canonical).0, captured);
+        let (first, _) = code_change_evidence::before_files(&captured, injection.source().record_id(), binding.source().record_id()).unwrap();
+        assert_eq!(first.iter().find(|f| f.path == "code.txt").unwrap().bytes().unwrap(), Some(b"user original\n".to_vec()));
+        argv[0] = "seal".into();
+        argv[6] = json!([{"path":"code.txt","reason":"edit"}, {"path":"new.txt","reason":"create"},
+            {"path":"delete.txt","reason":"delete"}]).to_string();
+        with_test_hook_executable(&installed, || crate::code_evidence_entrypoint::run(&argv)).unwrap();
+        let sealed = c18_snapshot(&fixture.canonical).0;
+        for (path, kind) in [("code.txt","modified"),("new.txt","added"),("delete.txt","deleted")] {
+            let value = code_change_evidence::read(sealed.last().unwrap(), Some(path)).unwrap();
+            assert_eq!(value["change_kind"], kind);
+        }
+    }
+}
 
 pub(super) fn seed_return(fixture: &WaitingRecoveryFixture, stage: CanonicalStage) -> String {
     let (records, state) = c18_snapshot(&fixture.canonical);
@@ -366,6 +508,14 @@ fn case12_canonical_capture_seal_reference_acceptance_and_selective_read() {
             target: binding.source().runtime().runtime_agent_id().value().unwrap().into(),
         },
     );
+    let installed = ProjectCodexHookManager::new(&fixture.bootstrap_root).unwrap()
+        .resolve_dispatch_target().unwrap().executable_path().to_path_buf();
+    let followup_patch = json!({"session_id":"session-old", "turn_id":"case12-followup-turn",
+        "agent_id":binding.source().runtime().runtime_agent_id().value().unwrap(), "agent_type":"default",
+        "cwd":fixture.project_root, "hook_event_name":"PreToolUse", "tool_name":"apply_patch",
+        "tool_use_id":"case4-followup-write", "tool_input":{"input":"*** Begin Patch\n*** Update File: code.txt\n@@\n-old\n+new\n*** End Patch"}});
+    let response = case4_run_hook(&fixture, &installed, followup_patch);
+    assert_ne!(response["hookSpecificOutput"]["permissionDecision"], "deny", "{response}");
     let (rows, _) = c18_snapshot(&fixture.canonical);
     let final_bytes = b"corrected in the same attempt\n";
     let revised = code_change_evidence::append(

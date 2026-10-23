@@ -594,6 +594,12 @@ fn factual_attempt_sequence(
     record: &StoredCanonicalSource,
     records: &[StoredCanonicalSource],
 ) -> Option<u64> {
+    if ody_application::services::selective_verification::managed::execution::is_record(record) {
+        let receipt = ody_application::services::selective_verification::managed::execution::decode(record).ok()?;
+        let owner = records.iter().find(|r| r.source().record_id() == receipt.injection_record_id)?;
+        let injection = CompleteDelegatedInjection::decode(owner.source().payload()).ok()?;
+        return Some(injection.attempt().sequence().get());
+    }
     if let Some(data) = ody_application::services::runtime_recovery_service::decode(record).ok()? {
         use ody_domain::canonical_recovery::runtime::RuntimeRecoveryEvent;
         let original = match data.event {
@@ -682,7 +688,7 @@ fn stage8_check_matrix(
     };
     let matrix = if injection.declares_stage8_check_matrix_contract() {
         Some(
-            ody_application::services::selective_verification::validate_return(&injection, return_record.source().payload()).map_err(
+            ody_application::services::selective_verification::validate_return_with_records(&injection, return_record.source().payload(), &attempt_lineage.iter().map(|r| (*r).clone()).collect::<Vec<_>>()).map_err(
                 |error| integrity(format!("Stage 8 정형 검사표를 해독할 수 없습니다: {error}")),
             )?,
         )

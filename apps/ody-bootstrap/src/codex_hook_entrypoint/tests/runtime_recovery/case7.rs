@@ -4,7 +4,7 @@ use ody_application::services::delegated_lifecycle_service::followup as lifecycl
 use ody_application::services::runtime_recovery_service;
 use ody_domain::canonical_recovery::runtime::RuntimeRecoveryEvent;
 
-fn incomplete(directory: &TestDirectory) -> (WaitingRecoveryFixture, PathBuf, PathBuf) {
+pub(super) fn incomplete(directory: &TestDirectory) -> (WaitingRecoveryFixture, PathBuf, PathBuf) {
     let phase = Stage4RecoveryPhase::DispatchPostObserved;
     let fixture = seed_stage4_recovery_fixture(&directory.0, phase, None);
     let (sessions, child, _) = native_fixture(&fixture, phase);
@@ -26,7 +26,7 @@ fn read_lines(path: &Path) -> Vec<Value> {
         .collect()
 }
 
-fn observe(agent: &str, parent: &str, turn: &str) -> EntryResult<Option<Vec<u8>>> {
+pub(super) fn observe(agent: &str, parent: &str, turn: &str) -> EntryResult<Option<Vec<u8>>> {
     assert_eq!(agent, CHILD);
     assert_eq!(parent, "session-old");
     ody_project_system::codex_app_server::select_interrupted_turn(
@@ -634,7 +634,34 @@ fn case18_stop_closes_only_after_reviewed_recovery_actually_fails() {
     }
 }
 
-fn waiting_for_approval(agent: &str, parent: &str, turn: &str)
+#[test]
+fn case3_late_original_stop_does_not_replace_current_followup_observation() {
+    let directory = TestDirectory::new();
+    let (fixture, sessions, child) = incomplete(&directory);
+    recover(&fixture, &sessions);
+    let pending = continued(&fixture, "case3-followup");
+    let pre = admit(&fixture, &pending, "case3-followup-call");
+    append_followup(&sessions, &child, &pre, "current-followup-turn", 20, None);
+    let line = pending.bound().reservation().injection().delegated_return_correlation_line();
+    let stop = CodexHookInput::parse(c18_subagent_raw(Stage4RecoveryPhase::DispatchPostObserved,
+        "SubagentStop", Some(format!("{line}\nold final without native completion")))).unwrap();
+    crate::codex_hook_entrypoint::retained_returns::retain(
+        &stop, &fixture.canonical, &c18_root(&fixture)).unwrap();
+    let before = c18_snapshot(&fixture.canonical);
+    let input = CodexHookInput::parse(super::case3::wait_event(
+        "Wait interrupted by new input.", "case3-followup-event").to_string()).unwrap();
+    let response = recover_returns::after_wait_with_observer(&input, &fixture.canonical,
+        &c18_root(&fixture), || Ok(sessions.clone()), &|agent, parent, turn| {
+            assert_eq!((agent, parent, turn), (CHILD, "session-old", "current-followup-turn"));
+            waiting_for_approval(agent, parent, turn)
+        }).unwrap().unwrap();
+    assert!(format!("{response:?}").contains("waitingOnApproval"));
+    assert_eq!(c18_snapshot(&fixture.canonical), before);
+    let output = super::case3::next_wait(&fixture, json!(3_600_000), "case3-followup-wait");
+    assert_ne!(output["hookSpecificOutput"]["permissionDecision"], "deny", "{output}");
+}
+
+pub(super) fn waiting_for_approval(agent: &str, parent: &str, turn: &str)
     -> EntryResult<Option<ody_project_system::codex_app_server::WorkerTurnObservation>> {
     ody_project_system::codex_app_server::select_worker_turn(&json!({"thread":{
         "id":agent,"parentThreadId":parent,

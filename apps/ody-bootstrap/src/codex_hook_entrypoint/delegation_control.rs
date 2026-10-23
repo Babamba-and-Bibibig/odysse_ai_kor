@@ -87,14 +87,48 @@ pub(super) fn wait_input(
     snapshot: &ody_application::services::canonical_evidence_service::CanonicalCycleSnapshot,
     bootstrap_root: &Path,
 ) -> EntryResult<Option<CodexHookResponse>> {
-    use ody_application::services::next_operation_service::{ExpectedEffect, NextOperationDisposition, OfficialBoundary};
     use ody_project_system::codex_hook::activity::DelegatedWaitOutcome;
+    if input.tool_activity().and_then(|tool| tool.delegated_wait_outcome())
+        != Some(DelegatedWaitOutcome::Pending) { return Ok(None); }
+    // A failed state read cannot silently become a new long wait. Optional
+    // receive-window normalization still leaves malformed/disabled settings alone.
+    Ok(wait_input_checked(input, cycle_id, snapshot, bootstrap_root)
+        .unwrap_or_else(|error| Some(CodexHookResponse::DenyPreTool {
+            reason: format!("Ody 추가 위임 대기 거부: 현재 담당 상태를 확인하지 못했습니다: {error}. 원래 근거와 복구 안내를 확인하세요"),
+        })))
+}
+
+fn wait_input_checked(
+    input: &CodexHookInput,
+    cycle_id: &str,
+    snapshot: &ody_application::services::canonical_evidence_service::CanonicalCycleSnapshot,
+    bootstrap_root: &Path,
+) -> EntryResult<Option<CodexHookResponse>> {
+    use ody_application::services::next_operation_service::{ExpectedEffect, NextOperationDisposition, OfficialBoundary};
     let Some(tool) = input.tool_activity() else { return Ok(None) };
-    if tool.delegated_wait_outcome() != Some(DelegatedWaitOutcome::Pending)
-        || input.observed_runtime_agent_id().is_some()
-        || snapshot.state().is_terminal()
-        || root_formal_turn_status_in_records(input, snapshot.records()) != RootFormalTurnStatus::Current {
+    if input.observed_runtime_agent_id().is_some() {
         return Ok(None);
+    }
+    if snapshot.state().is_terminal() || matches!(snapshot.state().view(), CycleStateView::Blocked(_)) {
+        return Ok(Some(CodexHookResponse::DenyPreTool { reason: "종료됐거나 복구가 필요한 싸이클에서 담당자를 다시 기다릴 수 없습니다".into() }));
+    }
+    // Ordinary Stage 3/user approval waiting is not a delegated execution.
+    if DelegatedAttempt::from_active(snapshot.state()).is_err() { return Ok(None); }
+    if root_formal_turn_status_in_records(input, snapshot.records()) != RootFormalTurnStatus::Current {
+        return Ok(Some(CodexHookResponse::DenyPreTool { reason: "위임 대기는 현재 정식 루트 턴에서만 가능합니다".into() }));
+    }
+    let contract = NextOperationService::project_snapshot(cycle_id, snapshot)?;
+    if contract.disposition() != NextOperationDisposition::AwaitExternalBoundary
+        || contract.operation().is_some()
+        || !matches!(contract.effect(), ExpectedEffect::AwaitExternalBoundary(
+            OfficialBoundary::DelegatedPost | OfficialBoundary::DelegatedReturn)) {
+        return Ok(Some(CodexHookResponse::DenyPreTool { reason:
+            "추가 위임 대기 전에 현재 지시·반환 검토·복구 작업을 처리해야 합니다. 최신 next-operation을 확인하세요".into() }));
+    }
+    let view = DelegatedLifecycleService::project_snapshot(snapshot.records(), snapshot.state())?;
+    if !view.awaiting_final_return() || view.injection().is_none() { return Ok(None); }
+    if let Some(reason) = recover_returns::wait_denial(snapshot, bootstrap_root, cycle_id)? {
+        return Ok(Some(CodexHookResponse::DenyPreTool { reason }));
     }
     let Some(window) = receive_window(bootstrap_root) else { return Ok(None) };
     let Some(arguments) = tool.input.as_object() else { return Ok(None) };
@@ -102,15 +136,6 @@ pub(super) fn wait_input(
         let Some(timeout) = value.as_u64() else { return Ok(None) };
         if timeout == 0 || timeout >= window { return Ok(None); }
     }
-    let contract = NextOperationService::project_snapshot(cycle_id, snapshot)?;
-    if contract.disposition() != NextOperationDisposition::AwaitExternalBoundary
-        || contract.operation().is_some()
-        || !matches!(contract.effect(), ExpectedEffect::AwaitExternalBoundary(
-            OfficialBoundary::DelegatedPost | OfficialBoundary::DelegatedReturn)) {
-        return Ok(None);
-    }
-    let view = DelegatedLifecycleService::project_snapshot(snapshot.records(), snapshot.state())?;
-    if !view.awaiting_final_return() || view.injection().is_none() { return Ok(None); }
     if !previous_wait_input_confirmed(input, cycle_id, bootstrap_root, window).unwrap_or(false) {
         return Ok(None);
     }

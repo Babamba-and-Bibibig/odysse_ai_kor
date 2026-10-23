@@ -159,6 +159,8 @@ pub enum WorkerTurnObservation {
     Interrupted(Vec<u8>),
     /// The exact latest worker turn is active and waiting for a host approval.
     WaitingOnApproval,
+    /// The exact latest turn is active/inProgress; this does not prove tool execution.
+    Running,
 }
 
 /// Observes the exact worker at the existing recovery boundary without starting a turn.
@@ -191,7 +193,7 @@ pub fn read_interrupted_turn(
     })
 }
 
-/// Keeps host approval waiting distinct from interruption and an unknown running state.
+/// Keeps an observed active turn distinct from approval waiting and unknown state.
 pub fn select_worker_turn(
     result: &Value,
     thread_id: &str,
@@ -203,20 +205,25 @@ pub fn select_worker_turn(
         return Ok(Some(WorkerTurnObservation::Interrupted(evidence)));
     }
     let thread = &result["thread"];
-    if thread["status"]["type"] != "active"
-        || !thread["status"]["activeFlags"].as_array().is_some_and(|flags|
-            flags.iter().any(|flag| flag == "waitingOnApproval"))
-    {
+    if thread["status"]["type"] != "active" {
         return Ok(None);
     }
     let turns = thread["turns"].as_array().ok_or("담당 snapshot에 turns가 없습니다")?;
     let matching = turns.iter().enumerate()
         .filter(|(_, turn)| turn["id"].as_str() == Some(turn_id)).collect::<Vec<_>>();
     let [(index, turn)] = matching.as_slice() else {
-        return Err("승인 대기 turn이 없거나 모호합니다".into());
+        return Err("활성 담당 턴이 없거나 모호합니다".into());
     };
-    Ok((*index + 1 == turns.len() && turn["status"] == "inProgress")
-        .then_some(WorkerTurnObservation::WaitingOnApproval))
+    if *index + 1 != turns.len() || turn["status"] != "inProgress" {
+        return Ok(None);
+    }
+    let flags = thread["status"]["activeFlags"].as_array()
+        .ok_or("활성 담당 스냅샷에 플래그가 없습니다")?;
+    Ok(Some(if flags.iter().any(|flag| flag == "waitingOnApproval") {
+        WorkerTurnObservation::WaitingOnApproval
+    } else {
+        WorkerTurnObservation::Running
+    }))
 }
 
 /// Selects public identity and terminal failure/interruption fields from a provider response.

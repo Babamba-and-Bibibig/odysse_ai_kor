@@ -5,6 +5,7 @@ use ody_application::ports::raw_evidence_reader::RawEvidenceReader;
 use ody_evidence_db::development_trace::sqlite_raw_evidence_reader::SqliteRawEvidenceReader;
 
 mod case7;
+mod case3;
 
 const CHILD: &str = "019f8575-4b98-74a3-a569-8a2d8f89b28d";
 const CHILD_TURN: &str = "turn-child-dispatch-post-observed";
@@ -82,13 +83,12 @@ fn case17_wait_notification_recovers_original_capacity_proof_without_stop_or_ret
         ("tool_name", json!("unrelated_tool")),
         ("agent_id", json!(CHILD)),
         ("tool_response", json!({"message":"Wait timed out.","timed_out":true})),
-        ("tool_response", json!({"message":"Wait interrupted by new input.","timed_out":false})),
         ("tool_response", json!("Agent errored: capacity")),
     ] {
         let mut ignored = raw.clone(); ignored[field] = replacement;
         let input = CodexHookInput::parse(serde_json::to_vec(&ignored).unwrap()).unwrap();
         assert!(super::super::recover_returns::after_wait_notification(&input, &fixture.canonical,
-            &root, || panic!("a timeout, input interruption or unrelated tool must not poll native state"))
+            &root, || panic!("a timeout or unrelated tool must not poll native state"))
             .unwrap().is_none());
     }
     let notify = |raw: &Value| {
@@ -134,10 +134,14 @@ fn case17_progress_notification_preserves_the_running_execution() {
         "tool_use_id":"case17-progress", "tool_input":{"timeout_ms":180000},
         "tool_response":{"message":"Wait completed.","timed_out":false},
     })).unwrap()).unwrap();
-    let response = super::super::recover_returns::after_wait_notification(
-        &input, &fixture.canonical, &root, || Ok(sessions)).unwrap().unwrap();
+    let response = super::super::recover_returns::after_wait_with_observer(
+        &input, &fixture.canonical, &root, || Ok(sessions),
+        &|agent, parent, turn| {
+            assert_eq!((agent, parent, turn), (CHILD, "session-old", CHILD_TURN));
+            Ok(Some(ody_project_system::codex_app_server::WorkerTurnObservation::Running))
+        }).unwrap().unwrap();
     assert!(matches!(response, CodexHookResponse::AddPostToolContext { ref context }
-        if context.contains("수신 대기") && !context.contains("복구 실패")), "{response:?}");
+        if context.contains("활성 상태") && !context.contains("복구 실패")), "{response:?}");
     assert_eq!(c18_snapshot(&fixture.canonical), before);
 }
 
@@ -1243,7 +1247,7 @@ pub(super) fn finish_current(
         || format!("{}\n{body}", injection.delegated_return_correlation_line()), judgment)
 }
 
-fn finish_current_with_payload(
+pub(super) fn finish_current_with_payload(
     fixture: &WaitingRecoveryFixture,
     injection: &CompleteDelegatedInjection,
     id: &str,

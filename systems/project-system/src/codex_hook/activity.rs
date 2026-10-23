@@ -283,6 +283,13 @@ impl CodexHookInput {
             == Some(DelegatedWaitOutcome::Notification)
     }
 
+    /// A real mailbox or user-input event can trigger recovery. Expiry cannot.
+    #[must_use]
+    pub fn has_delegated_wait_event(&self) -> bool {
+        matches!(self.tool_activity().and_then(ToolActivity::delegated_wait_outcome),
+            Some(DelegatedWaitOutcome::Notification | DelegatedWaitOutcome::UserInput))
+    }
+
     /// Returns the actual hook name without interpreting a lifecycle result.
     #[must_use]
     pub const fn event_name(&self) -> &'static str {

@@ -10,3 +10,5 @@ pub mod project_codex_hooks;
 pub mod short_term_memory;
 
 pub mod code_snapshot;
+/// Deterministic inputs for the managed Stage 8 contract.
+pub mod verification_inputs;

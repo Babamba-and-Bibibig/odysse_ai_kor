@@ -14,9 +14,46 @@ use serde_json::{Value, json};
 
 use super::*;
 
+mod context_delivery;
+mod requests;
+
 const START_ID: &str = "project-documents-start-v1";
 const MAX_DOCUMENT_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_ENTRY_BYTES: usize = 64 * 1024;
+
+pub(super) fn acknowledge_output(args: &[String], response: &CodexHookResponse) -> EntryResult<()> {
+    context_delivery::acknowledge_output(args, response)
+}
+
+pub(super) fn after_release(
+    root: &RootContext<'_>,
+    database: &Path,
+    input: &CodexHookInput,
+    response: CodexHookResponse,
+) -> EntryResult<CodexHookResponse> {
+    requests::after_release(root, database, input, response)
+}
+
+pub(super) fn recover_output(
+    args: &[String],
+    input: &CodexHookInput,
+    response: CodexHookResponse,
+) -> CodexHookResponse {
+    // Optional output recovery must not replace unrelated existing control decisions.
+    match requests::recover_output(args, input, response.clone()) {
+        Ok(recovered) => recovered,
+        Err(error) => response.with_notice(format!("Ody 미처리 요청 전달 확인 실패: {error}. 전달·실행 완료로 간주하지 마세요.")),
+    }
+}
+
+pub(super) fn is_handoff_continuation(args: &[String], input: &CodexHookInput) -> EntryResult<bool> {
+    requests::is_handoff_continuation(args, input)
+}
+
+#[cfg(test)]
+pub(super) fn request_sources(root: &RootContext<'_>, pending: &Value) -> EntryResult<Vec<Value>> {
+    requests::sources(root, pending)
+}
 
 fn digest(bytes: &[u8]) -> String {
     Sha256Digest::of_payload(bytes).to_string()
@@ -253,6 +290,14 @@ fn read_pending(
 ) -> EntryResult<Option<Value>> {
     let active = latest_pending(root, records)?;
     if let Some(active) = &active
+        && active["session"] == session
+        && active["turn"] == turn
+        && records.last().is_some_and(|last| active["head"] == last.source().envelope_hash().to_string())
+        && read_event(root, &format!("{}-superseded", active["id"].as_str().ok_or("마감 id가 없습니다")?))?.is_none()
+    {
+        return Ok(Some(active.clone()));
+    }
+    if let Some(active) = &active
         && (active["session"] != session || active["turn"] != turn)
         && let Some(position) = records
             .iter()
@@ -271,11 +316,15 @@ fn read_pending(
         }
     }
     // Late returns can append a new head while documents are being updated. Preserve the
-    // already authorized user/failure termination, but require a fresh document review.
-    for kind in ["user", "failed"] {
+    // already authorized closeout and its original baseline, but require a fresh review.
+    for kind in ["user", "failed", "normal"] {
         let id = pending_id(records, session, turn, kind)?;
-        let Some(intent) = read_event(root, &intent_id(kind, session, turn))? else { continue };
-        let previous_id = intent["pending_id"].as_str().ok_or("원래 마감 id가 없습니다")?;
+        let intent = read_event(root, &intent_id(kind, session, turn))?;
+        let Some(previous_id) = active.as_ref().filter(|value| value["session"] == session
+                && value["turn"] == turn && value["kind"] == kind)
+            .and_then(|value| value["id"].as_str())
+            .or_else(|| intent.as_ref().and_then(|value| value["pending_id"].as_str()))
+        else { continue };
         if read_event(root, &format!("{previous_id}-superseded"))?.is_some() {
             return Ok(None);
         }
@@ -293,7 +342,7 @@ fn read_pending(
         }
         previous["id"] = json!(id);
         previous["head"] = json!(records.last().unwrap().source().envelope_hash().to_string());
-        previous["documents"] = inventory(root);
+        // A new head requires a new review, not an artificial second document edit.
         previous["supersedes"] = json!(previous_id);
         record_event(root, &id, previous.clone())?;
         return Ok(Some(previous));
@@ -359,14 +408,18 @@ fn transfer_pending(
 ) -> EntryResult<Value> {
     let prompt = input.user_prompt().ok_or("문서 마감 계속에는 실제 root prompt가 필요합니다")?;
     let kind = previous["kind"].as_str().ok_or("마감 종류가 없습니다")?.to_owned();
-    let id = pending_id(records, prompt.session_id(), prompt.turn_id(), &kind)?;
+    let id = format!(
+        "{}-input-{}",
+        pending_id(records, prompt.session_id(), prompt.turn_id(), &kind)?,
+        digest(input.raw())
+    );
     previous["supersedes"] = previous["id"].clone();
     previous["id"] = json!(id);
     previous["session"] = json!(prompt.session_id());
     previous["turn"] = json!(prompt.turn_id());
     previous["head"] =
         json!(records.last().ok_or("마감에 head가 없습니다")?.source().envelope_hash().to_string());
-    previous["documents"] = inventory(root);
+    // Keep the original closeout baseline across real supplemental inputs.
     previous["continuation_prompt"] = json!(std::str::from_utf8(input.raw())?);
     record_event(root, &id, previous.clone())?;
     let superseded = previous["supersedes"].as_str().ok_or("이전 마감이 없습니다")?;
@@ -425,7 +478,7 @@ pub(super) fn continue_on_prompt(
             Ok(None)
         }; // The existing formal recovery path owns cross-session admission.
     }
-    if previous["turn"] == prompt.turn_id() {
+    if requests::contains_prompt(root, &previous, input.raw())? {
         return Ok(Some(CodexHookResponse::AddUserPromptContext {
             context: closeout_context(root, &previous)?,
         }));
@@ -520,6 +573,14 @@ fn closeout_command(root: &RootContext<'_>, pending: &Value, operation: &str) ->
 }
 
 fn closeout_context(root: &RootContext<'_>, pending: &Value) -> EntryResult<String> {
+    closeout_context_with_body(root, pending, false)
+}
+
+fn closeout_context_with_body(
+    root: &RootContext<'_>,
+    pending: &Value,
+    force_body: bool,
+) -> EntryResult<String> {
     let command = closeout_command(root, pending, "finish")?;
     let status = closeout_command(root, pending, "status")?;
     let ender = match entry(root, "ender.md") {
@@ -543,12 +604,21 @@ fn closeout_context(root: &RootContext<'_>, pending: &Value) -> EntryResult<Stri
         json!({"phase":"project_ender_context",
         "session":pending["session"], "turn":pending["turn"], "ender":ender}),
     )?;
+    let delivery = context_delivery::ender_delivery(root, pending, &ender)?;
+    if !force_body && read_event(root, &format!("{}-delivered", delivery["id"].as_str().ok_or("문맥 id가 없습니다")?))?.is_some() {
+        let request_context = requests::review_context(root, pending, false)?;
+        return Ok(format!(
+            "프로젝트 문서 자동 마감 대기. 같은 session/head/현재 ender 본문은 이미 출력됐습니다. 기존 본문을 재사용하되 기억이 없거나 압축 뒤 필요하면 status로 다시 읽으세요. FinalClose는 아직 확정하지 않았습니다.\n본문 참조: {}\n종료 사유: {}\n현재 검토 상태: {}\n{request_context}\n본문 재읽기:\n{status}\n문서 검토 완료:\n{command} --input-json '<기존 문서별 검토 JSON과 requests 판정>'",
+            delivery["id"], pending["reason"], if completed(root, pending)? { "문서 완료; 원래 종료 전달 필요" } else { "문서별 검토·실제 갱신 확인 필요" },
+        ));
+    }
+    let request_context = requests::review_context(root, pending, true)?;
     Ok(format!(
         "프로젝트 문서 자동 마감 대기. FinalClose는 아직 확정하지 않았습니다.\n종료 사유: {}\n{}/doc/ender.md 실제 본문:\n<project-ender>\n{ender}\n</project-ender>\n현재 문서 목록: {}\n이 싸이클의 실제 제품 변경·검사 결과·FAIL/UNRUN·남은 일만 문서 역할에 맞게 정리하세요. 02_recent_changes.md에는 이번 최종 결과를 반드시 갱신하세요. 제품 소스 수정·추가 검사·위임·재시도는 이 마감 권한에 포함되지 않습니다. Ody 루트 ender.md를 실행하거나 ody_doc/를 자동 마감하지 마세요.\n문서는 위 아홉 경로에 대한 apply_patch로만 수정합니다. ender.md 자체를 수정·복구했다면 확인 전에 다음 단독 명령으로 현재 본문을 다시 읽으세요:\n{status}\n이후 다음 단독 명령에 --input-json '<JSON>'을 붙여 확인합니다:\n{command}\nJSON 형식: {{\"summary\":\"실제 제품 작업 요약\",\"documents\":[{{\"path\":\"파일명\",\"disposition\":\"updated 또는 unchanged\",\"reason\":\"변경 또는 NO CHANGE의 실제 이유\"}}]}}. 아홉 파일을 각각 한 번 검토하며 갱신 여부는 마감 시작 해시와 비교합니다. 확인 뒤 원래 정상 종료 명령을 새 입력으로 실행하거나 오류/사용자 종료의 실제 Stop을 계속하세요.",
         pending["reason"].as_str().unwrap_or("싸이클 완료"),
         root.project_root,
         inventory(root),
-    ))
+    ) + &format!("\n{request_context}") + &context_delivery::marker(&delivery))
 }
 
 /// Called only after the original termination boundary has proved its authority.
@@ -642,6 +712,7 @@ pub(super) fn finish(root: &RootContext<'_>, pending: &Value, review: Value) -> 
     if review["summary"].as_str().is_none_or(|value| value.trim().is_empty()) {
         return Err("프로젝트 문서 마감에는 실제 제품 작업 요약이 필요합니다".into());
     }
+    requests::validate_review(root, pending, &review)?;
     let entries = review["documents"].as_array().ok_or("프로젝트 문서를 각각 검토하세요")?;
     let mut seen = BTreeSet::new();
     for entry in entries {
@@ -931,7 +1002,13 @@ pub(crate) fn run(args: &[String]) -> EntryResult<()> {
         return Err("프로젝트 문서 마감은 연결된 root session에 속해야 합니다".into());
     }
     match command.as_str() {
-        "status" => println!("{}", closeout_context(&root, &pending)?),
+        "status" => {
+            let context = closeout_context_with_body(&root, &pending, true)?;
+            let mut output = std::io::stdout().lock();
+            writeln!(output, "{context}")?;
+            output.flush()?;
+            context_delivery::acknowledge_context(&root, &context)?;
+        }
         "finish" => {
             let result = finish(
                 &root,

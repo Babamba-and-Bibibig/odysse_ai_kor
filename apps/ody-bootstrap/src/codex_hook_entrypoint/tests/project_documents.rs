@@ -7,6 +7,8 @@ use ody_project_system::codex_hook::product_effect::{
 };
 use serde_json::{Value, json};
 
+mod case6;
+
 fn seed_documents(fixture: &WaitingRecoveryFixture) {
     fs::create_dir_all(fixture.project_root.join("doc")).unwrap();
     for name in PROJECT_DOCUMENT_FILES {
@@ -41,6 +43,9 @@ fn finish_review(root: &RootContext<'_>, pending: &Value) -> Value {
         "documents":PROJECT_DOCUMENT_FILES.iter().map(|name| json!({
             "path":name, "disposition":if files[name] == pending["documents"][name] { "unchanged" } else { "updated" },
             "reason":if files[name] == pending["documents"][name] { "Reviewed; this document's role has no changed facts" } else { "Recorded actual project result" },
+        })).collect::<Vec<_>>(),
+        "requests":docs::request_sources(root, pending).unwrap().iter().map(|source| json!({
+            "source_id":source["source_id"], "disposition":"closeout", "reason":"This fixture asks only for document closeout"
         })).collect::<Vec<_>>()})
 }
 
@@ -554,6 +559,15 @@ fn project_document_late_head_keeps_user_end_and_requires_fresh_review() {
         service.append_source(state, records.len() as u64, source).unwrap();
     };
     append_plan(1);
+    let normal_stop = c21_f_stop_input("session-old", "turn-old", false, None);
+    docs::prepare(&root(&fixture), &records(&fixture), &normal_stop, "normal", "normal closeout").unwrap();
+    let normal = docs::pending(&root(&fixture), &records(&fixture), &normal_stop).unwrap().unwrap();
+    append_plan(2);
+    let refreshed = docs::pending(&root(&fixture), &records(&fixture), &normal_stop).unwrap().unwrap();
+    assert_ne!(refreshed["id"], normal["id"]);
+    assert_eq!(refreshed["documents"], normal["documents"]);
+    assert!(docs::request_sources(&root(&fixture), &refreshed).unwrap().is_empty(),
+        "a late canonical record must not invent a new request from the original order");
     let end = CodexHookInput::parse(
         json!({"hook_event_name":"UserPromptSubmit", "session_id":"session-old",
         "turn_id":"turn-end", "prompt":FORMAL_CYCLE_END_MARKER})
@@ -564,7 +578,7 @@ fn project_document_late_head_keeps_user_end_and_requires_fresh_review() {
     run_waiting_recovery_prompt(&fixture, end.raw());
     let before = records(&fixture);
     let previous = docs::pending(&root(&fixture), &before, &end).unwrap().unwrap();
-    append_plan(2);
+    append_plan(3);
     let after = records(&fixture);
     let current = docs::pending(&root(&fixture), &after, &end).unwrap().unwrap();
     assert_ne!(current["id"], previous["id"]);

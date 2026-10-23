@@ -12,6 +12,10 @@ use ody_domain::canonical_evidence::{CanonicalRole, CanonicalSourceKind, Persist
 use ody_domain::canonical_recovery::runtime::{CompletedReturnSource, RuntimeRecoveryEvent};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+/// Program-captured inputs and execution receipts for the explicitly selected v2 contract.
+pub mod managed;
+pub mod result;
 use std::collections::{BTreeMap, BTreeSet};
 
 type Result<T> = std::result::Result<T, String>;
@@ -22,7 +26,7 @@ const PLAN_SCHEMA: &str = "ody.stage8-work-plan.v1";
 const RESULT_SCHEMA: &str = "ody.stage8-execution.v1";
 
 /// Current root input guidance, shared by dispatch and next-operation.
-pub const INPUT_GUIDANCE: &str = "검사별 재사용에는 현재 작업과 전체 필수 검사 목록으로 ody.stage8-work-request.v1 객체를 새로 작성하세요. ody_doc/verification-reuse.md를 참조하세요. execute/adopt/undetermined와 execution_order를 구분하세요. 이전 지시나 중첩된 검증 객체를 복사하지 마세요. 실제 변경, 직접 호출자, 외부 상태 의존성을 검토하세요. 해시만으로 영향 검토를 대신할 수 없습니다. 준비와 사용 가능한 기존 실행파일은 format, regression 또는 release를 실행했다는 뜻이 아닙니다. 기존 자유 형식 업무 입력은 계속 지원됩니다.";
+pub const INPUT_GUIDANCE: &str = "프로그램이 입력을 캡처하고 검사별 실행을 강제하게 하려면 현재 작업과 전체 필수 검사 목록으로 새 ody.stage8-work-request.v2 정의와 선택을 작성하세요; ody_doc/verification-reuse.md를 참고하세요. 해시를 제출하거나 저장된 계획을 복사하지 마세요. verification prepare로 직접 PASS 후보와 검토할 변경을 확인하세요; dispatch가 실제 입력을 다시 캡처합니다. 실제 의존성, 호출자와 외부 상태를 검토하세요. Execute는 주입된 verification run argv만 사용하고 result는 영수증으로 뒷받침된 사실을 생성합니다. 미확정 실행은 조회해야 하며 자동으로 다시 시작하면 안 됩니다. 기존 v1/자유형 업무는 v2를 선택하지 않은 싸이클에서만 계속 지원하며 선택한 싸이클은 하위 계약으로 바꿀 수 없습니다.";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -44,12 +48,14 @@ impl SourceRef {
     }
 }
 
+/// A captured input identity. Managed requests cannot submit these values directly.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Input {
-    // Identifies the product/binary/check branch/helper/fixture/config and the exact hash scope.
-    key: String,
-    sha256: String,
+pub struct Input {
+    /// Identifies the product/binary/check branch/helper/fixture/config and exact scope.
+    pub key: String,
+    /// Digest computed by the input producer; v2 dispatch always recaptures it.
+    pub sha256: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -114,6 +120,8 @@ struct Work {
     runtime_paths: Option<RuntimePaths>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     binding: Option<Binding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    managed: Option<managed::ManagedPlan>,
 }
 
 #[derive(Deserialize)]
@@ -127,7 +135,7 @@ struct Execution {
 
 fn decode(text: &str) -> Result<Option<Work>> {
     let Ok(value) = serde_json::from_str::<Value>(text) else { return Ok(None) };
-    if !matches!(value.get("schema").and_then(Value::as_str), Some(REQUEST_SCHEMA | PLAN_SCHEMA)) {
+    if !matches!(value.get("schema").and_then(Value::as_str), Some(REQUEST_SCHEMA | PLAN_SCHEMA | managed::REQUEST_SCHEMA | managed::PLAN_SCHEMA)) {
         return Ok(None);
     }
     // Decode from the original bytes so duplicate keys are errors, not last-value-wins.
@@ -139,7 +147,7 @@ fn decode(text: &str) -> Result<Option<Work>> {
 /// Selects the explicit version without interpreting arbitrary caller JSON as a new contract.
 pub fn is_declared(text: &str) -> bool {
     serde_json::from_str::<Value>(text).ok().is_some_and(|v| {
-        matches!(v.get("schema").and_then(Value::as_str), Some(REQUEST_SCHEMA | PLAN_SCHEMA))
+        matches!(v.get("schema").and_then(Value::as_str), Some(REQUEST_SCHEMA | PLAN_SCHEMA | managed::REQUEST_SCHEMA | managed::PLAN_SCHEMA))
     })
 }
 
@@ -169,6 +177,7 @@ fn same_inputs(a: &[Input], b: &[Input]) -> bool {
 }
 
 fn shape(work: &Work) -> Result<()> {
+    managed::validate_plan(work)?;
     require(
         nonblank(&work.current_task) && nonblank(&work.change_summary),
         "현재 작업과 변경 검토가 필요합니다",
@@ -246,7 +255,7 @@ fn plan(injection: &CompleteDelegatedInjection) -> Result<Option<Work>> {
     let work = decode(injection.stage_work_input())?
         .ok_or("선택 검증 계약에 현재 작업 계획이 없습니다")?;
     require(
-        work.schema == PLAN_SCHEMA && work.binding.is_some(),
+        matches!(work.schema.as_str(), PLAN_SCHEMA | managed::PLAN_SCHEMA) && work.binding.is_some(),
         "선택 검증 계약에는 결속된 작업 계획이 필요합니다",
     )?;
     shape(&work)?;
@@ -415,6 +424,12 @@ fn validate_selection(work: &Work, records: &[StoredCanonicalSource]) -> Result<
             break;
         }
     }
+    validate_adoptions(work, records)?;
+    managed::validate_selection(work, records)
+}
+
+fn validate_adoptions(work: &Work, records: &[StoredCanonicalSource]) -> Result<()> {
+    let approval = latest(records, CanonicalSourceKind::UserApproval)?;
     for check in &work.checks {
         let Action::Adopt { source: reference } = &check.action else { continue };
         require(
@@ -499,9 +514,11 @@ fn validate_selection(work: &Work, records: &[StoredCanonicalSource]) -> Result<
 
 /// Checks caller input before protected dispatch starts. Legacy bytes are not transformed.
 pub fn preflight(text: &str, records: &[StoredCanonicalSource]) -> Result<()> {
+    require(!managed::selected(records) || managed::is_managed(text),
+        "이 싸이클은 관리형 검증을 선택했습니다; v2 계약을 제출하세요")?;
     if let Some(work) = decode(text)? {
         require(
-            work.schema == REQUEST_SCHEMA && work.binding.is_none(),
+            matches!(work.schema.as_str(), REQUEST_SCHEMA | managed::REQUEST_SCHEMA) && work.binding.is_none(),
             "요청을 새로 작성하세요. 이전에 결속된 계획을 제출하지 마세요",
         )?;
         validate_selection(&work, records)?;
@@ -524,7 +541,7 @@ pub fn prepare(
         "선택 검증에는 Stage 8이 필요합니다",
     )?;
     let cutoff = records.last().ok_or("지시 발행에 정식 기준점이 없습니다")?;
-    work.schema = PLAN_SCHEMA.into();
+    work.schema = if work.managed.is_some() { managed::PLAN_SCHEMA } else { PLAN_SCHEMA }.into();
     work.binding = Some(Binding {
         cycle_id: cutoff.source().cycle_id().into(),
         attempt: attempt.sequence().get(),
@@ -542,6 +559,10 @@ pub fn validate_injection(
     injection: &CompleteDelegatedInjection,
     records: &[StoredCanonicalSource],
 ) -> Result<()> {
+    if injection.attempt().stage() == CanonicalStage::Verification {
+        require(!managed::selected(records) || managed::is_managed(injection.stage_work_input()),
+            "저장된 관리형 정책을 다른 입력 형식으로 해제할 수 없습니다")?;
+    }
     require(
         !is_declared(injection.stage_work_input())
             || injection.declares_selective_verification_contract(),
@@ -691,9 +712,22 @@ pub fn validate_return(
     injection: &CompleteDelegatedInjection,
     payload: &[u8],
 ) -> Result<Stage8CheckMatrix> {
+    validate_return_with_records(injection, payload, &[])
+}
+
+/// Managed results additionally require immutable program receipts from the canonical prefix.
+pub fn validate_return_with_records(
+    injection: &CompleteDelegatedInjection,
+    payload: &[u8],
+    records: &[StoredCanonicalSource],
+) -> Result<Stage8CheckMatrix> {
     let matrix = injection.decode_stage8_check_matrix_return(payload).map_err(|e| e.to_string())?;
     if let Some(work) = plan(injection)? {
         let summary = validate_matrix(&work, &matrix)?;
+        if work.managed.is_some() {
+            require(!records.is_empty(), "관리형 결과에는 정식 실행 근거가 필요합니다")?;
+            managed::execution::validate_matrix_receipts(injection, &matrix, records)?;
+        }
         return matrix.with_execution_summary(summary).map_err(|e| e.to_string());
     }
     Ok(matrix)
@@ -720,7 +754,7 @@ pub fn current_view(records: &[StoredCanonicalSource]) -> Result<Option<Value>> 
         .collect::<Vec<_>>();
     let latest_return = followup::select_result(&lineage).map_err(|e| e.to_string())?;
     let matrix =
-        latest_return.map(|r| validate_return(&injection, r.source().payload())).transpose();
+        latest_return.map(|r| validate_return_with_records(&injection, r.source().payload(), records)).transpose();
     let validation_error = matrix.as_ref().err().cloned();
     let matrix = matrix.ok().flatten();
     let checks = work.checks.iter().map(|check| {

@@ -12,6 +12,7 @@ mod project_history_entrypoint;
 mod project_profile_entrypoint;
 mod project_report_entrypoint;
 mod short_term_memory_entrypoint;
+mod verification_entrypoint;
 
 use std::env;
 use std::error::Error;
@@ -60,6 +61,9 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     if args.first().is_some_and(|value| value == "code-evidence") {
         return code_evidence_entrypoint::run(&args[1..]);
     }
+    if args.first().is_some_and(|value| value == "verification") {
+        return verification_entrypoint::run(&args[1..]);
+    }
     if args.first().is_some_and(|value| value == "memory") {
         return short_term_memory_entrypoint::run(&args[1..]);
     }
@@ -83,7 +87,7 @@ pub(crate) fn is_help_request(args: &[String]) -> bool {
     let flag = |value: &str| matches!(value, "help" | "--help" | "-h");
     match args {
         [value] => flag(value),
-        [group, value] => matches!(group.as_str(), "cycle" | "memory" | "hook" | "report" | "project" | "trace" | "project-docs") && flag(value),
+        [group, value] => matches!(group.as_str(), "cycle" | "memory" | "hook" | "report" | "project" | "trace" | "project-docs" | "verification") && flag(value),
         [group, command, value] => group == "memory" && matches!(command.as_str(), "save" | "list" | "read") && flag(value),
         _ => false,
     }
@@ -184,6 +188,10 @@ fn print_help() {
          \n  report open --repo-root <BootstrapRoot> [--port <n>]\
          \n  report supplement-code --repo-root <BootstrapRoot> --cycle-id <id> --source-record-id <id> --input-file <verified-before-after.json>\
          \n  code-evidence context --repo-root <BootstrapRoot>\
+         \n  verification prepare --repo-root <BootstrapRoot> --input-json <fresh-v2-request>\
+         \n  verification run --repo-root <BootstrapRoot> --injection-record-id <id> --check-id <id>\
+         \n  verification status --repo-root <BootstrapRoot> --run-id <id>\
+         \n  verification result --repo-root <BootstrapRoot> --injection-record-id <id> --scope <observed-coverage> --limitations <limits>\
          \n  code-evidence capture|seal --repo-root <BootstrapRoot> --injection-record-id <id> --input-json <paths-or-meanings>\
          \n  code-evidence read --repo-root <BootstrapRoot> --record-id <id> [--path <ProjectRoot-relative-file>] [--cycle-id <id>]\
          \n  hook setup-plan --repo-root <path> --installation-id <64hex>\
@@ -198,7 +206,7 @@ fn print_help() {
          \n  cycle prompt --db <path> --cycle-id <id> --snapshot-head-order <n>\
          \n    --snapshot-head-hash <64hex> --dispatch-id <id> --injection-record-id <id>\
          \n    --prompt-sha256 <64hex> --prompt-byte-length <n> [--repo-root <BootstrapRoot>] [--format reference|fields]\
-         \n    fields는 검증된 prompt 필드를 JSON으로 출력합니다. 기본 형식은 --repo-root가 있으면 파일 참조를, 없으면 정확한 바이트를 출력합니다.\
+         \n    fields는 검증된 프롬프트 필드를 JSON으로 출력합니다. 기본값은 --repo-root가 있으면 파일 참조를, 없으면 정확한 바이트를 출력합니다.\
          \n  trace list --cycle-id <id> [--db <path>]\
          \n  trace show --cycle-id <id> --event-id <id> [--db <path>]"
     );

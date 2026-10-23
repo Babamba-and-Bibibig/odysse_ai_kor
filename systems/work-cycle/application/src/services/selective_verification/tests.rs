@@ -1,4 +1,6 @@
 use super::*;
+mod managed_cases;
+mod result_cases;
 use ody_domain::canonical_cycle::{CycleState, JudgmentKind as J, NextDecision as N, WaitReason};
 use ody_domain::canonical_delegation::{
     CompleteDelegatedInjectionInput, ReportInjectionContract, STAGE8_CHECK_MATRIX_OUTPUT_CONTRACT,
@@ -75,6 +77,7 @@ fn request(count: usize) -> Work {
         verification_evidence_files: vec![],
         runtime_paths: None,
         binding: None,
+        managed: None,
     }
 }
 
@@ -138,8 +141,12 @@ fn foundation() -> Vec<StoredCanonicalSource> {
 }
 
 fn injection(text: &str, selective: bool) -> CompleteDelegatedInjection {
+    injection_at(state(), text, selective)
+}
+
+fn injection_at(current: CycleState, text: &str, selective: bool) -> CompleteDelegatedInjection {
     CompleteDelegatedInjection::new_with_return_correlation(
-        state(),
+        current,
         CompleteDelegatedInjectionInput {
             cycle_id: "cycle".into(),
             dispatch_id: "dispatch".into(),
