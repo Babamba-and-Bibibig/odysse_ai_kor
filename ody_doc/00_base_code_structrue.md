@@ -89,6 +89,6 @@ Ody는 개발 작업 절차를 지원하는 시스템이며 실행 명령은 `od
 
 검증 지시 생성과 필수 [Test starter](sub_agent/test/starter.md)는 공통 실행 계약을 전달하고, 승인된 브라우저 검사에만 브라우저 참조 문서를 연결한다. 공통/조건부 입력과 저장 지시 호환의 보호는 [05-10](05_read_before_path_that.md#guard-05-10)이 소유한다.
 
-배포 준비는 `distribution/source-policy.json`의 공개 범위·문서 대응, `review_release.py`의 입력 고정·검토·후보 보관, `review_ai.py`의 번역 요청, `editions.py`의 원문 대조·경로 변환·생성으로 이어진다. 실제 source/language 자료와 `render_source` 결과가 후보 검사·재개·게시 전 재조회에 연결된다. 공개 원본과 사용자 상태를 분리하며 원문 보존·번역·후보 재사용·자동 검사·게시의 상세 보호는 [05-16](05_read_before_path_that.md#guard-05-16), 배포 운영 절차는 개발 저장소의 `distribution/README.md`가 소유한다.
+배포 준비는 `distribution/source-policy.json`의 공개 범위·문서 대응, `review_release.py`의 입력 고정·검토·후보 보관, `review_ai.py`의 번역 요청, `editions.py`의 원문 대조·경로 변환·생성으로 이어진다. `review_release.make_payload`는 `document_test_references`를 통해 변경 문서를 직접 읽는 테스트의 기대 문구를 원문·한영 본문과 연결한다. `review_ai.review_packets`는 실제 호스트 입력 한도를 넘으면 같은 원본의 한영 대응을 유지한 요청으로 나눈다. `update_checks.py`는 이전 게시본에서 후보로 실제 갱신한 뒤 updater를 고정하고 다음 manifest의 파일 추가·이름 변경·삭제와 사용자 자료 보존을 검사한다. 수신자 `ody`는 파일별 목록 대신 manifest와 보호 경계로 갱신 대상을 결정한다. 실제 source/language 자료와 `render_source` 결과가 후보 검사·재개·게시 전 재조회에 연결된다. 공개 원본과 사용자 상태를 분리하며 원문 보존·번역·후보 재사용·자동 검사·게시의 상세 보호는 [05-16](05_read_before_path_that.md#guard-05-16), 배포 운영 절차는 개발 저장소의 `distribution/README.md`가 소유한다.
 
 현재 구조에는 모든 수동/자동 경로의 프로젝트 이름 권위 미통합, 제공자에 독립적인 연동 경계의 미완성, 일부 외부 어댑터의 구체 DB 생성, 표시 타입에 남은 기술·과거 명칭이 있다. 이 설명은 자동 개편 지시가 아니다. 변경 전에 [보호 동작](05_read_before_path_that.md)을 읽고 관련 Case를 등록한다.

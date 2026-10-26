@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import uuid
+import unicodedata
 from contextlib import contextmanager
 
 MANIFEST = "distribution/source-manifest.json"
@@ -24,11 +25,15 @@ PROJECT_DOCS = frozenset("project/doc/" + name for name in (
     "02_recent_changes.md", "03_defects_and_cases.md", "03_case_history.md",
     "04_next_session_work.md", "05_read_before_path_that.md",
 ))
-ROOT_FILES = {"ody", "start.command", ".gitignore", ".cargo/config.toml", "Cargo.toml",
-              "Cargo.lock", "rustfmt.toml", "LICENSE", "THIRD_PARTY_NOTICES", "README.md",
-              "AGENTS.md", "starter.md", "ender.md", "WORKFLOW.md", "JOB_CYCLE_FLOW.md", MANIFEST,
-              "apps/xavi-bootstrap/Cargo.toml"}
-PREFIXES = ("apps/ody-bootstrap/", "systems/", "ody_doc/", "skills/", "tools/ody-assist/")
+# The manifest owns the release inventory. This protocol protects user state,
+# not a second, frozen list of the publisher's file and directory names.
+UPDATE_PROTOCOL = 2
+PROTECTED_PARTS = frozenset((".git", ".codex", ".agents", ".xavi", ".aws", ".ssh",
+                             ".gnupg", "target", "node_modules", "__pycache__", "cache",
+                             "test_projects", "document_history", "project"))
+PRIVATE_NAMES = frozenset(("auth.json", "credentials", "credentials.json", "secrets.json",
+                           ".npmrc", ".pypirc", ".netrc", "id_rsa", "id_dsa",
+                           "id_ecdsa", "id_ed25519"))
 REPOSITORIES = {"ko": "odysse_ai_kor", "en": "odysse_ai_eng"}
 STATE = ".xavi/updates"
 
@@ -54,16 +59,17 @@ def git(root, *arguments, **kwargs):
 
 def allowed(name):
     path = PurePosixPath(name)
-    if (not name or path.is_absolute() or path.as_posix() != name or "\\" in name
-            or any(part in {"..", ".git", ".codex", ".agents", ".xavi", "target", "node_modules"}
-                   for part in path.parts)
-            or any(ord(c) < 32 for c in name)
-            or not (name in ROOT_FILES or name in PROJECT_DOCS or name.startswith(PREFIXES))):
+    parts = path.parts[1:] if name in PROJECT_DOCS else path.parts
+    if (not path.parts or path.is_absolute() or path.as_posix() != name or "\\" in name
+            or any(part in {"..", "."} or part.casefold() in PROTECTED_PARTS for part in parts)
+            or any(ord(c) < 32 or ord(c) == 127 for c in name)
+            or path.name.casefold() in PRIVATE_NAMES or path.name.casefold().startswith(".env")
+            or path.suffix.casefold() in {".db", ".sqlite", ".sqlite3", ".pem", ".key", ".log", ".p12", ".pfx", ".kdbx"}):
         raise ValueError("업데이트 범위 밖의 경로: " + name)
 
 
 def is_document(name):
-    return name.endswith(".md") and not name.startswith("project/")
+    return name.lower().endswith(".md") and not name.startswith("project/")
 
 
 def wanted(name, project_doc, ody_doc):
@@ -125,11 +131,16 @@ def snapshot(root, name):
 def public_tree(root, revision, language=None):
     rows = git(root, "ls-tree", "-rz", revision).split(b"\0")
     entries = {}
+    portable_names = set()
     for row in filter(None, rows):
         metadata, name = row.split(b"\t", 1)
         mode, kind, oid = metadata.split()
         name = name.decode("utf-8")
         allowed(name)
+        portable = unicodedata.normalize("NFD", name).casefold()
+        if portable in portable_names:
+            raise ValueError("대소문자 또는 유니코드 표기가 충돌하는 배포 경로: " + name)
+        portable_names.add(portable)
         if kind != b"blob" or mode not in (b"100644", b"100755"):
             raise ValueError("일반 소스 파일이 아닌 Git 항목: " + name)
         entries[name] = (int(mode, 8) & 0o777, oid)
@@ -149,14 +160,28 @@ def public_tree(root, revision, language=None):
             raise ValueError("소스가 아닌 바이너리 항목: " + name)
         files[name] = (mode, data)
         offset += int(length) + 1
-    manifest = json.loads(files[MANIFEST][1])
+    def unique_object(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("배포 manifest에 중복 키가 있습니다.")
+            result[key] = value
+        return result
+
+    manifest = json.loads(files[MANIFEST][1], object_pairs_hook=unique_object)
     hashes = manifest["files"]
+    if (not isinstance(hashes, dict) or not isinstance(manifest["executable_files"], list)
+            or any(not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value)
+                   for value in hashes.values())
+            or any(not isinstance(name, str) for name in manifest["executable_files"])):
+        raise ValueError("배포 manifest의 파일 목록 형식이 올바르지 않습니다.")
     executable = set(manifest["executable_files"])
     if (manifest["schema"] != 1 or manifest["product"] != "Ody"
             or manifest["language"] not in REPOSITORIES
             or (language and manifest["language"] != language)
             or set(files) != set(hashes) | {MANIFEST} or MANIFEST in hashes
-            or not PROJECT_DOCS <= set(hashes) or not executable <= set(hashes)):
+            or not PROJECT_DOCS | {"ody"} <= set(hashes) or not executable <= set(hashes)
+            or len(executable) != len(manifest["executable_files"])):
         raise ValueError("배포 manifest의 언어·파일 목록이 일치하지 않습니다.")
     for name, (mode, data) in files.items():
         if mode != (0o755 if name in executable else 0o644) or (
@@ -200,7 +225,7 @@ def installation(root):
 
 def build_candidate(root, work, files, status, old):
     if status is None or not any(old.get(name) != files.get(name) for name in old.keys() | files.keys()
-                                 if name.startswith(("apps/", "systems/"))
+                                 if name.startswith(("apps/", "systems/")) or name.endswith((".rs", "/Cargo.toml"))
                                  or name in {"Cargo.toml", "Cargo.lock", ".cargo/config.toml"}):
         return None
     source = work / "source"

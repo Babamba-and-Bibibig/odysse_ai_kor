@@ -153,7 +153,7 @@
       "source": "tools/README.md"
     }
   },
-  "engine_source_commit": "0d56fc84ca5a0e5eed2ceb722ff1be95c5869e0d",
+  "engine_source_commit": "b2f3d6f0739271ddaf1436c2efcebeaa02d29053",
   "executable_files": [
     "ody",
     "start.command"
@@ -166,7 +166,7 @@
     "Cargo.toml": "e108eb274ad53fd180ef59853dd966b18ba4dcd3c2eaba00c60e4501c56bfba7",
     "JOB_CYCLE_FLOW.md": "f58a47eac7bb557365edc2b1fd84a1ebc11b688d098611464107d186fb9fea99",
     "LICENSE": "a903d8087e6ff91d7fc58187ad276d0cbe3a15b99e473a7ff4cdcb37c6b7f641",
-    "README.md": "05cbe94f7f30cd3e9e57f22b2b391e0a1f4a59c3960b8d0a0f1f66c134303c42",
+    "README.md": "bd9b88733b6263828a66cb3df95d144c88bd14524f502712335d6d52f6388e3e",
     "THIRD_PARTY_NOTICES": "f1161afcbc8e282b70b01245ebed763e28b06215b437438213e934d95bf70917",
     "apps/ody-bootstrap/Cargo.toml": "7902e98921b68956af8a7da0185e4c31d4834e9a0b6f01e22cd8358cda56f178",
     "apps/ody-bootstrap/src/canonical_cycle_entrypoint.rs": "586d5fb32c4343ef1b64ea854d80522b07371c6898f0716816ab1875daa7d846",
@@ -272,14 +272,14 @@
     "apps/ody-bootstrap/tests/distribution_report.rs": "1755e3aba561f92012239cee3508a325fcda116a822b5945a91e629baf7c2e84",
     "apps/xavi-bootstrap/Cargo.toml": "5663ef98f48192a302f8da7bcd405826dc9763e5af40d7dc4de6fe4b4793d1be",
     "ender.md": "07906e8a81860f7c09511258696e400cb0fcb2bcda26926ad220382a8562dc9f",
-    "ody": "e05d760a565a4b5b40137f5af09bf3daff2d6cb44aeed02565fd544e5d5976f4",
-    "ody_doc/00_base_code_structrue.md": "2c08b6297401ffca3d73f13ce44c4816d0a3a3e59d2a5ebc162b24b271fa6902",
+    "ody": "dc0ffbbf6fd6c35e443b4da80b2c4ad3b57a76e55d34ca7758b800d5f395bbb4",
+    "ody_doc/00_base_code_structrue.md": "cac064518e24d4db4dff52bf7311d4982f08f8ec3c832869c73250138d30d6b1",
     "ody_doc/01_full_implementation_plan.md": "2ccc415fe758d01a8fe435b56a2be8ac2cfe4d4512d0c622d7dc5aaca229d921",
     "ody_doc/02_recent_changes.md": "475244c5cde2a2931c1a80a9c4b501a50260559b6e972ce14b4ec9caac5e86d6",
     "ody_doc/03_case_history.md": "b7e5c14dd69faf6df1d46d501cd0d8c1e969f7778b433bf89c50478e63c0d7cf",
     "ody_doc/03_defects_and_cases.md": "1a9dc474420617afd54b80649f38c5c9bec431c9897ca9ff1aa08c9c9e64fc11",
     "ody_doc/04_next_session_work.md": "016e9a2bb3641a9aba0c86db8cbfd6651cda41ed3930ebb71aba23de19854eb7",
-    "ody_doc/05_read_before_path_that.md": "7e44f5ccbb79f0b0b3c5d69b7ce55bc369f1d3b30351eb1db07c3bf49e336d91",
+    "ody_doc/05_read_before_path_that.md": "1e6d6768e0b23f909211d3fd759c52f71cc5492686c96868838efd6378bd261d",
     "ody_doc/sub_agent/code/starter.md": "19b00b1f74eefec83feeae4a71cbf81769df55141b2f472c3483a8f68af4be33",
     "ody_doc/sub_agent/correction/starter.md": "cd95be49ac4ceb5a25f5c115579f778a28d47c53c85d1bbe43a0cd0bc5172857",
     "ody_doc/sub_agent/orchestra/starter.md": "7ebf44d8c2fafbe5c933262b2fab9f83f87233290cdf012d146035a84d26c951",
@@ -660,7 +660,7 @@
     "apps/ody-bootstrap/src/verification_entrypoint.rs": "6ee1723bab24bea8bc8bc42ff44f1f534e91752394ee1e6c61acf154d2f3fca2",
     "apps/ody-bootstrap/tests/distribution_report.rs": "f033a73defb021ea472105507a764b6662636932ff0d33e3cef9977a5b94e26a",
     "apps/xavi-bootstrap/Cargo.toml": "5663ef98f48192a302f8da7bcd405826dc9763e5af40d7dc4de6fe4b4793d1be",
-    "ody": "e05d760a565a4b5b40137f5af09bf3daff2d6cb44aeed02565fd544e5d5976f4",
+    "ody": "dc0ffbbf6fd6c35e443b4da80b2c4ad3b57a76e55d34ca7758b800d5f395bbb4",
     "rustfmt.toml": "f74204a6f92aa7422a16ecb2ffe2d5bae0f123b778d08b5db1a398a3c9ca4306",
     "skills/README.md": "f4160025c6bbde6c9bfe3f27373f78362c38ae34b2e1976ed105e38ac198e00f",
     "skills/link.py": "be9aa478187c152b8c6e19c0062a83e43ecaba31fa1a13c81dceca77e241b9fe",
@@ -908,7 +908,7 @@
     "시작.command": "b7efb8f7204a6214c6760cc4d62a2332bde5d8c69f4fbfc90d5f10ce1c538562"
   },
   "source_kind": "reviewed-snapshot",
-  "source_review_sha256": "1b7596ae447c55e2ceb8fd9a156cc7adce811fd877522080118321de16d31c0d",
-  "source_snapshot_sha256": "e36acdc5439e64c9a15d5ed69a0aeb5bcdf7b7ebffb6d9d05761149dae8cb910",
+  "source_review_sha256": "4978ee28c3cc259a06ba8623b8c06a67e6e2e4f7efc335c638f2ff7d7a7057d9",
+  "source_snapshot_sha256": "1745b06f706c7a85ef4f53b9d46b1b94fb054701fdda815998cdd6a7338ad975",
   "version": "0.1.0"
 }
