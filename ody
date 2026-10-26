@@ -186,11 +186,16 @@ def installation(root):
     if sha(executable.read_bytes()) != receipt["executable_sha256"]:
         raise ValueError("현재 설치 실행파일의 해시가 다릅니다.")
     status = json.loads(run(root, [str(executable), "hook", "status", "--repo-root", str(root)]))
-    if status.get("bound_cycle_id") or status.get("pending_cycle_id"):
-        raise ValueError("연결된 작업싸이클을 정식 종료한 뒤 업데이트하세요.")
-    if not status.get("configured"):
+    # ContextInvalid is reported only after hooks and payload pass integrity checks.
+    # A broken or unfinished cycle must still be able to receive its repair.
+    if not status.get("configured") and status.get("status") != "context_invalid":
         raise ValueError("Ody 설치가 비활성 또는 변경 상태입니다. 기존 설치 상태를 먼저 확인하세요.")
-    return status
+    # Compare installation identity across the build, not evolving cycle state.
+    # The installer preserves the latest association under its own mutation lock.
+    return {key: status[key] for key in (
+        "installation_id", "executable_sha256", "installed_hooks_sha256",
+        "stable_gate_sha256", "stable_gate_path",
+    )}
 
 
 def build_candidate(root, work, files, status, old):
@@ -449,7 +454,7 @@ def update(root, *, project_doc=False, ody_doc=False):
         if check_working(root, old, files, project_doc, ody_doc) != changes:
             raise ValueError("빌드 중 로컬 파일이 변경되어 중단했습니다.")
         if installation(root) != status:
-            raise ValueError("준비 중 설치 상태나 작업싸이클 연결이 변경되어 중단했습니다.")
+            raise ValueError("준비 중 Ody 설치가 변경되어 중단했습니다.")
         apply_update(root, work, old_head, new_head, files, changes, candidate)
         print("Ody 업데이트 완료: " + new_head[:12])
         print("변경 전 파일 백업: " + str(work.relative_to(root)) + "/before")
