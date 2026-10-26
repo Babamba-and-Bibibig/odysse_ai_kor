@@ -1,6 +1,6 @@
 # 실행 가능한 입력 보조 도구
 
-현재 actionable의 `assistance.argv_prefix`가 제공한 설치 실행파일을 단독 명령으로 사용한다. 구현은 `tools/ody-assist/`에서 컴파일되므로 Python 래퍼는 필요 없다. 현재 루트와 배정된 담당은 managed Stage8을 포함해 이미 관측한 JSON을 변환할 수 있다. 다른 actor·임의 파일 입력·redirect·추가 명령의 권한은 생기지 않는다.
+현재 actionable의 `assistance.argv_prefix`가 제공한 설치 실행파일을 단독 명령으로 사용한다. 구현은 `systems/ody-assist/`에서 컴파일되므로 Python 래퍼는 필요 없다. 현재 루트와 배정된 담당은 managed Stage8을 포함해 이미 관측한 JSON을 변환할 수 있다. 다른 actor·임의 파일 입력·redirect·추가 명령의 권한은 생기지 않는다.
 
 `<installed-ody> assist <operation> --input-json <JSON> --max-bytes <budget>`
 

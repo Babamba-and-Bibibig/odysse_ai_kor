@@ -14,7 +14,7 @@ mod project_report_entrypoint;
 mod short_term_memory_entrypoint;
 mod verification_entrypoint;
 mod retained_output;
-#[path = "../../../tools/ody-assist/mod.rs"]
+#[path = "../../../systems/ody-assist/mod.rs"]
 mod work_assist;
 
 use std::env;

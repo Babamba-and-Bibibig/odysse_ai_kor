@@ -52,7 +52,7 @@ pub(super) fn decorate(args: &[String], input: &CodexHookInput, encoded: Vec<u8>
             return None;
         }
         let output = std::process::Command::new("python3")
-            .arg(root.join("tools/codex-reset-report/report.py"))
+            .arg(root.join("systems/codex-reset-report/report.py"))
             .arg("hook")
             .stdin(std::process::Stdio::null())
             .output()
