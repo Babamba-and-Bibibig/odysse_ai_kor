@@ -47,7 +47,7 @@ pub(super) fn for_cycle(
 /// purpose without changing the canonical Stage. Reuse the resolved stable snapshot.
 pub(super) fn current_in_phase(args: &[String], reads: &mut HookReadPhase) -> EntryResult<NoticeState> {
     let options = CliOptions::parse(args)?;
-    let root = resolve_bootstrap_root(options.required_non_blank("repo-root")?)?;
+    let root = resolve_hook_management_root(options.required_non_blank("repo-root")?)?;
     let manager = ProjectCodexHookManager::new(root.as_path())?;
     let installation = options.required_non_blank("installation-id")?;
     let label = match manager.resolve_installed_association(installation)? {

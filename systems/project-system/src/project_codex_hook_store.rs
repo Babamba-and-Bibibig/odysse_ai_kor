@@ -2,6 +2,8 @@
 
 #[cfg(test)]
 mod tests;
+mod gate_upgrade;
+pub(crate) use gate_upgrade::{gate_upgrade_pending, pending_gate_candidate, resume_gate_upgrade};
 
 use std::fs;
 use std::io;
@@ -10,7 +12,7 @@ use std::path::{Path, PathBuf};
 use crate::project_codex_hook_config::{
     BIN_DIRECTORY_NAME, HookSnapshot, INSTALLED_HOOKS_FILE_NAME, InstallationReceipt,
     MAX_CONFIG_BYTES, MAX_EXECUTABLE_BYTES, ORIGINAL_HOOKS_FILE_NAME, PAYLOAD_FILE_PREFIX,
-    RECEIPT_FILE_NAME, RECEIPT_VERSION, atomic_replace, create_private_directory, digest,
+    RECEIPT_FILE_NAME, RECEIPT_VERSION, STABLE_GATE_FILE_PREFIX, atomic_replace, create_private_directory, digest,
     encode_receipt, executable_relative_path, hook_snapshot, hooks_path, managed_command,
     merge_hooks, random_token, read_plain_file, stable_gate_relative_path, state_directory,
     sync_directory, write_new_private_file,
@@ -171,6 +173,11 @@ pub(crate) fn plan_payload_activation(
             "legacy hook installation must be rolled back before installing the stable gate",
         ));
     };
+    let (gate_path, gate_sha256) = if receipt.format_version == 1 {
+        (stable_gate_relative_path(executable_sha256), executable_sha256)
+    } else {
+        (gate_path, gate_sha256)
+    };
     plan_installation(
         root,
         installation_id,
@@ -192,6 +199,14 @@ pub(crate) fn post_cleanup_base(
     if digest(&installed) != receipt.installed_hooks_sha256 {
         return Err(artifact_drift("stored installed hook bytes drifted"));
     }
+    original_hook_snapshot(root, receipt)
+}
+
+fn original_hook_snapshot(
+    root: &Path,
+    receipt: &InstallationReceipt,
+) -> ProjectCodexHooksResult<(HookSnapshot, bool)> {
+    let state = state_directory(root);
     let original_path = state.join(ORIGINAL_HOOKS_FILE_NAME);
     let original = if receipt.original_hooks_present {
         let bytes = read_plain_file(&original_path, MAX_CONFIG_BYTES)?;
@@ -295,6 +310,9 @@ pub(crate) fn activate_payload(
     candidate: &InstallationCandidate,
     executable_bytes: &[u8],
 ) -> ProjectCodexHooksResult<InstallationReceipt> {
+    if current.format_version == 1 {
+        return gate_upgrade::begin_gate_upgrade(root, current, candidate, executable_bytes);
+    }
     if current.installation_id != candidate.installation_id
         || current.stable_gate_relative_path.as_ref() != Some(&candidate.stable_gate_relative_path)
         || current.stable_gate_sha256.as_deref() != Some(&candidate.stable_gate_sha256)
@@ -513,7 +531,8 @@ pub(crate) fn verified_owned_executable_paths(
             .map(str::to_owned)
             .ok_or_else(|| artifact_drift("hook executable filename is not UTF-8"))?;
         let expected =
-            name.strip_prefix(PAYLOAD_FILE_PREFIX).filter(|hash| is_lower_hex(hash)).ok_or_else(
+            name.strip_prefix(PAYLOAD_FILE_PREFIX).or_else(|| name.strip_prefix(STABLE_GATE_FILE_PREFIX))
+            .filter(|hash| is_lower_hex(hash)).ok_or_else(
                 || artifact_drift("hook executable directory contains an unexpected entry"),
             )?;
         if artifact_at(&path, expected)? != ArtifactRelation::Exact {
@@ -581,7 +600,7 @@ pub(crate) fn write_receipt(
 }
 
 fn validate_receipt(root: &Path, receipt: &InstallationReceipt) -> ProjectCodexHooksResult<()> {
-    if receipt.format_version != RECEIPT_VERSION {
+    if !matches!(receipt.format_version, 1 | RECEIPT_VERSION) {
         return Err(invalid_state("unsupported 훅 수신 확인서 version"));
     }
     require_hex("installation_id", &receipt.installation_id)?;
@@ -603,7 +622,8 @@ fn validate_receipt(root: &Path, receipt: &InstallationReceipt) -> ProjectCodexH
                 return Err(invalid_state("고정 훅 관문 ownership fields are inconsistent"));
             }
         }
-        (None, None) => {}
+        (None, None) if receipt.format_version == 1 => {}
+        (None, None) => return Err(invalid_state("v2 훅 설치 영수증에는 고정 관문이 필요합니다")),
         _ => return Err(invalid_state("고정 훅 관문 ownership fields are incomplete")),
     }
     if let Some(disabled_by) = &receipt.disabled_by_codex_thread_sha256 {

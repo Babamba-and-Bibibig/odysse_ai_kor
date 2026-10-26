@@ -88,8 +88,38 @@ impl VerifiedProjectRoots {
 
 pub(crate) fn resolve_bootstrap_root(input: &str) -> ContextResult<VerifiedBootstrapRoot> {
     let executable = current_executable()
-        .map_err(|error| format!("cannot resolve current executable: {error}"))?;
+        .map_err(|error| format!("현재 실행파일을 확인할 수 없습니다: {error}"))?;
     resolve_bootstrap_root_for_executable(input, &executable)
+}
+
+/// An installed hook is identified by its canonical root and receipt-backed
+/// executable, never by mutable source or documentation filenames.
+pub(crate) fn resolve_installed_bootstrap_root(input: &str) -> ContextResult<VerifiedBootstrapRoot> {
+    let executable = current_executable()
+        .map_err(|error| format!("현재 실행파일을 확인할 수 없습니다: {error}"))?;
+    resolve_bootstrap_location(input, &executable)
+}
+
+pub(crate) fn resolve_installed_project_roots(input: &str) -> ContextResult<VerifiedProjectRoots> {
+    resolve_project_roots_from_bootstrap(resolve_installed_bootstrap_root(input)?)
+}
+
+/// First setup still requires the source checkout. Existing installation
+/// management validates the receipt in ProjectCodexHookManager instead, so a
+/// candidate can be planned before renamed release files have been applied.
+pub(crate) fn resolve_hook_management_root(input: &str) -> ContextResult<VerifiedBootstrapRoot> {
+    let root = resolve_installed_bootstrap_root(input)?;
+    let receipt = root.as_path().join(".xavi/codex-hooks/receipt.json");
+    match fs::symlink_metadata(receipt) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            for relative_path in BOOTSTRAP_MARKER_PATHS {
+                require_bootstrap_marker(root.as_path(), relative_path)?;
+            }
+        }
+        Err(error) => return Err(error.into()),
+        Ok(_) => {} // The manager must validate the receipt before any operation.
+    }
+    Ok(root)
 }
 
 #[cfg(test)]
@@ -104,6 +134,17 @@ fn resolve_bootstrap_root_for_executable(
     input: &str,
     executable: &Path,
 ) -> ContextResult<VerifiedBootstrapRoot> {
+    let root = resolve_bootstrap_location(input, executable)?;
+    for relative_path in BOOTSTRAP_MARKER_PATHS {
+        require_bootstrap_marker(root.as_path(), relative_path)?;
+    }
+    Ok(root)
+}
+
+fn resolve_bootstrap_location(
+    input: &str,
+    executable: &Path,
+) -> ContextResult<VerifiedBootstrapRoot> {
     let bootstrap_path = fs::canonicalize(input)
         .map_err(|error| format!("cannot resolve BootstrapRoot path {input:?}: {error}"))?;
     require_named_plain_directory(&bootstrap_path, "BootstrapRoot")?;
@@ -111,14 +152,10 @@ fn resolve_bootstrap_root_for_executable(
 
     let ody_path = bootstrap_path.join(".xavi");
     require_named_plain_directory(&ody_path, "BootstrapRoot .xavi 디렉터리")?;
-    for relative_path in BOOTSTRAP_MARKER_PATHS {
-        require_bootstrap_marker(&bootstrap_path, relative_path)?;
-    }
-
     let executable_path = fs::canonicalize(executable).map_err(|error| {
         format!("cannot resolve current executable path {}: {error}", executable.display())
     })?;
-    require_named_plain_file(&executable_path, "current executable")?;
+    require_named_plain_file(&executable_path, "현재 실행파일")?;
     let development_bin_root = bootstrap_path.join("target");
     let installed_bin_root = bootstrap_path.join(".xavi/codex-hooks/bin");
     if !is_strict_descendant(&executable_path, &development_bin_root)

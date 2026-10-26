@@ -88,7 +88,7 @@ pub(super) fn observe_unconfirmed_decision_in_phase(
     };
     let options = CliOptions::parse(args)?;
     options.ensure_only(&["repo-root", "installation-id"])?;
-    let bootstrap_root = resolve_bootstrap_root(options.required_non_blank("repo-root")?)?;
+    let bootstrap_root = resolve_hook_management_root(options.required_non_blank("repo-root")?)?;
     let manager = ProjectCodexHookManager::new(bootstrap_root.as_path())?;
     let installation = options.required_non_blank("installation-id")?;
     if manager.cached_command_is_exactly_disabled(installation)? {
@@ -369,7 +369,7 @@ pub(super) fn observe_unlinked_conversation_receipt_in_phase(
     }
     let options = CliOptions::parse(args)?;
     options.ensure_only(&["repo-root", "installation-id"])?;
-    let verified_bootstrap = resolve_bootstrap_root(options.required_non_blank("repo-root")?)?;
+    let verified_bootstrap = resolve_hook_management_root(options.required_non_blank("repo-root")?)?;
     let bootstrap_root = verified_bootstrap.as_path();
     let manager = ProjectCodexHookManager::new(bootstrap_root)?;
     let installation = options.required_non_blank("installation-id")?;
@@ -535,7 +535,7 @@ impl ActivityTrace {
         }
         let options = CliOptions::parse(args)?;
         options.ensure_only(&["repo-root", "installation-id"])?;
-        let bootstrap_root = resolve_bootstrap_root(options.required_non_blank("repo-root")?)?;
+        let bootstrap_root = resolve_hook_management_root(options.required_non_blank("repo-root")?)?;
         let manager = ProjectCodexHookManager::new(bootstrap_root.as_path())?;
         let installation = options.required_non_blank("installation-id")?;
         if manager.cached_command_is_exactly_disabled(installation)? {

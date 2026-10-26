@@ -62,7 +62,8 @@ use crate::next_operation_renderer::{
 #[cfg(test)]
 use crate::project_context::with_test_executable as with_test_hook_executable;
 use crate::project_context::{
-    VerifiedProjectRoots, resolve_bootstrap_root, resolve_cycle_context, resolve_project_roots,
+    VerifiedProjectRoots, resolve_hook_management_root, resolve_cycle_context,
+    resolve_installed_bootstrap_root, resolve_installed_project_roots, resolve_project_roots,
 };
 use crate::project_history_entrypoint::{
     DetectedContinuationCompositionInput, FirstAdmissionCompositionInput, RecoveryPlanningInput,
@@ -76,7 +77,7 @@ use crate::{CliOptions, is_codex_agent_name, json_string};
 type EntryResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
 
 fn resolve_hook_project_roots(input: &str) -> EntryResult<VerifiedProjectRoots> {
-    resolve_project_roots(input)
+    resolve_installed_project_roots(input)
 }
 
 fn current_hook_executable() -> EntryResult<PathBuf> {
@@ -205,7 +206,7 @@ fn case4_bash_pre_guard(input: &CodexHookInput) -> EntryResult<Case4BashPreGuard
         return Ok(Case4BashPreGuard::Pass);
     };
     let current_executable = current_hook_executable()?;
-    let executable = path_text(&current_executable, "current executable")?;
+    let executable = path_text(&current_executable, "현재 실행파일")?;
     Ok(case4_bash_pre_guard_for_command(observation.command(), executable))
 }
 
@@ -250,7 +251,7 @@ fn case4_bash_post_is_relevant(input: &CodexHookInput) -> EntryResult<Option<boo
         return Ok(None);
     };
     let current_executable = current_hook_executable()?;
-    let executable = path_text(&current_executable, "current executable")?;
+    let executable = path_text(&current_executable, "현재 실행파일")?;
     let Ok(arguments) = parse_single_shell_command(observation.command()) else {
         return Ok(Some(false));
     };
@@ -705,7 +706,7 @@ fn case4_association_sha256(
             .ok_or("configured hook status lacks installed hooks digest")?,
         path_text(
             status.stable_gate_path().ok_or("configured hook status lacks stable gate path")?,
-            "stable gate",
+            "고정 관문",
         )?,
         status.stable_gate_sha256().ok_or("configured hook status lacks stable gate digest")?,
         path_text(target.executable_path(), "설치된 실행 파일")?,
@@ -1389,7 +1390,7 @@ fn run_protected_cycle_with_io(args: &[String], stdin: &mut impl Read) -> EntryR
     let store = BashAdmissionStore::new(bootstrap_root, cycle_id)?;
     let executable = current_hook_executable()?;
     let mut actual_argv = vec![
-        path_text(&executable, "current executable")?.to_owned(),
+        path_text(&executable, "현재 실행파일")?.to_owned(),
         crate::PROTECTED_CYCLE_ROUTE.to_owned(),
     ];
     actual_argv.extend_from_slice(args);
@@ -1561,6 +1562,10 @@ pub(crate) fn run(args: &[String], invoked_as: &Path) -> EntryResult<()> {
     }
     if args.first().is_some_and(|command| command == "handle-project") {
         validate_handle_project_process(&args[1..], invoked_as)?;
+        if dispatch_check_only(&CliOptions::parse(&args[1..])?)? {
+            writeln!(io::stdout().lock(), "{{\"hook_entry\":\"ready\",\"mutated\":false}}")?;
+            return Ok(());
+        }
     }
     let mut stdin = io::stdin().lock();
     let mut stdout = io::stdout().lock();
@@ -1569,7 +1574,8 @@ pub(crate) fn run(args: &[String], invoked_as: &Path) -> EntryResult<()> {
 
 fn validate_handle_project_process(args: &[String], invoked_as: &Path) -> EntryResult<()> {
     let options = CliOptions::parse(args)?;
-    options.ensure_only(&["repo-root", "installation-id"])?;
+    options.ensure_only(&["repo-root", "installation-id", "check-only"])?;
+    dispatch_check_only(&options)?;
     let roots = resolve_hook_project_roots(options.required_non_blank("repo-root")?)?;
     let manager = ProjectCodexHookManager::new(roots.bootstrap_root().as_path())?;
     let target = manager.resolve_dispatch_target()?;
@@ -1619,43 +1625,55 @@ fn run_with_activity_reader(
 
 fn dispatch_project(args: &[String], invoked_as: &Path) -> EntryResult<()> {
     let options = CliOptions::parse(args)?;
-    options.ensure_only(&["repo-root"])?;
-    let verified_bootstrap_root = resolve_bootstrap_root(options.required_non_blank("repo-root")?)?;
+    options.ensure_only(&["repo-root", "check-only"])?;
+    let check_only = dispatch_check_only(&options)?;
+    let verified_bootstrap_root = resolve_installed_bootstrap_root(options.required_non_blank("repo-root")?)?;
     let bootstrap_root = verified_bootstrap_root.as_path();
     let manager = ProjectCodexHookManager::new(bootstrap_root)?;
     let target = validate_dispatch_project_process(&manager, invoked_as)?;
     #[cfg(unix)]
     {
-        let error = Command::new(target.executable_path())
-            .args(["hook", "handle-project", "--repo-root"])
+        let mut command = Command::new(target.executable_path());
+        command.args(["hook", "handle-project", "--repo-root"])
             .arg(bootstrap_root)
-            .args(["--installation-id", target.installation_id()])
-            .exec();
+            .args(["--installation-id", target.installation_id()]);
+        if check_only {
+            command.args(["--check-only", "true"]);
+        }
+        let error = command.exec();
         return Err(error.into());
     }
     #[cfg(not(unix))]
     Err("stable project hook dispatch requires Unix process replacement".into())
 }
 
+fn dispatch_check_only(options: &CliOptions) -> EntryResult<bool> {
+    match options.value("check-only") {
+        None => Ok(false),
+        Some("true") => Ok(true),
+        Some(_) => Err("check-only에는 true만 사용할 수 있습니다".into()),
+    }
+}
+
 fn validate_dispatch_project_process(
     manager: &ProjectCodexHookManager,
     invoked_as: &Path,
 ) -> EntryResult<ProjectHookDispatchTarget> {
-    let status = manager.status()?;
-    if status.stable_gate_path() != Some(invoked_as)
-        || status.stable_gate_path() != Some(current_hook_executable()?.as_path())
+    let target = manager.resolve_dispatch_target()?;
+    if target.stable_gate_path() != invoked_as
+        || target.stable_gate_path() != current_hook_executable()?.as_path()
     {
         return Err(
             "internal hook dispatcher requires the exact immutable stable-gate provenance".into()
         );
     }
-    Ok(manager.resolve_dispatch_target()?)
+    Ok(target)
 }
 
 fn setup_plan(args: &[String], stdout: &mut impl Write) -> EntryResult<()> {
     let options = CliOptions::parse(args)?;
     options.ensure_only(&["repo-root", "installation-id"])?;
-    let verified_bootstrap_root = resolve_bootstrap_root(options.required_non_blank("repo-root")?)?;
+    let verified_bootstrap_root = resolve_hook_management_root(options.required_non_blank("repo-root")?)?;
     let bootstrap_root = verified_bootstrap_root.as_path();
     let installation_id = options.required_non_blank("installation-id")?;
     let source_executable = std::fs::canonicalize(std::env::current_exe()?)?;
@@ -1683,7 +1701,7 @@ fn setup_project(args: &[String], stdout: &mut impl Write) -> EntryResult<()> {
         "candidate-sha256",
         "restart-pointer",
     ])?;
-    let verified_bootstrap_root = resolve_bootstrap_root(options.required_non_blank("repo-root")?)?;
+    let verified_bootstrap_root = resolve_hook_management_root(options.required_non_blank("repo-root")?)?;
     let bootstrap_root = verified_bootstrap_root.as_path();
     let project_root = bootstrap_root.join("project");
     let (legacy_repair_database_path, legacy_repair_cycle_id) = options
@@ -1710,6 +1728,21 @@ fn setup_project(args: &[String], stdout: &mut impl Write) -> EntryResult<()> {
         receipt.disposition(),
         ProjectHookSetupDisposition::Installed | ProjectHookSetupDisposition::ConfigurationUpdated
     );
+    // A healthy receipt alone cannot establish that the immutable gate can
+    // enter the current payload. Check the real processes without a hook event.
+    #[cfg(unix)]
+    {
+        let gate = receipt.stable_gate_path().ok_or("setup에 고정 훅 관문이 없습니다")?;
+        let check = Command::new(gate)
+            .args(["hook", "dispatch-project", "--repo-root"])
+            .arg(bootstrap_root).args(["--check-only", "true"]).output()?;
+        let ready = serde_json::from_slice::<serde_json::Value>(&check.stdout).ok()
+            .is_some_and(|value| value["hook_entry"] == "ready" && value["mutated"] == false);
+        if !check.status.success() || !ready {
+            return Err(format!("설치된 훅 진입 검사에 실패했습니다: {}",
+                String::from_utf8_lossy(&check.stderr).trim_end()).into());
+        }
+    }
     writeln!(
         stdout,
         "{{\"status\":{},\"repository_root\":{},\"bound_cycle_id\":{},\"installation_id\":{},\"stable_gate_path\":{},\"stable_gate_sha256\":{},\"executable_path\":{},\"executable_sha256\":{},\"installed_hooks_sha256\":{},\"configured\":true,\"formal_admission\":\"exact_prompt_contains_작업_시작)\",\"formal_plan_decision\":\"same_session_stage3_waiting_userapproval_prompt_contains_작업_계속)\",\"session_handoff\":\"automatic_first_root_UserPromptSubmit_of_bound_cycle\",\"manual_recovery\":\"prompt_contains_exact_작업_복구)\",\"cycle_end_admission\":\"prompt_contains_exact_작업_종료)\",\"fresh_session_required\":{},\"uninstall_required\":true}}",
@@ -1730,7 +1763,7 @@ fn setup_project(args: &[String], stdout: &mut impl Write) -> EntryResult<()> {
 fn status_project(args: &[String], stdout: &mut impl Write) -> EntryResult<()> {
     let options = CliOptions::parse(args)?;
     options.ensure_only(&["repo-root"])?;
-    let verified_bootstrap_root = resolve_bootstrap_root(options.required_non_blank("repo-root")?)?;
+    let verified_bootstrap_root = resolve_hook_management_root(options.required_non_blank("repo-root")?)?;
     let bootstrap_root = verified_bootstrap_root.as_path();
     let status = ProjectCodexHookManager::new(bootstrap_root)?.status()?;
     let configured = status.state() == ProjectHookState::Configured;
@@ -1757,7 +1790,7 @@ fn status_project(args: &[String], stdout: &mut impl Write) -> EntryResult<()> {
 fn restore_project(args: &[String], stdout: &mut impl Write, rollback: bool) -> EntryResult<()> {
     let options = CliOptions::parse(args)?;
     options.ensure_only(&["repo-root"])?;
-    let verified_bootstrap_root = resolve_bootstrap_root(options.required_non_blank("repo-root")?)?;
+    let verified_bootstrap_root = resolve_hook_management_root(options.required_non_blank("repo-root")?)?;
     let bootstrap_root = verified_bootstrap_root.as_path();
     let manager = ProjectCodexHookManager::new(bootstrap_root)?;
     let codex_thread_id = current_codex_thread_id()?;
@@ -2292,7 +2325,7 @@ fn handle_project_response_in_phase(
     (|| -> EntryResult<CodexHookResponse> {
         let options = CliOptions::parse(args)?;
         options.ensure_only(&["repo-root", "installation-id"])?;
-        let verified_bootstrap = resolve_bootstrap_root(options.required_non_blank("repo-root")?)?;
+        let verified_bootstrap = resolve_installed_bootstrap_root(options.required_non_blank("repo-root")?)?;
         let bootstrap_root = verified_bootstrap.as_path();
         let expected_project_root = bootstrap_root.join("project");
         let project_root = expected_project_root.as_path();
@@ -3216,7 +3249,7 @@ fn casual_recovery_notice_best_effort_in_phase(
 fn active_session_notice_in_phase(args: &[String], reads: &mut HookReadPhase) -> EntryResult<CodexHookResponse> {
     let options = CliOptions::parse(args)?;
     options.ensure_only(&["repo-root", "installation-id"])?;
-    let bootstrap = resolve_bootstrap_root(options.required_non_blank("repo-root")?)?;
+    let bootstrap = resolve_hook_management_root(options.required_non_blank("repo-root")?)?;
     let manager = ProjectCodexHookManager::new(bootstrap.as_path())?;
     let installation = options.required_non_blank("installation-id")?;
     if manager.cached_command_is_exactly_disabled(installation)? {
@@ -3362,7 +3395,7 @@ fn casual_recovery_notice_in_phase(
 
     let options = CliOptions::parse(args)?;
     options.ensure_only(&["repo-root", "installation-id"])?;
-    let verified_bootstrap = resolve_bootstrap_root(options.required_non_blank("repo-root")?)?;
+    let verified_bootstrap = resolve_hook_management_root(options.required_non_blank("repo-root")?)?;
     let bootstrap_root = verified_bootstrap.as_path();
     let installation_id = options.required_non_blank("installation-id")?;
     let manager = ProjectCodexHookManager::new(bootstrap_root)?;
@@ -4660,7 +4693,7 @@ fn next_operation_response(
     let mut context = render_next_operation(
         &contract,
         RenderContext {
-            executable: path_text(&executable, "current executable")?,
+            executable: path_text(&executable, "현재 실행파일")?,
             database: path_text(database, "정식 데이터베이스")?,
             repository_root: Some(root.bootstrap_root),
         },

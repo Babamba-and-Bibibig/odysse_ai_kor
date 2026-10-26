@@ -14,7 +14,9 @@ use crate::project_codex_hooks::{
     unavailable,
 };
 
-pub(crate) const RECEIPT_VERSION: u32 = 1;
+// Version 2 identifies a stable gate whose dispatch does not inspect mutable
+// source/document markers. Version 1 is accepted only for verified migration.
+pub(crate) const RECEIPT_VERSION: u32 = 2;
 pub(crate) const STATE_DIRECTORY_NAME: &str = "codex-hooks";
 pub(crate) const RECEIPT_FILE_NAME: &str = "receipt.json";
 pub(crate) const ORIGINAL_HOOKS_FILE_NAME: &str = "original-hooks.bytes";

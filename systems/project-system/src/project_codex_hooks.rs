@@ -18,6 +18,7 @@ use crate::project_codex_hook_restore::{preflight_rollback, restore};
 use crate::project_codex_hook_store::{
     ArtifactRelation, ConfigurationRelation, InstallationCandidate, activate_payload,
     artifact_relation, configuration_relation, create_installation, install_saved, load_receipt,
+    gate_upgrade_pending, pending_gate_candidate, resume_gate_upgrade,
     plan_current_installation, plan_payload_activation, post_cleanup_base, write_receipt,
 };
 
@@ -236,6 +237,7 @@ impl ProjectHookSetupReceipt {
 pub struct ProjectHookDispatchTarget {
     installation_id: String,
     executable_path: PathBuf,
+    stable_gate_path: PathBuf,
 }
 
 impl ProjectHookDispatchTarget {
@@ -249,6 +251,12 @@ impl ProjectHookDispatchTarget {
     #[must_use]
     pub fn executable_path(&self) -> &Path {
         &self.executable_path
+    }
+
+    /// Returns the verified gate without interpreting mutable cycle state.
+    #[must_use]
+    pub fn stable_gate_path(&self) -> &Path {
+        &self.stable_gate_path
     }
 }
 
@@ -492,6 +500,9 @@ impl ProjectCodexHookManager {
         require_hex("installation_id", installation_id)?;
         let source = read_plain_file(source_executable, MAX_EXECUTABLE_BYTES)?;
         let source_hash = digest(&source);
+        if let Some(candidate) = pending_gate_candidate(&self.repository_root, &source, installation_id)? {
+            return Ok(Self::setup_plan_receipt(&candidate));
+        }
         let candidate = if let Some(receipt) = load_receipt(&self.repository_root)? {
             let resume = self.require_setup_receipt(&receipt)?;
             let (original, codex_directory_created) =
@@ -533,6 +544,16 @@ impl ProjectCodexHookManager {
         let _mutation_lock = ProjectHookMutationLock::acquire(&self.repository_root)?;
         require_hex("installation_id", &input.installation_id)?;
         require_hex("candidate_sha256", &input.candidate_sha256)?;
+        let source = read_plain_file(&input.source_executable, MAX_EXECUTABLE_BYTES)?;
+        let source_hash = digest(&source);
+        if gate_upgrade_pending(&self.repository_root)? {
+            if input.legacy_repair_database_path.is_some() || input.legacy_repair_cycle_id.is_some() {
+                return Err(context_mismatch("관문 전환으로 싸이클 연결을 새로 만들 수 없습니다"));
+            }
+            let receipt = resume_gate_upgrade(&self.repository_root, &source,
+                &input.installation_id, &input.candidate_sha256)?;
+            return Ok(self.setup_receipt(ProjectHookSetupDisposition::ConfigurationUpdated, &receipt));
+        }
         let legacy_repair = match (
             input.legacy_repair_database_path.as_deref(),
             input.legacy_repair_cycle_id.as_deref(),
@@ -545,8 +566,6 @@ impl ProjectCodexHookManager {
                 return Err(invalid("기존 형식 복구 데이터베이스와 싸이클은 함께 제공해야 합니다"));
             }
         };
-        let source = read_plain_file(&input.source_executable, MAX_EXECUTABLE_BYTES)?;
-        let source_hash = digest(&source);
         let Some(mut receipt) = load_receipt(&self.repository_root)? else {
             let candidate = plan_current_installation(
                 &self.repository_root,
@@ -589,7 +608,8 @@ impl ProjectCodexHookManager {
         }
         let payload_changed = receipt.executable_sha256 != source_hash;
         let reconfigure = receipt.disabled_by_codex_thread_sha256.is_some();
-        if !reconfigure && receipt.installed_hooks_sha256 != digest(&candidate.installed) {
+        let gate_upgrade = receipt.format_version == 1;
+        if !reconfigure && !gate_upgrade && receipt.installed_hooks_sha256 != digest(&candidate.installed) {
             return Err(configuration_drift(
                 "훅 설정 갱신에는 setup 전 hook disable이 필요합니다",
             ));
@@ -614,12 +634,12 @@ impl ProjectCodexHookManager {
                 }
             }
         }
-        if (payload_changed || reconfigure) && association_changed {
+        if (payload_changed || reconfigure || gate_upgrade) && association_changed {
             return Err(context_mismatch(
                 "실행 본문 갱신은 고정 수명주기 연결을 바꿀 수 없습니다",
             ));
         }
-        let disposition = if reconfigure {
+        let disposition = if reconfigure || gate_upgrade {
             receipt = activate_payload(&self.repository_root, &receipt, &candidate, &source)?;
             ProjectHookSetupDisposition::ConfigurationUpdated
         } else if payload_changed {
@@ -846,6 +866,7 @@ impl ProjectCodexHookManager {
     ///
     /// Returns an error when owned state is malformed or cannot be inspected.
     pub fn status(&self) -> ProjectCodexHooksResult<ProjectHookStatus> {
+        self.require_finished_gate_upgrade()?;
         let Some(receipt) = load_receipt(&self.repository_root)? else {
             return Ok(ProjectHookStatus {
                 state: ProjectHookState::Disabled,
@@ -1015,6 +1036,7 @@ impl ProjectCodexHookManager {
     ///
     /// Returns an error when the receipt, hook configuration, stable gate, or active payload drifts.
     pub fn resolve_dispatch_target(&self) -> ProjectCodexHooksResult<ProjectHookDispatchTarget> {
+        self.require_finished_gate_upgrade()?;
         let receipt = load_receipt(&self.repository_root)?
             .ok_or_else(|| invalid_state("프로젝트 로컬 훅 수신 확인서를 사용할 수 없습니다"))?;
         if receipt.stable_gate_relative_path.is_none() || receipt.stable_gate_sha256.is_none() {
@@ -1035,6 +1057,8 @@ impl ProjectCodexHookManager {
         Ok(ProjectHookDispatchTarget {
             installation_id: receipt.installation_id,
             executable_path: self.repository_root.join(receipt.executable_relative_path),
+            stable_gate_path: self.repository_root.join(receipt.stable_gate_relative_path
+                .ok_or_else(|| invalid_state("설치된 훅 영수증에 관문 경로가 없습니다"))?),
         })
     }
 
@@ -1122,6 +1146,7 @@ impl ProjectCodexHookManager {
         &self,
         receipt: &InstallationReceipt,
     ) -> ProjectCodexHooksResult<()> {
+        self.require_finished_gate_upgrade()?;
         if configuration_relation(&self.repository_root, receipt)?
             != ConfigurationRelation::Installed
         {
@@ -1132,6 +1157,13 @@ impl ProjectCodexHookManager {
         }
         if receipt.disabled_by_codex_thread_sha256.is_some() {
             return Err(invalid_state("설치된 훅 수신 확인서가 비활성화로 표시됐습니다"));
+        }
+        Ok(())
+    }
+
+    fn require_finished_gate_upgrade(&self) -> ProjectCodexHooksResult<()> {
+        if gate_upgrade_pending(&self.repository_root)? {
+            return Err(invalid_state("훅 관문 전환이 완료되지 않았습니다; 동일한 setup 후보로 재개하세요"));
         }
         Ok(())
     }

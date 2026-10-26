@@ -342,13 +342,15 @@ def finish_install(root, transaction):
         # A partial setup need not yet pass ordinary status validation.
         plan = json.loads(run(root, [str(executable), "hook", "setup-plan", "--repo-root", str(root),
                                     "--installation-id", candidate["installation_id"]]))
-        run(root, [str(executable), "hook", "setup", "--repo-root", str(root),
+        installed = json.loads(run(root, [str(executable), "hook", "setup", "--repo-root", str(root),
                    "--installation-id", candidate["installation_id"],
-                   "--candidate-sha256", plan["candidate_sha256"]])
+                   "--candidate-sha256", plan["candidate_sha256"]]))
         status = installation(root)
         if status["executable_sha256"] != candidate["sha256"]:
             raise ValueError("설치 payload 갱신을 확인하지 못했습니다.")
         atomic(plain(root, "target/release/ody"), executable.read_bytes(), 0o755)
+        if installed.get("fresh_session_required"):
+            print("훅 진입점이 갱신되었습니다. 열려 있던 Codex를 종료하고 이 폴더에서 다시 실행하세요.")
     transaction["phase"] = "complete"
     save(root / transaction["backup"] / "transaction.json", transaction)
     plain(root, STATE + "/pending.json").unlink()

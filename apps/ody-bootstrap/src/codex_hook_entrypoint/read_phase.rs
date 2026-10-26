@@ -89,7 +89,7 @@ impl HookReadPhase {
         // later labels/receipts share this read without forcing a query for silent events.
         if let Some(args) = self.args.clone().filter(|args| !args.is_empty()) {
             let options = CliOptions::parse(&args)?;
-            let root = resolve_bootstrap_root(options.required_non_blank("repo-root")?)?;
+            let root = resolve_hook_management_root(options.required_non_blank("repo-root")?)?;
             let installation = options.required_non_blank("installation-id")?;
             let manager = ProjectCodexHookManager::new(root.as_path())?;
             let association = manager.resolve_installed_association(installation)?;
