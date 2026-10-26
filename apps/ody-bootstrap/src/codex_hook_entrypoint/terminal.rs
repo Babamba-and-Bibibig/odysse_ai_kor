@@ -24,7 +24,7 @@ use crate::project_history_entrypoint::{
 
 use super::{
     EntryResult, RootContext, captured_at, constrain_next_operation, open_control_read_only,
-    open_evidence_read_only, validate_root_authority,
+    validate_root_authority,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,7 +119,7 @@ pub(super) fn close_failed_cycle(
         CanonicalRole, CanonicalSourceEnvelope, CanonicalSourceInput, ProvenanceRef,
         RuntimeProvenance,
     };
-    let snapshot = open_evidence_read_only(database)?.read_cycle_snapshot(root.cycle_id)?;
+    let snapshot = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(database, root.cycle_id)?;
     let authority = ControlBoundaryService::recovery_authority_from_snapshot(snapshot.records())?;
     validate_root_authority(root, &authority)?;
     if input.observed_runtime_agent_id().is_some()
@@ -206,7 +206,7 @@ fn current_approval_wait_has_no_execution(
     root: &RootContext<'_>,
     head: (u64, Sha256Digest),
 ) -> EntryResult<bool> {
-    let snapshot = open_evidence_read_only(database)?.read_cycle_snapshot(root.cycle_id)?;
+    let snapshot = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(database, root.cycle_id)?;
     let authority = ControlBoundaryService::recovery_authority_from_snapshot(snapshot.records())?;
     validate_root_authority(root, &authority)?;
     if input.observed_runtime_agent_id().is_some()
@@ -214,8 +214,7 @@ fn current_approval_wait_has_no_execution(
         || snapshot.records().last().is_none_or(|record|
             (record.order().get(), record.source().envelope_hash()) != head)
     { return Ok(false); }
-    let contract = NextOperationService::new(CanonicalEvidenceStoreFactory.open_read_only(database)?)
-        .inspect(root.cycle_id)?;
+    let contract = NextOperationService::project_snapshot(root.cycle_id, &CanonicalEvidenceStoreFactory.load_snapshot(database, root.cycle_id)?)?;
     Ok((contract.snapshot_head_order(), contract.snapshot_head_hash()) == head
         && contract.operation().is_none()
         && contract.disposition() == ody_application::services::next_operation_service::NextOperationDisposition::AwaitExternalBoundary)
@@ -237,13 +236,11 @@ fn reviewed_recovery_has_no_execution(
         || input.runtime_session_id() != authority.runtime_session_id()
         || !matches!(control.recover(root.cycle_id, &authority)?.decide_stop(), Ok(StopDecision::WorkRemaining { .. }))
     { return Ok(false); }
-    let contract = NextOperationService::new(CanonicalEvidenceStoreFactory.open_read_only(database)?)
-        .inspect(root.cycle_id)?;
+    let contract = NextOperationService::project_snapshot(root.cycle_id, &CanonicalEvidenceStoreFactory.load_snapshot(database, root.cycle_id)?)?;
     if contract.operation().is_some()
         || !matches!(contract.disposition(), NextOperationDisposition::AwaitExternalBoundary | NextOperationDisposition::Blocked)
     { return Ok(false); }
-    let snapshot = CanonicalEvidenceService::new(CanonicalEvidenceStoreFactory.open_read_only(database)?)
-        .read_cycle_snapshot(root.cycle_id)?;
+    let snapshot = CanonicalEvidenceStoreFactory.load_snapshot(database, root.cycle_id)?;
     let records = snapshot.records();
     if super::root_formal_turn_status_in_records(input, records) != super::RootFormalTurnStatus::Current
         || records.last().is_none_or(|row| row.order().get() != contract.snapshot_head_order()
@@ -304,10 +301,7 @@ pub(super) fn route_stop_boundary_with_outcome(
     let prepare_terminal = match selected_decision {
         Some(StopDecision::WorkRemaining { .. }) => {
             if let (Some(cycle_id), Some(root)) = (cycle_id, root) {
-                let snapshot = CanonicalEvidenceService::new(
-                    CanonicalEvidenceStoreFactory.open_read_only(database)?,
-                )
-                .read_cycle_snapshot(cycle_id)?;
+                let snapshot = CanonicalEvidenceStoreFactory.load_snapshot(database, cycle_id)?;
                 let records = snapshot.records();
                 // An execution-end proof can enable RuntimeRecovery. Preserve that
                 // review instead of turning a recoverable worker failure into FinalClose.

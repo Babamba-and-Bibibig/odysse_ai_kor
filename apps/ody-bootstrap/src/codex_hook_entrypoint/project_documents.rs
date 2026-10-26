@@ -6,7 +6,7 @@ use std::path::Path;
 
 use ody_application::services::raw_evidence_read_service::RawEvidenceReadService;
 use ody_application::services::raw_evidence_write_service::RawEvidenceWriteService;
-use ody_domain::raw_evidence::RawEvidenceInput;
+use ody_domain::raw_evidence::{RawEvidenceInput, RawEvidenceRecord};
 use ody_evidence_db::development_trace::sqlite_raw_evidence_reader::SqliteRawEvidenceReader;
 use ody_evidence_db::development_trace::sqlite_raw_evidence_writer::SqliteRawEvidenceWriter;
 use ody_project_system::codex_hook::product_effect::PROJECT_DOCUMENT_FILES;
@@ -17,6 +17,10 @@ use super::*;
 mod context_delivery;
 mod requests;
 mod notice;
+#[cfg(test)]
+mod case5_closeout_tests;
+#[cfg(test)]
+mod case26_query_tests;
 pub(super) use notice::{CloseoutNotice, closeout_notice, closeout_observation};
 
 const START_ID: &str = "project-documents-start-v1";
@@ -71,13 +75,17 @@ fn read_event(root: &RootContext<'_>, id: &str) -> EntryResult<Option<Value>> {
     else {
         return Ok(None);
     };
+    decode_event(&row).map(Some)
+}
+
+fn decode_event(row: &RawEvidenceRecord) -> EntryResult<Value> {
     let metadata: Value = serde_json::from_str(&row.metadata_json_raw)?;
     if metadata["producer"] != "project_document_lifecycle_v1"
         || metadata["body_sha256"] != digest(row.body.as_bytes())
     {
         return Err("프로젝트 문서 영수증 무결성이 일치하지 않습니다".into());
     }
-    Ok(Some(serde_json::from_str(&row.body)?))
+    Ok(serde_json::from_str(&row.body)?)
 }
 
 fn record_event(root: &RootContext<'_>, id: &str, value: Value) -> EntryResult<()> {
@@ -232,11 +240,8 @@ fn has_work(root: &RootContext<'_>, records: &[StoredCanonicalSource]) -> EntryR
     }
     // Before the first plan, retain actual successful project investigation as work too.
     for row in RawEvidenceReadService::new(SqliteRawEvidenceReader::open_read_only(path)?)
-        .list_cycle(root.cycle_id)?
+        .list_cycle_kind(root.cycle_id, "PostToolUse")?
     {
-        if row.kind_raw != "PostToolUse" {
-            continue;
-        }
         let metadata: Value = serde_json::from_str(&row.metadata_json_raw)?;
         if metadata["authority_source_id"].as_str().is_none() {
             continue;
@@ -392,8 +397,7 @@ fn latest_pending(
         root.cycle_id, "ProjectDocuments", "closeout_pending", before,
     )? {
         before = Some(row.row_id);
-        let candidate =
-            read_event(root, &row.event_id)?.ok_or("프로젝트 문서 마감 영수증이 사라졌습니다")?;
+        let candidate = decode_event(&row)?;
         if candidate["phase"] == "closeout_pending"
             && records
                 .iter()
@@ -463,18 +467,29 @@ fn transfer_pending(
 
 /// A real later prompt can continue document closeout. An arbitrary Pre/Stop cannot
 /// invent a new owner, and a blocked work cycle stays blocked throughout this step.
+#[cfg(test)]
 pub(super) fn continue_on_prompt(
     root: &RootContext<'_>,
     context: &ResolvedProjectHookContext,
     input: &CodexHookInput,
     installation_id: &str,
 ) -> EntryResult<Option<CodexHookResponse>> {
+    let before = ody_evidence_db::CanonicalEvidenceStoreFactory
+        .load_snapshot(context.database_path(), root.cycle_id)?;
+    continue_on_prompt_in_snapshot(root, context, input, installation_id, &before)
+}
+
+pub(super) fn continue_on_prompt_in_snapshot(
+    root: &RootContext<'_>,
+    context: &ResolvedProjectHookContext,
+    input: &CodexHookInput,
+    installation_id: &str,
+    before: &ody_application::services::canonical_evidence_service::CanonicalCycleSnapshot,
+) -> EntryResult<Option<CodexHookResponse>> {
     let Some(prompt) = input.user_prompt() else { return Ok(None) };
     if input.observed_runtime_agent_id().is_some() || prompt.has_subagent_context() {
         return Ok(None);
     }
-    let before =
-        open_evidence_read_only(context.database_path())?.read_cycle_snapshot(root.cycle_id)?;
     if before.state().is_terminal() {
         return Ok(None);
     }
@@ -502,8 +517,8 @@ pub(super) fn continue_on_prompt(
         validate_root_authority(root, &authority)?;
         user_continuation::observe(input, context, root, &authority, installation_id)?;
     }
-    let current =
-        open_evidence_read_only(context.database_path())?.read_cycle_snapshot(root.cycle_id)?;
+    let current = ody_evidence_db::CanonicalEvidenceStoreFactory
+        .load_snapshot(context.database_path(), root.cycle_id)?;
     if current.state() != before.state()
         || (previous["kind"] != "user"
             && root_formal_turn_status_in_records(input, current.records())
@@ -649,6 +664,36 @@ pub(super) fn prepare(
     }
     let turn = input.runtime_turn_id().ok_or("프로젝트 문서 마감에는 실제 root turn이 필요합니다")?;
     let id = pending_id(records, input.runtime_session_id(), turn, kind)?;
+    if kind == "user"
+        && let Some(previous) = &previous
+    {
+        let already_received = requests::contains_prompt(root, previous, input.raw())?;
+        let same_owner = previous["session"] == input.runtime_session_id()
+            && previous["turn"] == turn;
+        if already_received && !same_owner {
+            // Replaying an old End must not recover the old turn's document authority.
+            return Ok(Some(closeout_context(root, previous)?));
+        }
+        if !already_received || previous["kind"] != "user" {
+            let prompt = input.user_prompt().ok_or("마감 인계에는 실제 사용자 종료 입력이 필요합니다")?;
+            if input.observed_runtime_agent_id().is_some()
+                || prompt.has_subagent_context()
+                || !is_user_termination_prompt(prompt.prompt())
+            {
+                return Err("마감 인계에는 실제 루트의 종료 표식이 필요합니다".into());
+            }
+            let mut continued = previous.clone();
+            if previous["kind"] != "user" || previous["session"] != prompt.session_id() {
+                // A different session supplies its own real authorization. The predecessor
+                // remains in the chain so its inputs and original document baseline survive.
+                continued["kind"] = json!("user");
+                continued["reason"] = json!(reason);
+                continued["trigger"] = json!(std::str::from_utf8(input.raw())?);
+            }
+            let continued = transfer_pending(root, records, continued, input)?;
+            return Ok(Some(closeout_context(root, &continued)?));
+        }
+    }
     if let Some(previous) = &previous
         && (previous["session"] != input.runtime_session_id() || previous["turn"] != turn)
         && previous["kind"] == "user"
@@ -702,7 +747,9 @@ pub(super) fn prepare(
         }
         value
     };
-    if completed(root, &pending)? {
+    // Reviewed user closeout still belongs to the real Stop. A replayed End must not
+    // fall through to direct termination or replace the retained authorization.
+    if completed(root, &pending)? && kind != "user" {
         return Ok(None);
     }
     Ok(Some(closeout_context(root, &pending)?))
@@ -776,7 +823,8 @@ pub(super) fn delivery_result(
         );
         return Ok(result);
     }
-    let snapshot = open_evidence_read_only(database)?.read_cycle_snapshot(root.cycle_id)?;
+    let snapshot = ody_evidence_db::CanonicalEvidenceStoreFactory
+        .load_snapshot(database, root.cycle_id)?;
     if snapshot
         .records()
         .last()
@@ -786,10 +834,7 @@ pub(super) fn delivery_result(
     }
     let summary = match pending["kind"].as_str() {
         Some("user") => {
-            ody_application::services::close_lifecycle_service::CloseLifecycleService::new(
-                ody_evidence_db::CanonicalEvidenceStoreFactory.open_read_only(database)?,
-            )
-            .derive_user_termination_summary(root.cycle_id)?
+            ody_application::services::close_lifecycle_service::CloseLifecycleService::user_termination_summary_from_snapshot(&snapshot)?
         }
         Some("failed") => terminal::failure_summary(
             snapshot.state(),
@@ -930,8 +975,8 @@ pub(super) fn resume_stop(
     if input.stop().is_none() {
         return Ok(None);
     }
-    let snapshot =
-        open_evidence_read_only(context.database_path())?.read_cycle_snapshot(root.cycle_id)?;
+    let snapshot = ody_evidence_db::CanonicalEvidenceStoreFactory
+        .load_snapshot(context.database_path(), root.cycle_id)?;
     let Some(pending) = pending(root, snapshot.records(), input)? else { return Ok(None) };
     if !completed(root, &pending)? {
         return Ok(Some(terminal::StopBoundaryOutcome::new(
@@ -971,8 +1016,7 @@ pub(super) fn resume_stop(
                 context,
                 root,
                 &original,
-                snapshot.records(),
-                snapshot.state(),
+                &snapshot,
                 &pending,
             )?;
             terminal::route_stop_boundary_with_outcome(
@@ -995,9 +1039,7 @@ pub(crate) fn run(args: &[String]) -> EntryResult<()> {
     let roots = resolve_project_roots(options.required_non_blank("repo-root")?)?;
     let bootstrap = roots.bootstrap_root().as_path();
     let manager = ProjectCodexHookManager::new(bootstrap)?;
-    let status = manager.status()?;
-    let context = manager
-        .resolve_installed_context(status.installation_id().ok_or("설치 정보가 없습니다")?)?;
+    let context = manager.resolve_current_installed_context()?;
     let session = options.required_non_blank("session-id")?;
     let turn = options.required_non_blank("turn-id")?;
     if current_codex_thread_id()? != session
@@ -1011,14 +1053,14 @@ pub(crate) fn run(args: &[String]) -> EntryResult<()> {
         cycle_id: context.cycle_id(),
         logical_id: context.root_logical_agent_id(),
     };
-    let records = open_evidence_read_only(context.database_path())?.read_cycle(root.cycle_id)?;
+    let records = context.snapshot().records();
     if records
         .last()
         .is_some_and(|record| record.source().kind() == CanonicalSourceKind::FinalClose)
     {
         return Err("프로젝트 문서 마감은 FinalClose보다 먼저 수행해야 합니다".into());
     }
-    let pending = read_pending(&root, &records, session, turn)?
+    let pending = read_pending(&root, records, session, turn)?
         .ok_or("이 정확한 head/root turn의 프로젝트 문서 마감이 없습니다")?;
     if context.runtime_session_id() != Some(session) && pending["kind"] != "user" {
         return Err("프로젝트 문서 마감은 연결된 root session에 속해야 합니다".into());

@@ -6,6 +6,22 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// State-neutral, immutable per-check execution facts in the existing canonical stream.
 pub mod execution;
+/// Explicit root judgments about inputs received during the current assignment.
+pub mod input_review;
+
+#[cfg(test)]
+mod case7_8_review_tests;
+
+#[cfg(test)]
+mod case7_8_tests;
+#[cfg(test)]
+mod case3_candidate_tests;
+#[cfg(test)]
+mod case28_probe_tests;
+#[cfg(test)]
+mod case3_return_review_tests;
+#[cfg(test)]
+pub(super) mod rereview_cost_tests;
 
 /// Fresh caller input, containing dependency definitions and decisions, never caller hashes.
 pub const REQUEST_SCHEMA: &str = "ody.stage8-work-request.v2";
@@ -424,9 +440,10 @@ pub(super) fn validate_plan(work: &Work) -> Result<()> {
 
 /// Whether this cycle has selected the managed contract; a later input cannot downgrade it.
 pub fn selected(records: &[StoredCanonicalSource]) -> bool {
+    let context = ValidationContext::new(records);
     records.iter().any(|r| {
         r.source().kind() == CanonicalSourceKind::InjectionBundle
-            && CompleteDelegatedInjection::decode(r.source().payload())
+            && context.instruction(r)
                 .ok()
                 .is_some_and(|i| is_managed(i.stage_work_input()))
     })
@@ -440,6 +457,10 @@ pub fn definition(injection: &CompleteDelegatedInjection) -> Result<Option<Defin
 /// Rechecks a current program observation before or after a command.
 pub fn matches_snapshot(injection: &CompleteDelegatedInjection, current: &Snapshot) -> Result<()> {
     let work = plan(injection)?.ok_or("관리형 계획이 없습니다")?;
+    matches_snapshot_with_plan(&work, current)
+}
+
+fn matches_snapshot_with_plan(work: &Work, current: &Snapshot) -> Result<()> {
     let managed = work.managed.as_ref().ok_or("관리형 계획이 없습니다")?;
     validate_snapshot(&managed.definition, current)?;
     require(
@@ -453,20 +474,49 @@ fn candidate(
     check: &Check,
     records: &[StoredCanonicalSource],
 ) -> Result<Option<SourceRef>> {
+    candidate_in_context(work, check, &ValidationContext::new(records))
+}
+
+fn matches_snapshot_in_context(
+    injection: &CompleteDelegatedInjection,
+    current: &Snapshot,
+    context: &ValidationContext<'_>,
+) -> Result<()> {
+    let work = context.plan(injection)?.ok_or("관리형 계획이 없습니다")?;
+    matches_snapshot_with_plan(&work, current)
+}
+
+fn candidate_in_context(
+    _work: &Work,
+    check: &Check,
+    context: &ValidationContext<'_>,
+) -> Result<Option<SourceRef>> {
+    // validate_adoptions cannot accept an environment-sensitive PASS. Avoid historical
+    // probing; callers still validate current selection and execution authority.
+    if check.environment_sensitive {
+        return Ok(None);
+    }
+    let records = context.records();
     for record in records
         .iter()
         .rev()
         .filter(|r| followup::is_return(r) && r.source().stage() == CanonicalStage::Verification)
     {
+        #[cfg(test)]
+        case3_candidate_tests::visit(check, 0);
         let Ok(injection) = return_injection(records, record) else { continue };
-        let Ok(Some(original)) = plan(&injection) else { continue };
+        let Ok(Some(original)) = context.plan(&injection) else { continue };
         if original.managed.is_none() {
             continue;
         }
-        let Ok(matrix) = injection.decode_stage8_check_matrix_return(record.source().payload())
+        #[cfg(test)]
+        case3_candidate_tests::visit(check, 1);
+        let Ok(matrix) = context.matrix(&injection, record.source().payload())
         else {
             continue;
         };
+        #[cfg(test)]
+        case3_candidate_tests::visit(check, 2);
         if execution::validate_matrix_receipts(&injection, &matrix, records).is_err()
             || no_later_execution_failure(records, record.order().get(), &check.id).is_err()
         {
@@ -475,20 +525,18 @@ fn candidate(
         // The probe discovers evidence even when AI omitted its review list. It never approves
         // that missing semantic review: actual adoption still uses validate_adoptions unchanged.
         let reference = SourceRef::of(record);
-        let mut probe = work.clone();
-        for item in &mut probe.checks {
-            item.action = if item.id == check.id {
-                Action::Adopt { source: reference.clone() }
-            } else {
-                Action::Undetermined
-            };
-            item.reviewed_changes = changes(records, record.order().get());
-        }
-        if validate_adoptions(&probe, records).is_ok() {
+        if candidate_source_is_reusable(check, &reference, records) {
             return Ok(Some(reference));
         }
     }
     Ok(None)
+}
+
+fn candidate_source_is_reusable(check: &Check, reference: &SourceRef, records: &[StoredCanonicalSource]) -> bool {
+    let mut probe = check.clone();
+    probe.action = Action::Adopt { source: reference.clone() };
+    probe.reviewed_changes = changes(records, reference.order);
+    validate_adoption_checks(std::slice::from_ref(&probe), records).is_ok()
 }
 
 // An actual failed/uncertain process is evidence even when the worker was interrupted
@@ -498,24 +546,25 @@ fn no_later_execution_failure(
     after: u64,
     check: &str,
 ) -> Result<()> {
+    let context = ValidationContext::new(records);
     for record in records.iter().filter(|r| r.order().get() > after && execution::is_record(r)) {
-        let receipt = execution::decode(record)?;
+        let receipt = context.receipt(record)?;
         if receipt.check_id != check {
             continue;
         }
-        if let execution::Event::Finished { exit_code, after, error, .. } = receipt.event {
+        if let execution::Event::Finished { exit_code, after, error, .. } = &receipt.event {
             let owner = records
                 .iter()
                 .find(|r| r.source().record_id() == receipt.injection_record_id)
                 .ok_or("이후 실행의 소유자가 없습니다")?;
-            let instruction = CompleteDelegatedInjection::decode(owner.source().payload())
+            let instruction = context.instruction(owner)
                 .map_err(|e| e.to_string())?;
             require(
-                exit_code == Some(0)
+                *exit_code == Some(0)
                     && error.is_none()
                     && after
                         .as_ref()
-                        .is_some_and(|snapshot| matches_snapshot(&instruction, snapshot).is_ok()),
+                        .is_some_and(|snapshot| matches_snapshot_in_context(&instruction, snapshot, &context).is_ok()),
                 "이후 실제 실행이 실패했거나 유효한 고정 입력이 없습니다; 이전 PASS로 이를 가릴 수 없습니다",
             )?;
         }
@@ -526,16 +575,18 @@ fn no_later_execution_failure(
 // Both diagnostic preparation and mutation validation use the original locking event.
 // A worker Pre is enough: absence of a per-check process is not a definition-edit permit.
 fn definition_lock(records: &[StoredCanonicalSource]) -> Result<Option<(Definition, Value)>> {
+    let context = ValidationContext::new(records);
     let approval = latest(records, CanonicalSourceKind::UserApproval)?;
     for record in
         records.iter().rev().filter(|r| r.source().kind() == CanonicalSourceKind::InjectionBundle)
     {
-        let injection = CompleteDelegatedInjection::decode(record.source().payload())
+        let injection = context.instruction(record)
             .map_err(|e| e.to_string())?;
         if injection.approval_evidence_record_id() != approval.source().record_id() {
             continue;
         }
-        let Some(previous) = plan(&injection)?.and_then(|w| w.managed) else { continue };
+        let Some(work) = context.plan(&injection)? else { continue };
+        let Some(previous) = work.managed.as_ref() else { continue };
         let started = records.iter().find(|r| {
             r.source()
                 .related_source_record_ids()
@@ -550,7 +601,7 @@ fn definition_lock(records: &[StoredCanonicalSource]) -> Result<Option<(Definiti
             let kind = if execution::is_record(event) { "execution-record" }
                 else if followup::is_return(event) { "return" }
                 else { "delegation-pre" };
-            return Ok(Some((previous.definition, json!({
+            return Ok(Some((previous.definition.clone(), json!({
                 "injection_record_id":record.source().record_id(),
                 "event_record_id":event.source().record_id(),
                 "kind":kind,
@@ -562,6 +613,7 @@ fn definition_lock(records: &[StoredCanonicalSource]) -> Result<Option<(Definiti
 }
 
 pub(super) fn validate_selection(work: &Work, records: &[StoredCanonicalSource]) -> Result<()> {
+    let context = ValidationContext::new(records);
     let Some(managed) = &work.managed else {
         return require(
             !selected(records),
@@ -584,12 +636,10 @@ pub(super) fn validate_selection(work: &Work, records: &[StoredCanonicalSource])
             let origin = source(records, reference)?;
             let injection = return_injection(records, origin)?;
             require(
-                definition(&injection)?.is_some(),
+                context.plan(&injection)?.is_some_and(|work| work.managed.is_some()),
                 "캡처된 정의가 없는 과거 해시는 v2 PASS로 인증할 수 없습니다",
             )?;
-            let matrix = injection
-                .decode_stage8_check_matrix_return(origin.source().payload())
-                .map_err(|e| e.to_string())?;
+            let matrix = context.matrix(&injection, origin.source().payload())?;
             execution::validate_matrix_receipts(&injection, &matrix, records)?;
             no_later_execution_failure(records, origin.order().get(), &check.id)?;
         }
@@ -605,7 +655,7 @@ pub(super) fn validate_selection(work: &Work, records: &[StoredCanonicalSource])
                 "명시적 재실행은 루트가 해석한 실제 사용자 요청을 참조해야 합니다",
             )?;
             for prior in records.iter().filter(|r| execution::is_record(r)) {
-                let receipt = execution::decode(prior)?;
+                let receipt = context.receipt(prior)?;
                 if receipt.check_id != check.id
                     || !matches!(receipt.event, execution::Event::Reserved { .. })
                 {
@@ -615,12 +665,13 @@ pub(super) fn validate_selection(work: &Work, records: &[StoredCanonicalSource])
                     .iter()
                     .find(|r| r.source().record_id() == receipt.injection_record_id)
                     .ok_or("실행 소유자가 없습니다")?;
-                let prior_injection = CompleteDelegatedInjection::decode(owner.source().payload())
+                let prior_injection = context.instruction(owner)
                     .map_err(|e| e.to_string())?;
-                if let Some(old) = plan(&prior_injection)?.and_then(|p| p.managed) {
+                if let Some(previous) = context.plan(&prior_injection)?
+                    && let Some(old) = previous.managed.as_ref() {
                     require(
                         old.rerun_requests.get(&check.id) != Some(reference)
-                            || execution::status(records, &receipt.run_id)?.is_some_and(|run| {
+                            || context.status(&receipt.run_id)?.is_some_and(|run| {
                                 matches!(run.event, execution::Event::NotStarted { .. })
                             }),
                         "이 검사의 명시적 재실행 요청은 이미 소비됐습니다",
@@ -647,7 +698,17 @@ pub fn allow_start(
     records: &[StoredCanonicalSource],
     check_id: &str,
 ) -> Result<()> {
-    let work = plan(injection)?.ok_or("관리형 지시가 없습니다")?;
+    allow_start_with_review(injection, records, check_id, true)
+}
+
+pub(super) fn allow_start_with_review(
+    injection: &CompleteDelegatedInjection,
+    records: &[StoredCanonicalSource],
+    check_id: &str,
+    review_inputs: bool,
+) -> Result<()> {
+    let context = ValidationContext::new(records);
+    let work = context.plan(injection)?.ok_or("관리형 지시가 없습니다")?;
     require(work.managed.is_some(), "관리형 실행에는 v2가 필요합니다")?;
     let position = work
         .execution_order
@@ -656,7 +717,10 @@ pub fn allow_start(
         .ok_or("검사가 실행 대상으로 선택되지 않았습니다")?;
     // Previously completed checks have already consumed their one-shot rerun references.
     // Revalidate only the proposed start, retaining the complete required inventory.
-    let mut pending = work.clone();
+    let mut pending = (*work).clone();
+    if review_inputs {
+        input_review::apply(injection, records, &mut pending)?;
+    }
     for check in &mut pending.checks {
         if check.id != check_id && check.action == Action::Execute {
             check.action = Action::Undetermined;
@@ -666,34 +730,37 @@ pub fn allow_start(
     pending.managed.as_mut().unwrap().rerun_requests.retain(|id, _| id == check_id);
     super::validate_selection(&pending, records)?;
     for id in &work.execution_order[..position] {
-        let previous = execution::status(records, &execution::run_id(injection, id))?
+        let previous = context.status(&execution::run_id(injection, id))?
             .ok_or("이전 필수 검사가 실행되지 않았습니다")?;
         let execution::Event::Finished {
             exit_code: Some(0), after: Some(after), error: None, ..
-        } = previous.event
+        } = &previous.event
         else {
             return Err(
                 "이전 검사 실패, 미실행 또는 미확정 상태입니다; 다음 검사를 시작하지 마세요"
                     .into(),
             );
         };
-        matches_snapshot(injection, &after)?;
+        matches_snapshot_in_context(injection, after, &context)?;
     }
     Ok(())
 }
 
 /// Compact review material; no historical instruction bodies are copied into a fresh request.
 pub fn review(text: &str, records: &[StoredCanonicalSource]) -> Result<Value> {
+    let _context = ValidationContext::new(records);
     let work = decode(text)?.ok_or("관리형 캡처 요청이 없습니다")?;
     let preflight = super::preflight(text, records);
     let locked_by = definition_lock(records)?.map(|(_, evidence)| evidence);
     let mut checks = Vec::new();
     for check in &work.checks {
         let origin = candidate(&work, check, records)?;
-        checks.push(json!({"id":check.id,"candidate":origin,"changes_to_review":origin.as_ref()
+        checks.push(json!({"id":check.id,"acceptance":check.acceptance,"environment_sensitive":check.environment_sensitive,
+            "candidate":origin,"changes_to_review":origin.as_ref()
             .map(|s| changes(records,s.order)),"unresolved_run":execution::unresolved(records,&check.id)?}));
     }
     Ok(json!({"schema":"ody.verification-review.v2","checks":checks,
+        "definition":work.managed.as_ref().map(|managed| &managed.definition),
         "dispatch_preflight":{"valid":preflight.is_ok(),"error":preflight.err()},
         "definition_locked_by":locked_by,"execution_authorized":false,
         "preparation":"읽기 전용 입력 캡처와 dispatch 사전 검사입니다; 제품 준비·예약·호스트 권한 부여·실행은 수행하지 않았습니다. dispatch에서 현재 상태를 다시 확인하세요."}))
@@ -706,20 +773,21 @@ pub fn result(
     scope: &str,
     limitations: &str,
 ) -> Result<String> {
+    let context = ValidationContext::new(records);
     require(nonblank(scope) && nonblank(limitations), "범위와 한계가 필요합니다")?;
-    let work = plan(injection)?.ok_or("관리형 계획이 없습니다")?;
+    let work = context.plan(injection)?.ok_or("관리형 계획이 없습니다")?;
     require(work.managed.is_some(), "결과 조립기에는 관리형 검증이 필요합니다")?;
     let mut rows = String::new();
     let mut checks = Vec::new();
     let mut artifacts = Vec::new();
     let mut executed = Vec::new();
     for check in &work.checks {
-        let observation = execution::status(records, &execution::run_id(injection, &check.id))?;
+        let observation = context.status(&execution::run_id(injection, &check.id))?;
         let observation_error = observation.as_ref().and_then(|receipt| match &receipt.event {
             execution::Event::Finished { error, .. } => error.clone(),
             _ => None,
         });
-        let (state, basis, actual) = match (&check.action, observation) {
+        let (state, basis, actual) = match (&check.action, observation.as_deref()) {
             (Action::Adopt { source }, None) => (
                 "PASS",
                 json!({"kind":"adopted","source":source}),
@@ -736,14 +804,14 @@ pub fn result(
                 }),
             ) => {
                 require(
-                    error.is_none() || exit_code != Some(0),
+                    error.is_none() || *exit_code != Some(0),
                     "정상 종료에 완전한 관측이 없습니다; 보존된 영수증을 조사하세요",
                 )?;
-                matches_snapshot(injection, &after.ok_or("최종 입력이 없습니다")?)?;
+                matches_snapshot_in_context(injection, after.as_ref().ok_or("최종 입력이 없습니다")?, &context)?;
                 executed.push(check.id.clone());
-                artifacts.extend(outputs);
+                artifacts.extend(outputs.iter().cloned());
                 (
-                    if exit_code == Some(0) { "PASS" } else { "FAIL" },
+                    if *exit_code == Some(0) { "PASS" } else { "FAIL" },
                     json!({"kind":"executed"}),
                     format!("프로세스 종료: {exit_code:?}"),
                 )

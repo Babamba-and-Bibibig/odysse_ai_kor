@@ -9,10 +9,17 @@ use ody_evidence_db::development_trace::sqlite_raw_evidence_writer::SqliteRawEvi
 
 mod app_server;
 mod progress_report;
+mod raw_body;
+#[cfg(test)]
+mod case24_codec_tests;
 #[cfg(test)]
 mod case4_closeout_tests;
 #[cfg(test)]
 mod case4_review_tests;
+#[cfg(test)]
+mod case10_receipt_tests;
+#[cfg(test)]
+mod case27_storage_tests;
 use app_server::root_collection_admission;
 
 /// Retains an early Start receipt without claiming which dispatch created the child.
@@ -55,10 +62,11 @@ pub(super) fn observe_unconfirmed_start(
 }
 
 /// A verified command target is enough for a denial diagnostic, never for execution authority.
-pub(super) fn observe_unconfirmed_decision(
+pub(super) fn observe_unconfirmed_decision_in_phase(
     args: &[String],
     input: &CodexHookInput,
     response: &CodexHookResponse,
+    reads: &mut HookReadPhase,
 ) -> EntryResult<Option<RawEvidenceAppend>> {
     let CodexHookResponse::DenyPreTool { reason } = response.control_response() else {
         return Ok(None);
@@ -83,16 +91,16 @@ pub(super) fn observe_unconfirmed_decision(
     let bootstrap_root = resolve_bootstrap_root(options.required_non_blank("repo-root")?)?;
     let manager = ProjectCodexHookManager::new(bootstrap_root.as_path())?;
     let installation = options.required_non_blank("installation-id")?;
-    if manager.cached_command_is_exactly_disabled(installation)?
-        || !matches!(
-            manager.resolve_installed_association(installation)?,
-            ProjectHookAssociation::Bound(_)
-        )
-    {
+    if manager.cached_command_is_exactly_disabled(installation)? {
         return Ok(None);
     }
+    let ProjectHookAssociation::Bound(active_cycle) =
+        manager.resolve_installed_association(installation)?
+    else {
+        return Ok(None);
+    };
     let roots = resolve_hook_project_roots(options.required_non_blank("repo-root")?)?;
-    let context = manager.resolve_installed_context(installation)?;
+    let context = reads.context_for_cycle(bootstrap_root.as_path(), installation, &active_cycle)?;
     validate_case4_installation(
         &manager,
         installation,
@@ -348,9 +356,10 @@ pub(super) fn tool_notice_with_closeout(
 
 /// Keep a formal conversation boundary when its new turn has no canonical actor yet.
 /// Accepted user boundaries already have an exact canonical-source trace.
-pub(super) fn observe_unlinked_conversation_receipt(
+pub(super) fn observe_unlinked_conversation_receipt_in_phase(
     args: &[String],
     input: &CodexHookInput,
+    reads: &mut HookReadPhase,
 ) -> EntryResult<Option<RawEvidenceAppend>> {
     let user_prompt = input.user_prompt().is_some();
     if args.is_empty()
@@ -364,16 +373,16 @@ pub(super) fn observe_unlinked_conversation_receipt(
     let bootstrap_root = verified_bootstrap.as_path();
     let manager = ProjectCodexHookManager::new(bootstrap_root)?;
     let installation = options.required_non_blank("installation-id")?;
-    if manager.cached_command_is_exactly_disabled(installation)?
-        || !matches!(
-            manager.resolve_installed_association(installation)?,
-            ProjectHookAssociation::Bound(_)
-        )
-    {
+    if manager.cached_command_is_exactly_disabled(installation)? {
         return Ok(None);
     }
+    let ProjectHookAssociation::Bound(active_cycle) =
+        manager.resolve_installed_association(installation)?
+    else {
+        return Ok(None);
+    };
     let roots = resolve_hook_project_roots(options.required_non_blank("repo-root")?)?;
-    let context = manager.resolve_installed_context(installation)?;
+    let context = reads.context_for_cycle(bootstrap_root, installation, &active_cycle)?;
     validate_resolved_context_roots(&context, bootstrap_root, roots.project_root().as_path())?;
     let snapshot = context.snapshot();
     if user_prompt
@@ -384,13 +393,21 @@ pub(super) fn observe_unlinked_conversation_receipt(
     {
         return Ok(None);
     }
+    record_unlinked_conversation(
+        &bootstrap_root.join(".xavi/development_trace.sqlite3"),
+        unlinked_conversation_event(context.cycle_id(), input)?,
+    )
+    .map(Some)
+}
+
+fn unlinked_conversation_event(cycle: &str, input: &CodexHookInput) -> EntryResult<RawEvidenceInput> {
     let hash = Sha256Digest::of_payload(input.raw());
-    let event_id = if user_prompt {
+    let event_id = if input.user_prompt().is_some() {
         format!(
             "codex-formal-prompt-{}",
             Sha256Digest::of_payload(
                 json!([
-                    context.cycle_id(),
+                    cycle,
                     input.runtime_session_id(),
                     input.runtime_turn_id(),
                     hash.to_string()
@@ -402,32 +419,114 @@ pub(super) fn observe_unlinked_conversation_receipt(
     } else {
         ody_project_system::codex_hook::activity::new_hook_receipt_id()?
     };
-    let event = RawEvidenceInput {
+    Ok(RawEvidenceInput {
         event_id,
-        cycle_id: context.cycle_id().to_owned(),
+        cycle_id: cycle.to_owned(),
         user_turn_id: input.runtime_turn_id().map(str::to_owned),
         kind: input.event_name().to_owned(),
-        role_name: if user_prompt { "User" } else { "Orchestra" }.to_owned(),
-        summary: format!("{} 정식 대화 수신", input.event_name()),
+        role_name: "Unconfirmed".to_owned(),
+        summary: format!("{} 미연결 훅 입력 수신", input.event_name()),
         body: String::from_utf8(input.raw().to_vec())?,
         metadata_json: json!({
             "producer":"codex_hook", "source_kind":"runtime_observation",
             "identity_scope":"xavi_hook_receipt", "session_id":input.runtime_session_id(),
             "turn_id":input.runtime_turn_id(), "raw_hash":hash.to_string(),
             "canonical_source_id":null,
+            "actor_status":"scope_only", "authority_source_id":null,
+            "cwd":input.working_directory(),
+            "runtime_agent_id":input.observed_runtime_agent_id(),
         })
         .to_string(),
         received_at: captured_at(),
-    };
-    RawEvidenceWriteService::new(SqliteRawEvidenceWriter::open(
-        bootstrap_root.join(".xavi/development_trace.sqlite3"),
-    )?)
-    .record(&event)
-    .map(Some)
+    })
+}
+
+fn record_unlinked_conversation(path: &Path, mut event: RawEvidenceInput) -> EntryResult<RawEvidenceAppend> {
+    let writer = SqliteRawEvidenceWriter::open(path)?;
+    // Preserve old receipts on exact replay. A corrected label must not rewrite history
+    // or turn the same actual input into a second event.
+    if event.kind == "UserPromptSubmit" {
+        if let Some(old) = writer.observed_event(&event.cycle_id, &event.event_id)? {
+            let mut legacy: Value = serde_json::from_str(&event.metadata_json)?;
+            for key in ["actor_status", "authority_source_id", "cwd", "runtime_agent_id"] {
+                legacy.as_object_mut().ok_or("영수증 메타데이터가 객체가 아닙니다")?.remove(key);
+            }
+            let old_metadata: Value = serde_json::from_str(&old.metadata_json_raw)?;
+            let old_role = if event.kind == "UserPromptSubmit" { "User" } else { "Orchestra" };
+            if old.body == event.body && old.kind_raw == event.kind
+                && old.user_turn_id == event.user_turn_id
+                && old.role_name.as_deref() == Some(old_role)
+                && old.summary == format!("{} 정식 대화 수신", event.kind)
+                && old_metadata == legacy
+            {
+                event.role_name = old_role.to_owned();
+                event.summary = old.summary;
+                event.metadata_json = old.metadata_json_raw;
+            }
+        }
+    }
+    RawEvidenceWriteService::new(writer).record(&event)
+}
+
+fn record_activity(path: &Path, mut event: RawEvidenceInput) -> EntryResult<RawEvidenceAppend> {
+    let writer = SqliteRawEvidenceWriter::open(path)?;
+    let old = writer.observed_event(&event.cycle_id, &event.event_id)?;
+    let writer = RawEvidenceWriteService::new(writer);
+    if let Some(old) = &old {
+        raw_body::preserve_replay_encoding(&mut event, old)?;
+    }
+    // Legacy replay must retain the exact body and metadata. The writer still validates
+    // every identity/content field; recognizing an old body does not bypass integrity.
+    if old.as_ref().is_some_and(|old| {
+        old.body == event.body && old.metadata_json_raw == event.metadata_json
+    }) {
+        return writer.record(&event);
+    }
+    let mut stored = event;
+    let mut metadata: Value = serde_json::from_str(&stored.metadata_json)?;
+    let bytes = raw_body::decode(&stored.body, &metadata)?;
+    let filtered = ody_project_system::codex_return_source::filtered_evidence_payload(&bytes)?;
+    if filtered != bytes {
+        stored.body = raw_body::encode_as(&filtered, metadata["body_encoding"].as_str())?;
+        metadata["stored_payload_hash"] =
+            json!(Sha256Digest::of_payload(&filtered).to_string());
+        stored.metadata_json = metadata.to_string();
+    }
+    if let Some(old) = &old {
+        raw_body::preserve_replay_encoding(&mut stored, old)?;
+    }
+    // Tool/item identities include their consumed payload. Later canonical attachment
+    // must not rewrite the observation's then-known actor or duplicate its stored version.
+    if ((stored.event_id.starts_with("codex-tool-")
+        && matches!(
+            stored.kind.as_str(),
+            "PreToolUse" | "PostToolUse" | "XaviPreToolDecision"
+        ))
+        || (stored.event_id.starts_with("codex-item-")
+            && matches!(stored.kind.as_str(), "CodexAgentMessage" | "CodexWebSearch")))
+        && let Some(old) = old
+        && old.body == stored.body
+        && old.kind_raw == stored.kind
+        && old.user_turn_id == stored.user_turn_id
+        && old.summary == stored.summary
+    {
+        stored.role_name = old.role_name.unwrap_or_default();
+        stored.metadata_json = old.metadata_json_raw;
+    }
+    writer.record(&stored)
 }
 
 impl ActivityTrace {
+    #[cfg(test)]
     pub(super) fn resolve(args: &[String], input: &CodexHookInput) -> EntryResult<Option<Self>> {
+        Self::resolve_in_phase(args, input, &mut HookReadPhase::default())
+    }
+
+    pub(super) fn resolve_in_phase(
+        args: &[String],
+        input: &CodexHookInput,
+        reads: &mut HookReadPhase,
+    ) -> EntryResult<Option<Self>> {
         if args.is_empty() || input.session_start().is_some() {
             return Ok(None);
         }
@@ -442,14 +541,13 @@ impl ActivityTrace {
         if manager.cached_command_is_exactly_disabled(installation)? {
             return Ok(None);
         }
-        if !matches!(
-            manager.resolve_installed_association(installation)?,
-            ProjectHookAssociation::Bound(_)
-        ) {
+        let ProjectHookAssociation::Bound(active_cycle) =
+            manager.resolve_installed_association(installation)?
+        else {
             return Ok(None);
-        }
+        };
         let roots = resolve_hook_project_roots(options.required_non_blank("repo-root")?)?;
-        let context = manager.resolve_installed_context(installation)?;
+        let context = reads.context_for_cycle(bootstrap_root.as_path(), installation, &active_cycle)?;
         validate_resolved_context_roots(
             &context,
             roots.bootstrap_root().as_path(),
@@ -509,54 +607,7 @@ impl ActivityTrace {
     }
 
     fn record(&self, event: RawEvidenceInput) -> EntryResult<RawEvidenceAppend> {
-        let writer = RawEvidenceWriteService::new(SqliteRawEvidenceWriter::open(&self.path)?);
-        let old = ody_application::services::raw_evidence_read_service::RawEvidenceReadService::new(
-            ody_evidence_db::development_trace::sqlite_raw_evidence_reader::SqliteRawEvidenceReader::open_read_only(&self.path)?,
-        ).show_cycle_event(&event.cycle_id, &event.event_id)?;
-        // Legacy replay must retain the exact body and metadata. The writer still validates
-        // every identity/content field; recognizing an old body does not bypass integrity.
-        if old.as_ref().is_some_and(|old| {
-            old.body == event.body && old.metadata_json_raw == event.metadata_json
-        }) {
-            return writer.record(&event);
-        }
-        let mut stored = event;
-        let mut metadata: Value = serde_json::from_str(&stored.metadata_json)?;
-        let bytes = if metadata["body_encoding"] == "json_bytes" {
-            serde_json::from_str::<Vec<u8>>(&stored.body)?
-        } else {
-            stored.body.as_bytes().to_vec()
-        };
-        let filtered = ody_project_system::codex_return_source::filtered_evidence_payload(&bytes)?;
-        if filtered != bytes {
-            stored.body = if metadata["body_encoding"] == "json_bytes" {
-                serde_json::to_string(&filtered)?
-            } else {
-                String::from_utf8(filtered.clone())?
-            };
-            metadata["stored_payload_hash"] =
-                json!(Sha256Digest::of_payload(&filtered).to_string());
-            stored.metadata_json = metadata.to_string();
-        }
-        // Tool/item identities include their consumed payload. Later canonical attachment
-        // must not rewrite the observation's then-known actor or duplicate its stored version.
-        if ((stored.event_id.starts_with("codex-tool-")
-            && matches!(
-                stored.kind.as_str(),
-                "PreToolUse" | "PostToolUse" | "XaviPreToolDecision"
-            ))
-            || (stored.event_id.starts_with("codex-item-")
-                && matches!(stored.kind.as_str(), "CodexAgentMessage" | "CodexWebSearch")))
-            && let Some(old) = old
-            && old.body == stored.body
-            && old.kind_raw == stored.kind
-            && old.user_turn_id == stored.user_turn_id
-            && old.summary == stored.summary
-        {
-            stored.role_name = old.role_name.unwrap_or_default();
-            stored.metadata_json = old.metadata_json_raw;
-        }
-        writer.record(&stored)
+        record_activity(&self.path, event)
     }
 
     pub(super) fn accepted_user_prompt_replay(&self, input: &CodexHookInput) -> bool {
@@ -565,7 +616,7 @@ impl ActivityTrace {
             && self.actor.payload() == input.raw()
     }
 
-    fn closeout_observation(&self, input: &CodexHookInput) -> EntryResult<Option<String>> {
+    fn closeout_observation(&self, input: &CodexHookInput, reads: &mut HookReadPhase) -> EntryResult<Option<String>> {
         if !self.scope_only || self.role != CanonicalRole::Orchestra
             || input.observed_runtime_agent_id().is_some() {
             return Ok(None);
@@ -573,7 +624,7 @@ impl ActivityTrace {
         let bootstrap = self.path.parent().and_then(Path::parent)
             .ok_or("활동 추적에 BootstrapRoot가 없습니다")?;
         let project = bootstrap.join("project");
-        let snapshot = open_evidence_read_only(&self.database)?.read_cycle_snapshot(&self.cycle)?;
+        let snapshot = reads.snapshot(&self.database, &self.cycle)?;
         project_documents::closeout_observation(&RootContext {
             bootstrap_root: path_text(bootstrap, "BootstrapRoot")?,
             project_root: path_text(&project, "ProjectRoot")?,
@@ -581,9 +632,9 @@ impl ActivityTrace {
         }, snapshot.records(), snapshot.state(), input)
     }
 
-    fn tool_event(&self, input: &CodexHookInput) -> EntryResult<Option<RawEvidenceInput>> {
+    fn tool_event(&self, input: &CodexHookInput, reads: &mut HookReadPhase) -> EntryResult<Option<RawEvidenceInput>> {
         let Some(tool) = input.tool_activity() else { return Ok(None) };
-        let closeout = self.closeout_observation(input)?;
+        let closeout = self.closeout_observation(input, reads)?;
         let reportable = !self.scope_only || closeout.is_some();
         let key = json!([
             "codex-hook",
@@ -640,18 +691,32 @@ impl ActivityTrace {
         }))
     }
 
+    #[cfg(test)]
     pub(super) fn observe_tool(
         &self,
         input: &CodexHookInput,
     ) -> EntryResult<Option<RawEvidenceAppend>> {
-        self.tool_event(input)?.map(|event| self.record(event)).transpose()
+        self.observe_tool_in_phase(input, &mut HookReadPhase::default())
+    }
+
+    pub(super) fn observe_tool_in_phase(
+        &self,
+        input: &CodexHookInput,
+        reads: &mut HookReadPhase,
+    ) -> EntryResult<Option<RawEvidenceAppend>> {
+        self.tool_event(input, reads)?.map(|event| self.record(event)).transpose()
     }
 
     fn observed_role_name(&self) -> String {
         if self.scope_only { "Unconfirmed".to_owned() } else { format!("{:?}", self.role) }
     }
 
+    #[cfg(test)]
     pub(super) fn observe_runtime_receipt(&self, input: &CodexHookInput) -> EntryResult<()> {
+        self.observe_runtime_receipt_in_phase(input, &mut HookReadPhase::default())
+    }
+
+    pub(super) fn observe_runtime_receipt_in_phase(&self, input: &CodexHookInput, reads: &mut HookReadPhase) -> EntryResult<()> {
         if !(input.stop().is_some() && self.role == CanonicalRole::Orchestra)
             && !matches!(input.classify(), HookRoute::Compact(_))
             && !input.is_observation_only()
@@ -661,7 +726,7 @@ impl ActivityTrace {
         if input.event_name() == "Interrupt" && self.role != CanonicalRole::Orchestra {
             return Ok(());
         }
-        let closeout = self.closeout_observation(input)?;
+        let closeout = self.closeout_observation(input, reads)?;
         let reportable = !self.scope_only || closeout.is_some();
         // These received boundaries have no provider delivery ID. Record the request itself,
         // independently of any canonical effect, approval decision, or completed interruption.
@@ -698,10 +763,11 @@ impl ActivityTrace {
         Ok(())
     }
 
-    pub(super) fn observe_decision(
+    pub(super) fn observe_decision_in_phase(
         &self,
         input: &CodexHookInput,
         response: &CodexHookResponse,
+        reads: &mut HookReadPhase,
     ) -> EntryResult<Option<RawEvidenceAppend>> {
         let (decision, reason, updated_input) = match response.control_response() {
             CodexHookResponse::DenyPreTool { reason } => ("deny", reason.as_str(), None),
@@ -711,7 +777,7 @@ impl ActivityTrace {
                 ("allow_updated_input", "현재 정식 root의 미수신 담당 결과 대기: 수신 구간 확대, 실행권·승인·완료 변경 없음", Some(updated_input)),
             _ => return Ok(None),
         };
-        let Some(mut event) = self.tool_event(input)? else { return Ok(None) };
+        let Some(mut event) = self.tool_event(input, reads)? else { return Ok(None) };
         event.event_id.push_str("-decision");
         event.kind = "XaviPreToolDecision".to_owned();
         event.summary = if updated_input.is_some() { "Ody 위임 대기 입력 변경 제안" } else { "Ody 실행 전 거부" }.to_owned();
@@ -733,7 +799,7 @@ impl ActivityTrace {
     // Link this hook's canonical effects, including an early Stop completed by its exact Post.
     // Ordinary tools have no canonical effects; protected command submissions use their admission.
     // None means no observation was selected; otherwise every write must replay to return true.
-    pub(super) fn observe_boundary(&self, input: &CodexHookInput) -> EntryResult<Option<bool>> {
+    pub(super) fn observe_boundary_in_phase(&self, input: &CodexHookInput, reads: &mut HookReadPhase) -> EntryResult<Option<bool>> {
         if input.stop().is_some() || input.is_observation_only() {
             return Ok(None);
         }
@@ -744,7 +810,8 @@ impl ActivityTrace {
         }) {
             return Ok(None);
         }
-        let records = open_evidence_read_only(&self.database)?.read_cycle(&self.cycle)?;
+        let snapshot = reads.snapshot(&self.database, &self.cycle)?;
+        let records = snapshot.records();
         let hash = Sha256Digest::of_payload(input.raw());
         let stored_payload = input.storage_bytes()?;
         let mut related_refs = if input.subagent_start().is_some() {
@@ -878,8 +945,8 @@ impl ActivityTrace {
                 body.to_owned()
             }
             Err(_) => {
-                metadata["body_encoding"] = json!("json_bytes");
-                serde_json::to_string(source.payload())?
+                metadata["body_encoding"] = json!("base64");
+                raw_body::encode_as(source.payload(), Some("base64"))?
             }
         };
         self.record(RawEvidenceInput {
@@ -907,7 +974,7 @@ pub(super) fn record_command_sources(
     admission: &BashAdmission,
 ) -> EntryResult<(bool, Option<String>)> {
     let records =
-        open_evidence_read_only(context.database_path())?.read_cycle(context.cycle_id())?;
+        ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(context.database_path(), context.cycle_id())?.into_records();
     let ids = admission
         .original_argv()
         .windows(2)

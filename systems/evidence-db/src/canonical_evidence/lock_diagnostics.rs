@@ -101,6 +101,8 @@ impl Drop for OperationGuard {
 }
 
 pub(super) fn phase(name: &str, connection: &Connection, cycle_id: Option<&str>) {
+    #[cfg(test)]
+    super::sqlite_canonical_evidence_store::case6_commit_tests::observe_phase(name, connection);
     OPERATIONS.with(|operations| {
         let mut operations = operations.borrow_mut();
         let Some(current) = operations.last_mut() else { return };

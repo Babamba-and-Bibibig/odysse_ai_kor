@@ -3,8 +3,10 @@
 //! Filesystem capture belongs to the outer adapter. This module owns byte comparison,
 //! immutable first-before selection, lineage checks and short-return resolution.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 
 use ody_domain::canonical_cycle::{CanonicalStage, CycleState};
 use ody_domain::canonical_delegation::CompleteDelegatedInjection;
@@ -26,29 +28,64 @@ use super::stage_report_evidence_decoder::{
 use crate::ports::canonical_evidence_store::StoredCanonicalSource;
 
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
-const SCHEMA: &str = "xavi.code-evidence.v1";
+const SCHEMA: &str = "xavi.code-evidence.v2";
+const LEGACY_SCHEMA: &str = "xavi.code-evidence.v1";
+#[cfg(test)]
+mod case25_codec_tests;
+#[cfg(test)]
+mod rereview_bytes_tests;
 
-/// Exact file bytes, hex encoded by the program; null is an absent file, not an empty file.
+/// Exact file bytes. Absent content is distinct from an empty present file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SnapshotFile {
     /// ProjectRoot-relative plain-file path.
     pub path: String,
     /// Original bytes, with no line-ending or UTF-8 normalization.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bytes_hex: Option<String>,
+    /// New UTF-8 content, without normalization or lossy replacement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_utf8: Option<String>,
+    /// New non-UTF-8 content in canonical padded Base64.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_base64: Option<String>,
 }
 
 impl SnapshotFile {
     /// Retains observed bytes without interpreting code or using a Git baseline.
     pub fn new(path: String, bytes: Option<&[u8]>) -> Result<Self> {
         DevelopmentEvidencePathV1::new(path.clone())?;
-        Ok(Self { path, bytes_hex: bytes.map(hex) })
+        let (bytes_utf8, bytes_base64) = match bytes {
+            None => (None, None),
+            Some(bytes) => match std::str::from_utf8(bytes) {
+                Ok(text) => (Some(text.to_owned()), None),
+                Err(_) => (None, Some(STANDARD.encode(bytes))),
+            },
+        };
+        Ok(Self { path, bytes_hex: None, bytes_utf8, bytes_base64 })
+    }
+
+    /// Whether the captured file exists, independent of its storage representation.
+    pub fn is_present(&self) -> bool {
+        self.bytes_hex.is_some() || self.bytes_utf8.is_some() || self.bytes_base64.is_some()
     }
 
     /// Recovers the exact retained bytes, rejecting noncanonical encodings.
     pub fn bytes(&self) -> Result<Option<Vec<u8>>> {
+        Ok(self.decoded_bytes()?.map(Cow::into_owned))
+    }
+
+    // Validation and diff only borrow retained UTF-8; legacy/binary codecs still decode strictly.
+    fn decoded_bytes(&self) -> Result<Option<Cow<'_, [u8]>>> {
         DevelopmentEvidencePathV1::new(self.path.clone())?;
-        self.bytes_hex.as_deref().map(unhex).transpose()
+        match (&self.bytes_hex, &self.bytes_utf8, &self.bytes_base64) {
+            (None, None, None) => Ok(None),
+            (Some(text), None, None) => Ok(Some(Cow::Owned(unhex(text)?))),
+            (None, Some(text), None) => Ok(Some(Cow::Borrowed(text.as_bytes()))),
+            (None, None, Some(text)) => Ok(Some(Cow::Owned(STANDARD.decode(text)?))),
+            _ => Err("스냅샷에 서로 충돌하는 바이트 표현이 있습니다".into()),
+        }
     }
 }
 
@@ -106,12 +143,17 @@ fn data(record: &StoredCanonicalSource) -> Result<std::rc::Rc<Evidence>> {
 
 fn decode_data(record: &StoredCanonicalSource) -> Result<Evidence> {
     let body: Evidence = serde_json::from_slice(record.source().payload())?;
-    if body.schema != SCHEMA {
+    if body.schema != SCHEMA && body.schema != LEGACY_SCHEMA {
         return Err("알 수 없는 코드 근거 스키마입니다".into());
     }
     let mut paths = BTreeSet::new();
     for file in &body.files {
-        file.bytes()?;
+        if (body.schema == LEGACY_SCHEMA && (file.bytes_utf8.is_some() || file.bytes_base64.is_some()))
+            || (body.schema == SCHEMA && file.bytes_hex.is_some())
+        {
+            return Err("스냅샷 표현이 해당 스키마와 다릅니다".into());
+        }
+        file.decoded_bytes()?;
         if !paths.insert(&file.path) {
             return Err("포착한 파일이 중복됩니다".into());
         }
@@ -523,15 +565,15 @@ pub fn generate_changes(
     meanings: &[FileMeaning],
     bases: Value,
 ) -> Result<Value> {
-    let index = |files: &[SnapshotFile]| -> Result<BTreeMap<String, Option<Vec<u8>>>> {
+    fn index(files: &[SnapshotFile]) -> Result<BTreeMap<String, Option<Cow<'_, [u8]>>>> {
         let mut map = BTreeMap::new();
         for file in files {
-            if map.insert(file.path.clone(), file.bytes()?).is_some() {
+            if map.insert(file.path.clone(), file.decoded_bytes()?).is_some() {
                 return Err("snapshot 경로가 중복됩니다".into());
             }
         }
         Ok(map)
-    };
+    }
     let before = index(before)?;
     let after = index(after)?;
     if before.keys().ne(after.keys()) {
@@ -685,15 +727,6 @@ fn diff_ranges(
         pending.push((a, b, c, d));
     }
     out.sort_unstable();
-}
-
-fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write;
-    let mut text = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        let _ = write!(text, "{byte:02x}");
-    }
-    text
 }
 
 fn unhex(text: &str) -> Result<Vec<u8>> {

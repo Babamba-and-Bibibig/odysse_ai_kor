@@ -294,6 +294,11 @@ pub(crate) fn render_actionable(
         *format = Some("full".to_owned());
     }
     value["view"] = serde_json::json!("actionable");
+    value["assistance"] = serde_json::json!({
+        "argv_prefix":[context.executable,"assist"],
+        "operations":crate::work_assist::OPERATIONS,
+        "usage":"이미 관측한 JSON을 --input-json 또는 --input-stdin true로 제공하고 --max-bytes로 전체 출력 한도를 명시하세요. 아직 읽지 않은 페이지는 이전 페이지의 --offset과 --sha256을 함께 사용해 이어 읽으세요. 이 기능은 자료만 준비하며 원래 argv·출처·행위자·검증기가 권위를 유지합니다."
+    });
     value["additional_operations"] = serde_json::json!(additional);
     value["details_argv"] = serde_json::json!(details.argv);
     value["details_argv_bindings"] =

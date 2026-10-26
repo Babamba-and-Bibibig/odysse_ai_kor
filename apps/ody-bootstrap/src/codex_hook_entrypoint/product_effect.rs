@@ -29,7 +29,7 @@ pub(super) fn root_case_or_dialogue(
         return Ok(None);
     }
     let database = bootstrap_root.join(".xavi/cycles").join(cycle_id).join("canonical.sqlite3");
-    let snapshot = open_evidence_read_only(&database)?.read_cycle_snapshot(cycle_id)?;
+    let snapshot = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(&database, cycle_id)?;
     let authority = ControlBoundaryService::recovery_authority_from_snapshot(snapshot.records())?;
     let allowed = input.observed_runtime_agent_id().is_none()
         && authority.runtime_session_id() == input.runtime_session_id()

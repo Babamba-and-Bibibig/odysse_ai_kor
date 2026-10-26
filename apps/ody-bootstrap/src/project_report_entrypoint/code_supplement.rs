@@ -4,7 +4,6 @@
 use super::CliResult;
 use crate::CliOptions;
 use ody_application::ports::canonical_evidence_store::StoredCanonicalSource;
-use ody_application::services::canonical_evidence_service::CanonicalEvidenceService;
 use ody_application::services::code_change_evidence::{
     FileMeaning, SnapshotFile, generate_changes,
 };
@@ -185,10 +184,7 @@ pub(super) fn run(args: &[String]) -> CliResult<()> {
     }
     let database = root.join(".xavi/cycles").join(cycle).join("canonical.sqlite3");
     check_parents(root, &database)?;
-    let evidence = CanonicalEvidenceService::new(
-        CanonicalEvidenceStoreFactory::new().open_read_only(database)?,
-    );
-    let snapshot = evidence.read_cycle_snapshot(cycle)?;
+    let snapshot = CanonicalEvidenceStoreFactory::new().load_snapshot(database, cycle)?;
     if !snapshot.state().is_terminal() {
         return Err("보완 자료로 활성 싸이클을 복구할 수 없습니다".into());
     }

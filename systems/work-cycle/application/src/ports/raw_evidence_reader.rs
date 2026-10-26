@@ -29,6 +29,16 @@ pub trait RawEvidenceReader: Send + Sync {
     /// Returns an adapter error when persistent storage cannot perform the query.
     fn list_cycle(&self, cycle_id: &str) -> RawEvidenceReadResult<Vec<RawEvidenceRecord>>;
 
+    /// Lists one exact kind within a cycle in durable row order, retaining each selected body.
+    ///
+    /// # Errors
+    /// Returns an adapter error when persistent storage cannot perform the query.
+    fn list_cycle_kind(
+        &self,
+        cycle_id: &str,
+        kind: &str,
+    ) -> RawEvidenceReadResult<Vec<RawEvidenceRecord>>;
+
     /// Reads one event only when both its cycle and event identifiers match.
     ///
     /// # Errors

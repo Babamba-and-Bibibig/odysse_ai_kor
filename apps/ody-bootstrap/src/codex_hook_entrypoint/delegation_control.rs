@@ -175,8 +175,7 @@ pub(super) fn pre(args: &[String], input: &CodexHookInput) -> EntryResult<CodexH
         roots.bootstrap_root().as_path(),
         roots.project_root().as_path(),
     )?;
-    let snapshot = open_evidence_read_only(context.database_path())?
-        .read_cycle_snapshot(context.cycle_id())?;
+    let snapshot = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(context.database_path(), context.cycle_id())?;
     let records = snapshot.records();
     let Some(tool) = input.tool_activity() else { return Ok(pass) };
     if tool.kind == ToolActivityKind::QueueOnly {

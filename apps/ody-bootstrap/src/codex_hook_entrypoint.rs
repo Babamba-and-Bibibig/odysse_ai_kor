@@ -93,6 +93,9 @@ pub(crate) const FORMAL_CYCLE_END_MARKER: &str =
 
 mod activity_trace;
 mod stage_notice;
+mod read_phase;
+mod local_tool_notice;
+use read_phase::HookReadPhase;
 pub(crate) mod clarification;
 mod delegation_cleanup;
 mod delegation_control;
@@ -106,6 +109,12 @@ mod terminal;
 mod termination;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod case4_read_phase_tests;
+#[cfg(test)]
+mod case29_review_tests;
+#[cfg(test)]
+mod case22_admission_tests;
 mod user_continuation;
 mod root_turn_recovery;
 use terminal::{StopReleaseAuthority, route_stop_boundary};
@@ -782,7 +791,7 @@ fn validate_case4_root_turn(
         return Err("Bash admission runtime session differs from durable root authority".into());
     }
     let records =
-        open_evidence_read_only(context.database_path())?.read_cycle(context.cycle_id())?;
+        ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(context.database_path(), context.cycle_id())?.into_records();
     let Some(current) = records
         .iter()
         .enumerate()
@@ -807,9 +816,9 @@ fn case4_operation_intent(
     requested_operation: &str,
     authenticated_pending_id: Option<&str>,
 ) -> EntryResult<Option<OperationIntent>> {
-    let store =
-        ody_evidence_db::CanonicalEvidenceStoreFactory.open_read_only(context.database_path())?;
-    let contract = NextOperationService::new(store).inspect(context.cycle_id())?;
+    let snapshot = ody_evidence_db::CanonicalEvidenceStoreFactory
+        .load_snapshot(context.database_path(), context.cycle_id())?;
+    let contract = NextOperationService::project_snapshot(context.cycle_id(), &snapshot)?;
     let contract = constrain_next_operation_except(
         contract,
         Path::new(root.bootstrap_root),
@@ -846,8 +855,7 @@ fn case4_replay_has_canonical_anchor(admission: &BashAdmission) -> EntryResult<b
         return crate::canonical_cycle_entrypoint::omission_report::replay_has_anchor(admission);
     }
     let record_id = exact_argv_option(admission.original_argv(), "--record-id")?;
-    let records = open_evidence_read_only(admission.canonical_database_path())?
-        .read_cycle(admission.cycle_id())?;
+    let records = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(admission.canonical_database_path(), admission.cycle_id())?.into_records();
     let order = usize::try_from(admission.snapshot_head_order())
         .map_err(|_| "admitted snapshot order does not fit this process")?;
     let snapshot_matches = if order == 0 {
@@ -867,8 +875,7 @@ fn case4_replay_has_canonical_anchor(admission: &BashAdmission) -> EntryResult<b
 
 fn case4_presentation_has_xrp1_anchor(admission: &BashAdmission) -> EntryResult<bool> {
     let record_id = exact_argv_option(admission.original_argv(), "--record-id")?;
-    let records = open_evidence_read_only(admission.canonical_database_path())?
-        .read_cycle(admission.cycle_id())?;
+    let records = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(admission.canonical_database_path(), admission.cycle_id())?.into_records();
     let presentations = records
         .iter()
         .filter(|record| record.source().kind() == CanonicalSourceKind::ReportPresentation)
@@ -1036,7 +1043,7 @@ fn issue_case4_bash_admission(
         None,
     )?;
     if operation == "FinalClose" && execution_kind == BashAdmissionExecutionKind::FreshExecution {
-        let records = open_evidence_read_only(context.database_path())?.read_cycle(root.cycle_id)?;
+        let records = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(context.database_path(), root.cycle_id)?.into_records();
         if let Some(reason) = project_documents::prepare(root, &records, input, "normal", "정상 완료")? {
             return Ok(CodexHookResponse::DenyPreTool { reason });
         }
@@ -1331,7 +1338,7 @@ fn validate_case4_protected_live(
         return Err("protected admission execution kind changed before its effect".into());
     }
     if admission.operation() == "FinalClose" && execution_kind == BashAdmissionExecutionKind::FreshExecution {
-        let records = open_evidence_read_only(context.database_path())?.read_cycle(root.cycle_id)?;
+        let records = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(context.database_path(), root.cycle_id)?.into_records();
         project_documents::require_normal_closeout(
             bootstrap_root, project_root, root.cycle_id, &records,
             admission.runtime_session_id(), admission.runtime_turn_id(),
@@ -1981,6 +1988,7 @@ fn handle_project(
     stdin.read_to_end(&mut raw)?;
     let input = CodexHookInput::parse(raw)?;
     let mut trace_errors = Vec::new();
+    let mut reads = HookReadPhase::for_hook(args);
     let queue_only = input.is_pre_tool_use()
         && input.tool_activity().is_some_and(|tool| {
             tool.kind == ody_project_system::codex_hook::activity::ToolActivityKind::QueueOnly
@@ -1989,7 +1997,7 @@ fn handle_project(
     let trace = if queue_only || start {
         None
     } else {
-        match activity_trace::ActivityTrace::resolve(args, &input) {
+        match activity_trace::ActivityTrace::resolve_in_phase(args, &input, &mut reads) {
             Ok(trace) => trace,
             Err(error) => {
                 trace_errors.push(error.to_string());
@@ -2001,13 +2009,13 @@ fn handle_project(
         || input
             .user_prompt()
             .is_some_and(|prompt| is_user_termination_prompt(prompt.prompt())))
-        && let Err(error) = activity_trace::observe_unlinked_conversation_receipt(args, &input)
+        && let Err(error) = activity_trace::observe_unlinked_conversation_receipt_in_phase(args, &input, &mut reads)
     {
         trace_errors.push(error.to_string());
     }
     // A stored input alone does not prove its decision or canonical effects were recorded.
     // Suppress a notice only when every observation made by this delivery is a replay.
-    let tool_observation = trace.as_ref().map(|trace| trace.observe_tool(&input)).transpose();
+    let tool_observation = trace.as_ref().map(|trace| trace.observe_tool_in_phase(&input, &mut reads)).transpose();
     let mut replayed = match tool_observation {
         Ok(Some(Some(receipt))) => {
             Some(matches!(receipt, ody_domain::raw_evidence::RawEvidenceAppend::Replayed(_)))
@@ -2022,14 +2030,20 @@ fn handle_project(
         replayed = Some(true);
     }
     if let Some(trace) = &trace
-        && let Err(error) = trace.observe_runtime_receipt(&input)
+        && let Err(error) = trace.observe_runtime_receipt_in_phase(&input, &mut reads)
     {
         trace_errors.push(error.to_string());
     }
-    let response = handle_project_response(args, &input, &mut replayed);
+    // Observation cannot grant authority to a later effect. Routing starts a fresh interval.
+    reads.clear();
+    let response = handle_project_response_in_phase(args, &input, &mut replayed, &mut reads);
+    // Routing may append, recover a return, or release an association. SessionStart only observes.
+    if input.session_start().is_none() {
+        reads.clear();
+    }
     let trace_was_missing = trace.is_none();
     let trace = if trace_was_missing && !start {
-        match activity_trace::ActivityTrace::resolve(args, &input) {
+        match activity_trace::ActivityTrace::resolve_in_phase(args, &input, &mut reads) {
             Ok(trace) => trace,
             Err(error) => {
                 trace_errors.push(error.to_string());
@@ -2043,7 +2057,7 @@ fn handle_project(
         // Queue policy is decided before storage. A newly attached formal turn can also
         // become observable during routing; retain its received call exactly once.
         if trace_was_missing {
-            match trace.observe_tool(&input) {
+            match trace.observe_tool_in_phase(&input, &mut reads) {
                 Ok(Some(receipt)) => {
                     replayed = Some(
                         replayed.unwrap_or(true)
@@ -2057,7 +2071,7 @@ fn handle_project(
                 Err(error) => trace_errors.push(error.to_string()),
             }
         }
-        match trace.observe_boundary(&input) {
+        match trace.observe_boundary_in_phase(&input, &mut reads) {
             Ok(Some(boundary_replayed)) => {
                 replayed = Some(replayed.unwrap_or(true) && boundary_replayed);
             }
@@ -2072,7 +2086,7 @@ fn handle_project(
             Err(error) => trace_errors.push(format!("Codex 대화·웹 활동 수집: {error}")),
         }
         if let Ok(response) = &response {
-            match trace.observe_decision(&input, response) {
+            match trace.observe_decision_in_phase(&input, response, &mut reads) {
                 Ok(Some(receipt)) => {
                     replayed = Some(
                         replayed.unwrap_or(true)
@@ -2088,7 +2102,7 @@ fn handle_project(
         }
     }
     if input.user_prompt().is_some() || input.session_start().is_some() {
-        match activity_trace::observe_unlinked_conversation_receipt(args, &input) {
+        match activity_trace::observe_unlinked_conversation_receipt_in_phase(args, &input, &mut reads) {
             Ok(Some(receipt)) => {
                 replayed = Some(
                     replayed.unwrap_or(true)
@@ -2106,7 +2120,7 @@ fn handle_project(
         && trace_errors.is_empty()
         && let Ok(response) = &response
     {
-        match activity_trace::observe_unconfirmed_decision(args, &input, response) {
+        match activity_trace::observe_unconfirmed_decision_in_phase(args, &input, response, &mut reads) {
             Ok(Some(receipt)) => {
                 replayed = Some(matches!(
                     receipt,
@@ -2129,7 +2143,7 @@ fn handle_project(
     let show_state = input.session_start().is_none() && replayed != Some(true)
         && (input.user_prompt().is_some()
             || activity_trace::tool_notice(&input, &response, trace.as_ref()).is_some());
-    let display = show_state.then(|| stage_notice::current(args));
+    let display = show_state.then(|| stage_notice::current_in_phase(args, &mut reads));
     let closeout = display.as_ref().and_then(|result| result.as_ref().ok())
         .and_then(|display| display.closeout.as_ref());
     if let Some(Ok(display)) = &display {
@@ -2169,10 +2183,10 @@ fn handle_project(
     }
     let response = project_documents::recover_output(args, &input, response);
     let response = crate::short_term_memory_entrypoint::after_hook(args, &input, response);
-    let encoded = stage_notice::encode(args, &input, &response, display.as_ref())?;
+    let encoded = stage_notice::encode_in_phase(args, &input, &response, display.as_ref(), &mut reads)?;
     let progress = trace.as_ref().and_then(|trace| {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
-        match trace.prepare_progress_report(&input, &response, replayed, now) {
+        match trace.prepare_progress_report_in_phase(&input, &response, replayed, now, &mut reads) {
             Ok(progress) => progress,
             Err(error) => {
                 eprintln!("Ody 중간보고 문맥 준비 실패; 원래 제어와 도구 결과는 유지합니다: {error}");
@@ -2190,6 +2204,15 @@ fn handle_project(
         },
         None => (encoded, None),
     };
+    let encoded = local_tool_notice::decorate(args, &input, encoded);
+    let encoded = if encoded.len() < 8192 { encoded } else { (|| -> EntryResult<Vec<u8>> {
+        let options = CliOptions::parse(args)?;
+        let root = Path::new(options.required_non_blank("repo-root")?);
+        crate::retained_output::decorate(root, &input, &encoded, &current_hook_executable()?)
+    })().unwrap_or_else(|error| {
+        eprintln!("Ody 출력 원문 참조를 보관하지 못했습니다; 원래 응답은 유지합니다: {error}");
+        encoded
+    }) };
     stdout.write_all(&encoded)?;
     stdout.flush()?;
     if let Err(error) = project_documents::acknowledge_output(args, &response) {
@@ -2204,17 +2227,27 @@ fn handle_project(
     Ok(())
 }
 
+#[cfg(test)]
 fn handle_project_response(
     args: &[String],
     input: &CodexHookInput,
     observations_replayed: &mut Option<bool>,
+) -> EntryResult<CodexHookResponse> {
+    handle_project_response_in_phase(args, input, observations_replayed, &mut HookReadPhase::default())
+}
+
+fn handle_project_response_in_phase(
+    args: &[String],
+    input: &CodexHookInput,
+    observations_replayed: &mut Option<bool>,
+    reads: &mut HookReadPhase,
 ) -> EntryResult<CodexHookResponse> {
     if project_documents::is_handoff_continuation(args, input)? {
         return Ok(CodexHookResponse::Continue);
     }
     let user_prompt_intent = input.user_prompt().map(|prompt| user_prompt_intent(prompt.prompt()));
     if input.session_start().is_some() {
-        return Ok(active_session_notice(args).unwrap_or_else(|error| {
+        return Ok(active_session_notice_in_phase(args, reads).unwrap_or_else(|error| {
             CodexHookResponse::Continue.with_notice(stage_notice::with_label(&format!(
                 "Ody 시작 상태를 확인하지 못했습니다: {error}. 작업싸이클을 자동 재개하지 않습니다. 기존 연결을 확인한 뒤 수동 복구 {FORMAL_CYCLE_RECOVERY_MARKER} 또는 종료 {FORMAL_CYCLE_END_MARKER}를 선택하세요."
             ), "Stage 확인 불가"))
@@ -2232,7 +2265,7 @@ fn handle_project_response(
         return Ok(response);
     }
     if user_prompt_intent == Some(UserPromptIntent::Casual) {
-        let response = casual_recovery_notice_best_effort(args, &input);
+        let response = casual_recovery_notice_best_effort_in_phase(args, &input, reads);
         return Ok(response);
     }
     let static_help = input.bash_pre_tool().is_some_and(|bash| {
@@ -2313,8 +2346,7 @@ fn handle_project_response(
             // already proven frozen FinalClose turn just like every other Pre tool.
             if let ProjectHookAssociation::Bound(cycle_id) = &association {
                 let database = bootstrap_root.join(".xavi/cycles").join(cycle_id).join("canonical.sqlite3");
-                if let Ok(snapshot) = open_evidence_read_only(&database)
-                    .and_then(|evidence| Ok(evidence.read_cycle_snapshot(cycle_id)?))
+                if let Ok(snapshot) = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(&database, cycle_id)
                 {
                     if same_root_turn_pre_tool_after_final_close(
                         input, snapshot.state().view(), snapshot.records().last().map(|record| record.source()),
@@ -2371,6 +2403,28 @@ fn handle_project_response(
             (arguments.first().map(String::as_str) == current_hook_executable().ok()?.to_str()
                 && crate::verification_entrypoint::is_command(&arguments)).then_some(arguments)
         });
+        let assist_command = input.bash_pre_tool().and_then(|bash| {
+            let arguments = parse_single_shell_command(bash.command()).ok()?;
+            (arguments.first().map(String::as_str) == current_hook_executable().ok()?.to_str()
+                && arguments.get(1).is_some_and(|group| group == "assist")
+                && crate::work_assist::valid_args(&arguments[2..])).then_some(arguments)
+        });
+        let output_command = input.bash_pre_tool().and_then(|bash| {
+            let arguments = parse_single_shell_command(bash.command()).ok()?;
+            (arguments.first().map(String::as_str) == current_hook_executable().ok()?.to_str()
+                && arguments.get(1).is_some_and(|group| group == "output")
+                && crate::retained_output::valid_args(&arguments[2..])).then_some(arguments)
+        });
+        if let Some(arguments) = &output_command {
+            if !crate::retained_output::command_matches_actor(&arguments[2..], bootstrap_root, input)? {
+                return Ok(CodexHookResponse::DenyPreTool { reason: "출력 참조가 다른 작업공간·세션·에이전트에 속합니다".into() });
+            }
+        }
+        if (assist_command.is_some() || output_command.is_some()) && matches!(&association, ProjectHookAssociation::Unbound)
+            && input.observed_runtime_agent_id().is_some()
+        {
+            return Ok(CodexHookResponse::DenyPreTool { reason: "유지보수 보조 도구는 루트만 사용할 수 있습니다".into() });
+        }
         if verification_command.is_some() && !matches!(&association, ProjectHookAssociation::Bound(_)) {
             return Ok(CodexHookResponse::DenyPreTool { reason: "관리형 검증에는 활성 작업싸이클이 필요합니다".into() });
         }
@@ -2418,7 +2472,7 @@ fn handle_project_response(
                                 }
                     })
             })
-        }) || memory_command.is_some() || code_command.is_some() || document_command.is_some() || verification_command.is_some();
+        }) || memory_command.is_some() || code_command.is_some() || document_command.is_some() || verification_command.is_some() || assist_command.is_some() || output_command.is_some();
         let scope_denial = if !ody_control || matches!(&association, ProjectHookAssociation::Unbound)
             && input.observed_runtime_agent_id().is_some()
         {
@@ -2453,15 +2507,15 @@ fn handle_project_response(
                 installation_id,
                 &association,
                 &input,
+                reads,
             );
         }
         let mut context = match association {
-            ProjectHookAssociation::Bound(_) => {
-                let context = manager.resolve_installed_context(installation_id)?;
+            ProjectHookAssociation::Bound(cycle) => {
+                let context = reads.context_for_cycle(bootstrap_root, installation_id, &cycle)?;
                 let legacy_project_root =
                     case5_legacy_project_root(&context, bootstrap_root)?;
-                let evidence = open_evidence_read_only(context.database_path())?;
-                let initial_snapshot = evidence.read_cycle_snapshot(context.cycle_id())?;
+                let initial_snapshot = context.shared_snapshot();
                 let state = initial_snapshot.state();
                 if input.stop().is_some() && state.view() == CycleStateView::FinalClose {
                     let records = initial_snapshot.records();
@@ -2565,7 +2619,8 @@ fn handle_project_response(
                     }
                 }
                 let snapshot = if needs_root_attachment {
-                    evidence.read_cycle_snapshot(context.cycle_id())?
+                    reads.clear();
+                    reads.snapshot(context.database_path(), context.cycle_id())?
                 } else {
                     initial_snapshot
                 };
@@ -2637,6 +2692,14 @@ fn handle_project_response(
                 {
                     return followup::pre(input, context.database_path(), &bound_root);
                 }
+                if assist_command.is_some() || output_command.is_some() {
+                    let root = input.observed_runtime_agent_id().is_none()
+                        && root_formal_turn_status_in_records(input, records) == RootFormalTurnStatus::Current;
+                    let allowed = root || product_effect::current_child(input, records, state)?.is_some();
+                    return Ok(if allowed { CodexHookResponse::Continue } else {
+                        CodexHookResponse::DenyPreTool { reason: "보조 도구에는 현재 루트 또는 배정된 담당 권한이 필요합니다; 제공된 JSON만 변환합니다".into() }
+                    });
+                }
                 if let Some(arguments) = &verification_command {
                     let delegate = product_effect::current_child(input, records, state)?;
                     let view = DelegatedLifecycleService::project_snapshot(records, state)?;
@@ -2648,6 +2711,9 @@ fn handle_project_response(
                     let action = arguments.get(2).map(String::as_str);
                     let managed = injection.is_some_and(|i| ody_application::services::selective_verification::managed::is_managed(i.stage_work_input()));
                     let actor = match action {
+                        Some("review-inputs") => managed && ((root && input.observed_runtime_agent_id().is_none())
+                            || delegate.is_some() && crate::CliOptions::parse(&arguments[3..])
+                                .is_ok_and(|options| options.value("input-json").is_none())),
                         Some("prepare") => root && state.attempt().is_some_and(|a| a.stage() == CanonicalStage::Verification),
                         Some("run") => delegate.is_some() && managed,
                         Some("result") => delegate.is_some() && injection.is_some_and(|i|
@@ -2872,7 +2938,7 @@ fn handle_project_response(
         };
         validate_resolved_context_roots(&context, bootstrap_root, project_root)?;
         let state =
-            open_evidence_read_only(context.database_path())?.replay_cycle(context.cycle_id())?;
+            ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(context.database_path(), context.cycle_id())?.state();
         if input.user_prompt().is_some() && state.is_terminal() {
             let replay_root = RootContext {
                 cycle_id: context.cycle_id(),
@@ -2929,7 +2995,7 @@ fn handle_project_response(
             && !terminal_stop_bypasses_root_turn_filter(&input, state.view())
         {
             let records =
-                open_evidence_read_only(context.database_path())?.read_cycle(context.cycle_id())?;
+                ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(context.database_path(), context.cycle_id())?.into_records();
             match root_formal_turn_status_in_records(&input, &records) {
                 RootFormalTurnStatus::Current => {}
                 _ if current_root_stop_requires_durable_decision(&input, &records)? => {}
@@ -2958,7 +3024,7 @@ fn handle_project_response(
         }
 
         let state =
-            open_evidence_read_only(context.database_path())?.replay_cycle(context.cycle_id())?;
+            ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(context.database_path(), context.cycle_id())?.state();
         if exact_stage4_timeout_correction_route(&input, context.database_path(), &root)? {
             return route_stage4_timeout_correction(&input, context.database_path(), &root);
         }
@@ -3135,18 +3201,19 @@ fn association_failure_response(
     Err(reason.into())
 }
 
-fn casual_recovery_notice_best_effort(
+fn casual_recovery_notice_best_effort_in_phase(
     args: &[String],
     input: &CodexHookInput,
+    reads: &mut HookReadPhase,
 ) -> CodexHookResponse {
-    casual_recovery_notice(args, input).unwrap_or_else(|error| {
+    casual_recovery_notice_in_phase(args, input, reads).unwrap_or_else(|error| {
         CodexHookResponse::AddUserPromptContext {
             context: format!("Ody 자동 연결을 완료하지 못했습니다: {error}. 기존 작업싸이클과 단계 제한은 유지됩니다. 저장된 근거를 확인한 뒤 수동 복구 {FORMAL_CYCLE_RECOVERY_MARKER} 또는 종료 {FORMAL_CYCLE_END_MARKER}를 선택할 수 있습니다. 복구 표식은 절차 요청이며 저장 무결성 오류의 해결을 보장하지 않습니다. 자동 연결 실패·도구 거부·응답 Stop·사용자 종료를 구분하여 실제 실패 범위와 필요한 결정을 설명하세요."),
         }
     })
 }
 
-fn active_session_notice(args: &[String]) -> EntryResult<CodexHookResponse> {
+fn active_session_notice_in_phase(args: &[String], reads: &mut HookReadPhase) -> EntryResult<CodexHookResponse> {
     let options = CliOptions::parse(args)?;
     options.ensure_only(&["repo-root", "installation-id"])?;
     let bootstrap = resolve_bootstrap_root(options.required_non_blank("repo-root")?)?;
@@ -3180,18 +3247,16 @@ fn active_session_notice(args: &[String]) -> EntryResult<CodexHookResponse> {
         ),
     };
     let roots = resolve_hook_project_roots(options.required_non_blank("repo-root")?)?;
-    let context = manager.resolve_installed_context(installation)?;
+    let context = reads.context_for_cycle(bootstrap.as_path(), installation, &cycle)?;
     validate_resolved_context_roots(
         &context,
         roots.bootstrap_root().as_path(),
         roots.project_root().as_path(),
     )?;
-    let evidence = open_evidence_read_only(context.database_path())?;
-    let snapshot = evidence.read_cycle_snapshot(context.cycle_id())?;
+    let snapshot = context.snapshot();
     let state = snapshot.state();
-    let control = ControlBoundaryService::new(evidence);
     let authority = ControlBoundaryService::recovery_authority_from_snapshot(snapshot.records())?;
-    let recovered = control.recover_from_snapshot(&snapshot, &authority)?;
+    let recovered = ControlBoundaryService::project_recovery(snapshot, &authority)?;
     if recovered.recovery_integrity() != RecoveryIntegrity::Exact
         || !matches!(
             recovered.compact_continuity(),
@@ -3283,9 +3348,10 @@ fn cycle_request_summary(records: &[StoredCanonicalSource]) -> String {
         .unwrap_or_else(|| "최초 요청 설명을 확인할 수 없습니다".to_owned())
 }
 
-fn casual_recovery_notice(
+fn casual_recovery_notice_in_phase(
     args: &[String],
     input: &CodexHookInput,
+    reads: &mut HookReadPhase,
 ) -> EntryResult<CodexHookResponse> {
     let Some(prompt) = input.user_prompt() else {
         return Ok(CodexHookResponse::Continue);
@@ -3303,7 +3369,7 @@ fn casual_recovery_notice(
     if manager.cached_command_is_exactly_disabled(installation_id)? {
         return Ok(CodexHookResponse::Continue);
     }
-    let ProjectHookAssociation::Bound(_) =
+    let ProjectHookAssociation::Bound(cycle) =
         manager.resolve_installed_association(installation_id)?
     else {
         return Ok(CodexHookResponse::Continue);
@@ -3318,7 +3384,7 @@ fn casual_recovery_notice(
             return Ok(CodexHookResponse::Continue);
         }
     }
-    let context = manager.resolve_installed_context(installation_id)?;
+    let context = reads.context_for_cycle(bootstrap_root, installation_id, &cycle)?;
     if context.is_prepared() {
         return Ok(CodexHookResponse::Continue);
     }
@@ -3329,13 +3395,13 @@ fn casual_recovery_notice(
         project_root: path_text(project_root, "ProjectRoot")?,
         logical_id: context.root_logical_agent_id(),
     };
-    let control = open_control_read_only(context.database_path())?;
-    let authority = control.recovery_authority(context.cycle_id())?;
+    let snapshot = context.snapshot();
+    let authority = ControlBoundaryService::recovery_authority_from_snapshot(snapshot.records())?;
     validate_root_authority(&root, &authority)?;
     if context.runtime_session_id() != Some(authority.runtime_session_id()) {
         return Err("bound session differs from canonical recovery authority".into());
     }
-    let recovered = control.recover(context.cycle_id(), &authority)?;
+    let recovered = ControlBoundaryService::project_recovery(snapshot, &authority)?;
     if recovered.recovery_integrity() != RecoveryIntegrity::Exact
         || !matches!(
             recovered.compact_continuity(),
@@ -3345,8 +3411,8 @@ fn casual_recovery_notice(
         return Err("automatic continuation requires exact recovery and compact continuity".into());
     }
     let state = recovered.state();
-    if let Some(response) = project_documents::continue_on_prompt(
-        &root, &context, input, installation_id,
+    if let Some(response) = project_documents::continue_on_prompt_in_snapshot(
+        &root, &context, input, installation_id, snapshot,
     )? {
         return Ok(response);
     }
@@ -3358,8 +3424,7 @@ fn casual_recovery_notice(
             context: terminal_cycle_notice(context.database_path(), &root)?,
         });
     }
-    let records =
-        open_evidence_read_only(context.database_path())?.read_cycle(context.cycle_id())?;
+    let records = snapshot.records();
     if input.observed_runtime_agent_id().is_some()
         || records.iter().any(|record| {
             record.source().runtime().runtime_agent_id().value() == Some(input.runtime_session_id())
@@ -3384,7 +3449,7 @@ fn casual_recovery_notice(
             CycleStateView::Waiting { reason: WaitReason::UserClarification, .. }
         ) {
             let continuation =
-                user_continuation::observe(input, &context, &root, &authority, installation_id);
+                user_continuation::observe_in_snapshot(input, &context, &root, &authority, installation_id, snapshot);
             let candidate = clarification::observe(input, &context, &root).unwrap_or_else(|error| {
                 CodexHookResponse::AddUserPromptContext {
                     context: format!("Ody 답변 후보를 보관하지 못했습니다: {error}. 저장된 대기는 유지됩니다. 원문이나 사용자 이벤트를 만들어 재개하지 마세요."),
@@ -3403,7 +3468,7 @@ fn casual_recovery_notice(
                 },
             });
         }
-        return user_continuation::observe(input, &context, &root, &authority, installation_id);
+        return user_continuation::observe_in_snapshot(input, &context, &root, &authority, installation_id, snapshot);
     }
     let response = route_ongoing_runtime_recovery(input, context.database_path(), &root)?;
     if matches!(state.view(), CycleStateView::Waiting { reason: WaitReason::UserClarification, .. })
@@ -3612,10 +3677,7 @@ fn reconcile_exact_formal_prompt_replay(
     root: &RootContext<'_>,
 ) -> EntryResult<bool> {
     let prompt = input.user_prompt().ok_or("formal replay requires UserPromptSubmit")?;
-    let canonical = CanonicalEvidenceService::new(
-        ody_evidence_db::CanonicalEvidenceStoreFactory.open_read_only(database)?,
-    )
-    .read_cycle_snapshot(root.cycle_id)?;
+    let canonical = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(database, root.cycle_id)?;
     let records = canonical.records();
     let Some((record_index, record)) = records.iter().enumerate().find(|(_, record)| {
         record.source().role() == CanonicalRole::User
@@ -3724,10 +3786,7 @@ fn reconcile_stranded_first_admission(
     if !matches!(intent, UserPromptIntent::Start | UserPromptIntent::Recovery) {
         return Ok(false);
     }
-    let canonical = CanonicalEvidenceService::new(
-        ody_evidence_db::CanonicalEvidenceStoreFactory.open_read_only(database)?,
-    )
-    .read_cycle_snapshot(root.cycle_id)?;
+    let canonical = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(database, root.cycle_id)?;
     let records = canonical.records();
     let [record] = records else {
         return Ok(false);
@@ -3784,7 +3843,7 @@ fn reconcile_stranded_first_admission(
 
 fn cycle_has_formal_turn(context: &ResolvedProjectHookContext) -> EntryResult<bool> {
     let records =
-        open_evidence_read_only(context.database_path())?.read_cycle(context.cycle_id())?;
+        ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(context.database_path(), context.cycle_id())?.into_records();
     Ok((0..records.len()).any(|position| stored_source_is_formal_turn(&records, position)))
 }
 
@@ -3919,7 +3978,7 @@ fn root_formal_turn_status(
     context: &ResolvedProjectHookContext,
 ) -> EntryResult<RootFormalTurnStatus> {
     let records =
-        open_evidence_read_only(context.database_path())?.read_cycle(context.cycle_id())?;
+        ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(context.database_path(), context.cycle_id())?.into_records();
     Ok(root_formal_turn_status_in_records(input, &records))
 }
 
@@ -3954,7 +4013,7 @@ fn root_formal_turn_status_in_records(
 
 fn superseded_post_may_complete(context: &ResolvedProjectHookContext) -> EntryResult<bool> {
     let state =
-        open_evidence_read_only(context.database_path())?.replay_cycle(context.cycle_id())?;
+        ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(context.database_path(), context.cycle_id())?.state();
     Ok(matches!(
         open_delegated_read_only(context.database_path())?.project(context.cycle_id(), state),
         Ok(DurableDelegatedLifecycleView::DispatchPreObserved(_)
@@ -3976,7 +4035,7 @@ fn incoming_runtime_recovery_supersedes_stored(
     if user_prompt_intent(prompt.prompt()) != UserPromptIntent::Recovery {
         return Ok(false);
     }
-    let records = open_evidence_read_only(database)?.read_cycle(cycle_id)?;
+    let records = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(database, cycle_id)?.into_records();
     let Some(previous) = records
         .iter()
         .enumerate()
@@ -4189,7 +4248,7 @@ fn subagent_stop_is_formal(
     context: &ResolvedProjectHookContext,
 ) -> EntryResult<bool> {
     let records =
-        open_evidence_read_only(context.database_path())?.read_cycle(context.cycle_id())?;
+        ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(context.database_path(), context.cycle_id())?.into_records();
     Ok(retained_returns::identify(input, &records)?.is_some())
 }
 
@@ -4232,9 +4291,9 @@ fn route_ongoing_runtime_recovery(
     let prompt = input.user_prompt().ok_or("runtime recovery requires UserPromptSubmit")?;
     reconcile_stranded_first_admission(input, database, root)?;
     let return_notice = recover_returns::prepare_recovery(database, root)?;
-    let evidence = open_evidence_read_only(database)?;
-    let records = evidence.read_cycle(root.cycle_id)?;
-    let state = evidence.replay_cycle(root.cycle_id)?;
+    let snapshot = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(database, root.cycle_id)?;
+    let records = snapshot.records();
+    let state = snapshot.state();
     let attempt = state.attempt().ok_or("runtime recovery requires an active attempt")?;
     let handoff_stage = match state.view() {
         CycleStateView::Waiting { resume_at, .. } => resume_at,
@@ -4351,9 +4410,9 @@ fn persist_runtime_handoff(
     root: &RootContext<'_>,
 ) -> EntryResult<()> {
     let prompt = input.user_prompt().ok_or("runtime handoff requires UserPromptSubmit")?;
-    let evidence = open_evidence_read_only(database)?;
-    let records = evidence.read_cycle(root.cycle_id)?;
-    let state = evidence.replay_cycle(root.cycle_id)?;
+    let snapshot = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(database, root.cycle_id)?;
+    let records = snapshot.records();
+    let state = snapshot.state();
     let handoff_attempt = state.attempt().ok_or("runtime handoff requires an active attempt")?;
     let handoff_stage = handoff_attempt.stage();
     let raw_hash = Sha256Digest::of_payload(input.raw());
@@ -4495,8 +4554,7 @@ fn route_stage4_timeout_correction(
     if handoff_record_id != runtime_handoff_record_id(root.cycle_id, raw_hash) {
         return Err("Stage 4 timeout correction handoff differs from the exact prompt".into());
     }
-    let handoff_captured_at = open_evidence_read_only(database)?
-        .read_cycle(root.cycle_id)?
+    let handoff_captured_at = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(database, root.cycle_id)?.into_records()
         .into_iter()
         .find(|record| record.source().record_id() == handoff_record_id)
         .ok_or("Stage 4 timeout correction handoff source is missing")?
@@ -4537,7 +4595,7 @@ fn exact_runtime_handoff_replay(
     let Some(prompt) = input.user_prompt() else { return Ok(false) };
     let raw_hash = Sha256Digest::of_payload(input.raw());
     let record_id = runtime_handoff_record_id(cycle_id, raw_hash);
-    Ok(open_evidence_read_only(database)?.read_cycle(cycle_id)?.iter().any(|record| {
+    Ok(ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(database, cycle_id)?.into_records().iter().any(|record| {
         record.source().record_id() == record_id
             && record.source().payload() == input.raw()
             && record.source().role() == CanonicalRole::User
@@ -4596,8 +4654,8 @@ fn next_operation_response(
     root: &RootContext<'_>,
 ) -> EntryResult<CodexHookResponse> {
     let executable = std::fs::canonicalize(std::env::current_exe()?)?;
-    let store = ody_evidence_db::CanonicalEvidenceStoreFactory.open_read_only(database)?;
-    let contract = NextOperationService::new(store).inspect(root.cycle_id)?;
+    let snapshot = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(database, root.cycle_id)?;
+    let contract = NextOperationService::project_snapshot(root.cycle_id, &snapshot)?;
     let contract = constrain_next_operation(contract, Path::new(root.bootstrap_root), database)?;
     let mut context = render_next_operation(
         &contract,
@@ -4608,8 +4666,7 @@ fn next_operation_response(
         },
     )?;
     if contract.current_stage() == Some(CanonicalStage::UserRequest) {
-        let records = open_evidence_read_only(database)?.read_cycle(root.cycle_id)?;
-        if let Some(input) = records.iter().find(|record|
+        if let Some(input) = snapshot.records().iter().find(|record|
             record.source().kind() == CanonicalSourceKind::UserBoundary
                 && record.source().stage() == CanonicalStage::UserRequest)
             .and_then(|record| CodexHookInput::parse(record.source().payload()).ok())
@@ -4652,7 +4709,8 @@ fn constrain_next_operation_except(
     if contract.operation() != Some(NextOperation::SubmitJudgment) {
         return Ok(contract);
     }
-    let snapshot = open_evidence_read_only(database)?.read_cycle_snapshot(contract.cycle_id())?;
+    // This is an independent execution-constraint read, not reuse of the rendered contract.
+    let snapshot = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(database, contract.cycle_id())?;
     if snapshot.records().last().is_none_or(|head| {
         head.order().get() != contract.snapshot_head_order()
             || head.source().envelope_hash() != contract.snapshot_head_hash()
@@ -5250,7 +5308,7 @@ fn confirm_concurrent_start(
     {
         return Err(error.into());
     }
-    let records = open_evidence_read_only(database)?.read_cycle(candidate.cycle_id())?;
+    let records = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(database, candidate.cycle_id())?.into_records();
     let Some(stored) = records.iter().find(|record| record.source().record_id() == candidate.record_id()) else {
         return Err(error.into());
     };
@@ -5281,8 +5339,7 @@ fn read_cycle_snapshot(
     database: &Path,
     cycle_id: &str,
 ) -> EntryResult<(Vec<StoredCanonicalSource>, CycleState)> {
-    let evidence = open_evidence(database)?;
-    let snapshot = evidence.read_cycle_snapshot(cycle_id)?;
+    let snapshot = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(database, cycle_id)?;
     let state = snapshot.state();
     Ok((snapshot.into_records(), state))
 }
@@ -5342,7 +5399,7 @@ fn route_subagent_stop(
     let result = persist_subagent_stop(input, database, root, stop, &receipt.captured_at);
     Ok(match result {
         Ok(()) => {
-            let records = open_evidence_read_only(database)?.read_cycle(root.cycle_id)?;
+            let records = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(database, root.cycle_id)?.into_records();
             let received = records.iter().any(|r| {
                 (r.source().kind() == CanonicalSourceKind::AgentReturn
                     || ody_application::services::delegated_lifecycle_service::followup::is_return(

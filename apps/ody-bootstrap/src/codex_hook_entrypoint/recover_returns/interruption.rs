@@ -82,7 +82,7 @@ pub(super) fn retain(
         },
         evidence,
     )?;
-    let state = open_evidence_read_only(database)?.replay_cycle(root.cycle_id)?;
+    let state = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(database, root.cycle_id)?.state();
     if let Err(error) = runtime_recovery_service::RuntimeRecoveryService::new(
         ody_evidence_db::CanonicalEvidenceStoreFactory.open_existing(database)?,
     )

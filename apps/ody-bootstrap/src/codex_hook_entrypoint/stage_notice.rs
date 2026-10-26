@@ -45,7 +45,7 @@ pub(super) fn for_cycle(
 
 /// Read after routing: a user request, document command or Stop can change the
 /// purpose without changing the canonical Stage. Reuse the resolved stable snapshot.
-pub(super) fn current(args: &[String]) -> EntryResult<NoticeState> {
+pub(super) fn current_in_phase(args: &[String], reads: &mut HookReadPhase) -> EntryResult<NoticeState> {
     let options = CliOptions::parse(args)?;
     let root = resolve_bootstrap_root(options.required_non_blank("repo-root")?)?;
     let manager = ProjectCodexHookManager::new(root.as_path())?;
@@ -53,8 +53,9 @@ pub(super) fn current(args: &[String]) -> EntryResult<NoticeState> {
     let label = match manager.resolve_installed_association(installation)? {
         ProjectHookAssociation::Unbound => "일반 모드",
         ProjectHookAssociation::Pending(_) => "시작 대기",
-        ProjectHookAssociation::Bound(_) | ProjectHookAssociation::TerminalPending { .. } => {
-            let context = manager.resolve_installed_context(installation)?;
+        ProjectHookAssociation::Bound(cycle)
+        | ProjectHookAssociation::TerminalPending { active_cycle_id: cycle, .. } => {
+            let context = reads.context_for_cycle(root.as_path(), installation, &cycle)?;
             let snapshot = context.snapshot();
             return for_cycle(&RootContext {
                 bootstrap_root: path_text(root.as_path(), "BootstrapRoot")?,
@@ -66,11 +67,22 @@ pub(super) fn current(args: &[String]) -> EntryResult<NoticeState> {
     Ok(NoticeState { label: label.into(), closeout: None })
 }
 
+#[cfg(test)]
 pub(super) fn encode(
     args: &[String],
     input: &CodexHookInput,
     response: &CodexHookResponse,
     display: Option<&EntryResult<NoticeState>>,
+) -> EntryResult<Vec<u8>> {
+    encode_in_phase(args, input, response, display, &mut HookReadPhase::default())
+}
+
+pub(super) fn encode_in_phase(
+    args: &[String],
+    input: &CodexHookInput,
+    response: &CodexHookResponse,
+    display: Option<&EntryResult<NoticeState>>,
+    reads: &mut HookReadPhase,
 ) -> EntryResult<Vec<u8>> {
     let encoded = response.encode(input)?;
     // The startup handler already labels its observed state, including failures.
@@ -82,7 +94,7 @@ pub(super) fn encode(
         match display {
             Some(Ok(display)) => Ok(display.label.clone()),
             Some(Err(error)) => Err(error.to_string().into()),
-            None => Ok(current(args)?.label),
+            None => Ok(current_in_phase(args, reads)?.label),
         }
     })
 }

@@ -350,12 +350,8 @@ fn validate_current_cycle_authority(
     project_root: &str,
     root_logical_agent_id: &str,
 ) -> EntryResult<()> {
-    let authority = ControlBoundaryService::new(
-        ody_application::services::canonical_evidence_service::CanonicalEvidenceService::new(
-            CanonicalEvidenceStoreFactory::new().open_read_only(canonical_database)?,
-        ),
-    )
-    .recovery_authority(logical_cycle_id)?;
+    let snapshot = CanonicalEvidenceStoreFactory::new().load_snapshot(canonical_database, logical_cycle_id)?;
+    let authority = ControlBoundaryService::recovery_authority_from_snapshot(snapshot.records())?;
     if authority.repository_root() != project_root
         || authority.root_logical_agent_id() != root_logical_agent_id
     {

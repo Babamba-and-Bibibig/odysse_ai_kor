@@ -20,7 +20,8 @@ use crate::ports::canonical_evidence_store::{
     StoredCanonicalSource,
 };
 use crate::services::canonical_evidence_service::{
-    CanonicalEvidenceService, CanonicalEvidenceServiceError, JudgmentAppend, replay_ordered_records,
+    CanonicalCycleSnapshot, CanonicalEvidenceService, CanonicalEvidenceServiceError, JudgmentAppend,
+    replay_ordered_records,
 };
 use crate::services::close_stream_validation::{
     AcceptedStage9ReporterProof, CloseStreamProofs, CloseStreamValidationError,
@@ -783,6 +784,17 @@ impl CloseLifecycleService {
     pub fn derive_user_termination_summary(&self, cycle_id: &str) -> CloseLifecycleResult<String> {
         let records = self.evidence.read_cycle(cycle_id)?;
         Ok(derive_user_termination_summary(&records)?)
+    }
+
+    /// Projects the exact termination summary from an already validated, immutable observation.
+    /// This does not authorize a write or replace final-close validation at commit.
+    ///
+    /// # Errors
+    /// Returns an error if the snapshot has no exact original user request.
+    pub fn user_termination_summary_from_snapshot(
+        snapshot: &CanonicalCycleSnapshot,
+    ) -> CloseLifecycleResult<String> {
+        Ok(derive_user_termination_summary(snapshot.records())?)
     }
 
     /// Reconstructs whether one ordered durable stream contains an exact normal final close.

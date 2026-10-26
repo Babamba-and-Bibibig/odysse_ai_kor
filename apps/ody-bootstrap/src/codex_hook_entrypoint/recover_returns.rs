@@ -79,7 +79,7 @@ pub(super) fn after_event(
     resolve_sessions: impl FnOnce() -> EntryResult<PathBuf>,
     observer: &WorkerObserver,
 ) -> EntryResult<Option<String>> {
-    let snapshot = open_evidence_read_only(database)?.read_cycle_snapshot(root.cycle_id)?;
+    let snapshot = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(database, root.cycle_id)?;
     if input.observed_runtime_agent_id().is_some()
         || root_formal_turn_status_in_records(input, snapshot.records()) != RootFormalTurnStatus::Current
         || snapshot.state().is_terminal() {
@@ -175,7 +175,7 @@ pub(super) fn inspect_with_observer(
 ) -> EntryResult<RecoveryInspection> {
     // Terminal outcomes are frozen. Late returns remain in raw evidence and
     // cannot be adopted into an attempt that no longer exists.
-    if open_evidence_read_only(database)?.replay_cycle(root.cycle_id)?.is_terminal() {
+    if ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(database, root.cycle_id)?.state().is_terminal() {
         return Ok(RecoveryInspection { notice: String::new(), failed: false, approval_wait_head: None });
     }
     let rows = trace_rows(root)?;
@@ -185,7 +185,7 @@ pub(super) fn inspect_with_observer(
     if recover_retained_post(database, root, &rows)? {
         notices.push("보관된 원래 Post를 연결했습니다; 담당 작업은 재실행하지 않았습니다".into());
     }
-    let records = open_evidence_read_only(database)?.read_cycle(root.cycle_id)?;
+    let records = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(database, root.cycle_id)?.into_records();
     // The first canonical proof remains authoritative even if all external and raw sources disappear.
     for row in &records {
         let Some(data) = runtime_recovery_service::decode(row)? else { continue };
@@ -239,7 +239,7 @@ pub(super) fn inspect_with_observer(
             }
         }
     }
-    let records = open_evidence_read_only(database)?.read_cycle(root.cycle_id)?;
+    let records = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(database, root.cycle_id)?.into_records();
     let mut candidates = Vec::<(String, Option<CodexHookInput>)>::new();
     for row in rows.iter().filter(|r| r.kind_raw == "SubagentStopReceipt") {
         if row.content_hash.as_deref()
@@ -272,7 +272,7 @@ pub(super) fn inspect_with_observer(
     let mut current_injection_id = None;
     let mut wait_scope = None;
     if inspect_native {
-        let snapshot = open_evidence_read_only(database)?.read_cycle_snapshot(root.cycle_id)?;
+        let snapshot = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(database, root.cycle_id)?;
         let state = snapshot.state();
         if DelegatedAttempt::from_active(state).is_ok() {
             let view = DelegatedLifecycleService::project_snapshot(snapshot.records(), state)?;
@@ -307,7 +307,7 @@ pub(super) fn inspect_with_observer(
     for (injection_id, input) in candidates {
         let current = input.is_none() && current_injection_id.as_deref() == Some(injection_id.as_str());
         if current && wait_observation::execution_scope(
-            &open_evidence_read_only(database)?.read_cycle_snapshot(root.cycle_id)?)? != wait_scope {
+            &ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(database, root.cycle_id)?)? != wait_scope {
             // A retained completion changed the selected execution or made its
             // return reviewable. Never inspect the previous turn as current.
             continue;
@@ -428,7 +428,7 @@ fn recover_retained(
     sessions: &Path,
     row: &RawEvidenceRecord,
 ) -> EntryResult<Option<String>> {
-    let records = open_evidence_read_only(database)?.read_cycle(root.cycle_id)?;
+    let records = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(database, root.cycle_id)?.into_records();
     for stored in &records {
         let Some(data) = runtime_recovery_service::decode(stored)? else { continue };
         let original = match data.event {
@@ -560,7 +560,7 @@ fn recover_one(
     observer: Option<&WorkerObserver>,
     rows: &[RawEvidenceRecord],
 ) -> EntryResult<Option<RecoveryObservation>> {
-    let records = open_evidence_read_only(database)?.read_cycle(root.cycle_id)?;
+    let records = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(database, root.cycle_id)?.into_records();
     let injection_source = records
         .iter()
         .find(|r| r.source().record_id() == injection_id)
@@ -582,7 +582,7 @@ fn recover_one(
     };
     let stop = retained.and_then(CodexHookInput::subagent_stop);
     let observed = stop.map(|s| s.observation());
-    let state = open_evidence_read_only(database)?.replay_cycle(root.cycle_id)?;
+    let state = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(database, root.cycle_id)?.state();
     let pending_followup = if let Some(input) = retained {
         retained_returns::identify(input, &records)?.and_then(|target| target.followup)
     } else if let DurableDelegatedLifecycleView::FollowupPending(pending) =
@@ -864,7 +864,7 @@ fn retain_non_execution(
     proof: ody_domain::canonical_recovery::runtime::RuntimeNonExecutionProof,
     evidence: Vec<u8>,
 ) -> EntryResult<String> {
-    let records = open_evidence_read_only(database)?.read_cycle(root.cycle_id)?;
+    let records = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(database, root.cycle_id)?.into_records();
     let hash = Sha256Digest::of_payload(&evidence);
     let id = format!("{}-runtime-non-execution-{hash}", root.cycle_id);
     let notice =
@@ -932,7 +932,7 @@ fn retain_non_execution(
     let service = runtime_recovery_service::RuntimeRecoveryService::new(
         ody_evidence_db::CanonicalEvidenceStoreFactory.open_existing(database)?,
     );
-    let state = open_evidence_read_only(database)?.replay_cycle(root.cycle_id)?;
+    let state = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(database, root.cycle_id)?.state();
     if let Err(error) = service.append(state, records.len() as u64, source, data) {
         retained_returns::record_failure(
             root,
@@ -1018,7 +1018,7 @@ fn retain_execution_end(
         },
         stored_evidence,
     )?;
-    let state = open_evidence_read_only(database)?.replay_cycle(root.cycle_id)?;
+    let state = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(database, root.cycle_id)?.state();
     let service = runtime_recovery_service::RuntimeRecoveryService::new(
         ody_evidence_db::CanonicalEvidenceStoreFactory.open_existing(database)?,
     );
@@ -1062,7 +1062,7 @@ pub(super) fn prepare_recovery(database: &Path, root: &RootContext<'_>) -> Entry
         == CompactContinuity::Pending
     {
         let rows = trace_rows(root)?;
-        let records = open_evidence_read_only(database)?.read_cycle(root.cycle_id)?;
+        let records = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(database, root.cycle_id)?.into_records();
         let pre = records
             .iter()
             .rev()
@@ -1101,7 +1101,7 @@ pub(super) fn prepare_recovery(database: &Path, root: &RootContext<'_>) -> Entry
         let context = active_cycle_context(database, root.cycle_id)?;
         route_compact(post, context.as_ref(), received_at, &open_control(database)?)?;
     }
-    let records = open_evidence_read_only(database)?.read_cycle(root.cycle_id)?;
+    let records = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(database, root.cycle_id)?.into_records();
     ody_application::services::control_boundary_service::validate_runtime_recovery_controls(
         &records,
     )

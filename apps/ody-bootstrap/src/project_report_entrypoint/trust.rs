@@ -3,7 +3,6 @@
 use std::error::Error;
 use std::path::{Component, Path, PathBuf};
 
-use ody_application::ports::canonical_evidence_store::CanonicalEvidenceStore;
 use ody_application::ports::project_history_store::ProjectHistoryReader;
 use ody_application::ports::token_ledger_reader::TokenLedgerReadError;
 use ody_application::services::canonical_evidence_service::CanonicalPrefixReadService;
@@ -549,8 +548,8 @@ fn verify_anchor(
     let database = bootstrap_root.join(".xavi/cycles").join(cycle_id).join("canonical.sqlite3");
     require_plain_file(&database, "정식 데이터베이스")?;
     let factory = CanonicalEvidenceStoreFactory::new();
-    let store = factory.open_read_only(&database)?;
-    let records = store.read_cycle(cycle_id)?;
+    let snapshot = factory.load_snapshot(&database, cycle_id)?;
+    let records = snapshot.records();
     let index = usize::try_from(
         anchor.cycle_order().checked_sub(1).ok_or("정식 기준점 순번은 0이 아니어야 합니다")?,
     )?;

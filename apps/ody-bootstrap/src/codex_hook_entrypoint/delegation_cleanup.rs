@@ -8,7 +8,7 @@ pub(super) fn route(
     database: &Path,
     root: &RootContext<'_>,
 ) -> EntryResult<Option<CodexHookResponse>> {
-    let records = open_evidence_read_only(database)?.read_cycle(root.cycle_id)?;
+    let records = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(database, root.cycle_id)?.into_records();
     // Historical Post/Stop readback is retained; no new fixed-message callback is admitted.
     if input.is_pre_tool_use() || !records.iter().any(|record|
         record.source().payload() == input.raw()

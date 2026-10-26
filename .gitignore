@@ -13,6 +13,8 @@
 !/skills/ody_skills/references/
 /skills/ody_skills/references/*
 !/skills/ody_skills/references/browser-verification.md
+!/skills/ody_skills/references/verification-selection.md
+!/skills/ody_skills/references/assistance.md
 !/skills/ody-maintenance-docs/
 /skills/ody-maintenance-docs/*
 !/skills/ody-maintenance-docs/SKILL.md

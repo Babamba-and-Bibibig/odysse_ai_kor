@@ -1503,6 +1503,17 @@ impl ControlBoundaryService {
         snapshot: &CanonicalCycleSnapshot,
         observed: &RecoveryAuthority,
     ) -> ControlBoundaryResult<RecoveredControlSnapshot> {
+        Self::project_recovery(snapshot, observed)
+    }
+
+    /// Projects recovery over the supplied immutable observation without opening a store.
+    ///
+    /// # Errors
+    /// Preserves recovery integrity and compact/permission/interruption checks.
+    pub fn project_recovery(
+        snapshot: &CanonicalCycleSnapshot,
+        observed: &RecoveryAuthority,
+    ) -> ControlBoundaryResult<RecoveredControlSnapshot> {
         let records = snapshot.records();
         let state = snapshot.state();
         let (mut integrity, unjudged_return, _) = match recovery_integrity(records, state, observed)

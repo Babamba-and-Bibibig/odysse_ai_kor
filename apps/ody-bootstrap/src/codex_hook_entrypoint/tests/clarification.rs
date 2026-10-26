@@ -606,7 +606,7 @@ fn case13_other_states_keep_their_operation_after_plain_continuation() {
                 .contains("보충 입력이 현재 정식 턴에 연결")
         );
         let notice = response["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
-        assert!(notice.contains("상태 스냅샷"));
+        assert!(notice.contains("상태 스냅샷의 명령을 재사용하지 말고"));
         assert!(notice.contains("최신 head와 argv"));
         assert!(!notice.contains("\"next_operation\""), "do not repeat the full control context");
         assert!(!fixture.canonical.parent().unwrap().join("clarification-candidate.json").exists());

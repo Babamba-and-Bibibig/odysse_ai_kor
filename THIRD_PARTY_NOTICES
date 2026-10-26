@@ -12,6 +12,7 @@ Unicode: unicode-ident의 라이선스 표현은 (MIT OR Apache-2.0) AND Unicode
 
 고정된 크레이트 | 버전 | 선언된 라이선스 | 소스 압축 파일
 ahash | 0.8.12 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/ahash/0.8.12/download
+base64 | 0.22.1 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/base64/0.22.1/download
 bitflags | 2.12.1 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/bitflags/2.12.1/download
 block-buffer | 0.10.4 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/block-buffer/0.10.4/download
 block-buffer | 0.12.1 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/block-buffer/0.12.1/download

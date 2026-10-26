@@ -4,6 +4,7 @@ use std::path::Path;
 
 use ody_application::ports::canonical_evidence_store::CanonicalStoreResult;
 use ody_application::ports::project_history_store::ProjectHistoryStoreResult;
+use ody_application::services::canonical_evidence_service::CanonicalCycleSnapshot;
 
 use crate::canonical_evidence::sqlite_canonical_evidence_store::SqliteCanonicalEvidenceStore;
 use crate::project_history::{SqliteProjectHistoryReader, SqliteProjectHistoryStore};
@@ -59,6 +60,19 @@ impl CanonicalEvidenceStoreFactory {
         path: impl AsRef<Path>,
     ) -> CanonicalStoreResult<SqliteCanonicalEvidenceStore> {
         SqliteCanonicalEvidenceStore::open_read_only(path)
+    }
+
+    /// Reads one immutable cycle while validating all cycles from the same read transaction.
+    /// A later invocation always checks current bytes, including changes with an unchanged head.
+    ///
+    /// # Errors
+    /// Preserves read-only path/schema, cycle/head and sibling-cycle integrity failures.
+    pub fn load_snapshot(
+        self,
+        path: impl AsRef<Path>,
+        cycle_id: &str,
+    ) -> CanonicalStoreResult<CanonicalCycleSnapshot> {
+        SqliteCanonicalEvidenceStore::load_snapshot(path, cycle_id)
     }
 }
 

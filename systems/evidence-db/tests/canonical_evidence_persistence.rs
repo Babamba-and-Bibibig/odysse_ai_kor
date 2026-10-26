@@ -461,7 +461,7 @@ fn judgment_action_is_atomic_and_replayable() {
 }
 
 #[test]
-fn forced_post_insert_failure_rolls_back_advanced_head_and_source() {
+fn unexpected_trigger_is_rejected_without_changing_head_or_source() {
     let database = DisposableDatabase::new("head-rollback");
     let service = create_service(database.path());
     let state = CycleState::start();
@@ -487,7 +487,7 @@ fn forced_post_insert_failure_rolls_back_advanced_head_and_source() {
             1,
             user_source("cycle-rollback", "source-2", &[], b"must-rollback".to_vec()),
         ),
-        CanonicalStoreErrorKind::Storage,
+        CanonicalStoreErrorKind::Integrity,
     );
 
     let connection = Connection::open(database.path()).expect("test connection should reopen");

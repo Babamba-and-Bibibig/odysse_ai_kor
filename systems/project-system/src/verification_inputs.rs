@@ -230,8 +230,11 @@ pub fn executable(root: &Path, program: &str) -> Result<PathBuf> {
     let supplied = Path::new(program);
     let path =
         if supplied.is_absolute() { supplied.to_path_buf() } else { project_path(root, program)? };
-    if !path.is_file() {
-        return Err("검증 실행파일이 파일이 아닙니다".into());
+    let metadata = fs::metadata(&path).map_err(|error| format!(
+        "검증 실행파일 {}를 검사할 수 없습니다: {error}", path.display(),
+    ))?;
+    if !metadata.is_file() {
+        return Err(format!("검증 실행파일이 일반 파일이 아닙니다: {}", path.display()).into());
     }
     Ok(path)
 }
@@ -330,7 +333,7 @@ pub fn capture(root: &Path, definition: &Definition) -> Result<Snapshot> {
             &tool,
             &[],
             &[],
-        )?;
+        ).map_err(|error| format!("검증 검사 {:?}: {error}", check.id))?;
     }
     let first = once(root, definition)?;
     if once(root, definition)? != first {

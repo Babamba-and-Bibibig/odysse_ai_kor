@@ -3,7 +3,6 @@
 use std::error::Error;
 use std::path::Path;
 
-use ody_application::services::canonical_evidence_service::CanonicalEvidenceService;
 use ody_application::services::close_lifecycle_service::CloseLifecycleService;
 use ody_domain::canonical_close::{FinalReportOutcome, NonSuccessTerminalOutcomeV1};
 use ody_domain::canonical_cycle::{CycleStateView, JudgmentKind};
@@ -48,11 +47,9 @@ impl CycleSummary {
 }
 
 pub(crate) fn read(database: &Path, cycle_id: &str) -> SummaryResult<CycleSummary> {
-    let evidence = CanonicalEvidenceService::new(
-        CanonicalEvidenceStoreFactory::new().open_read_only(database)?,
-    );
-    let records = evidence.read_cycle(cycle_id)?;
-    let state = evidence.replay_cycle(cycle_id)?;
+    let snapshot = CanonicalEvidenceStoreFactory::new().load_snapshot(database, cycle_id)?;
+    let records = snapshot.records();
+    let state = snapshot.state();
     let first_request = records
         .iter()
         .find(|record| {

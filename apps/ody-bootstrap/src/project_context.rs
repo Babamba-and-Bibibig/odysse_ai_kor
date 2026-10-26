@@ -5,7 +5,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use ody_application::services::canonical_evidence_service::CanonicalEvidenceService;
 use ody_application::services::control_boundary_service::ControlBoundaryService;
 
 type ContextResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
@@ -221,14 +220,9 @@ fn resolve_restart_pointer(
     if supplied_database != expected_database || !expected_database.starts_with(bootstrap_root) {
         return Err("restart pointer does not match the selected BootstrapRoot and cycle".into());
     }
-    let evidence = CanonicalEvidenceService::new(
-        ody_evidence_db::CanonicalEvidenceStoreFactory.open_read_only(&expected_database)?,
-    );
-    if !evidence.read_cycle(cycle_id)?.is_empty() {
-        let authority = ControlBoundaryService::new(CanonicalEvidenceService::new(
-            ody_evidence_db::CanonicalEvidenceStoreFactory.open_read_only(&expected_database)?,
-        ))
-        .recovery_authority(cycle_id)?;
+    let snapshot = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(&expected_database, cycle_id)?;
+    if !snapshot.records().is_empty() {
+        let authority = ControlBoundaryService::recovery_authority_from_snapshot(snapshot.records())?;
         if authority.repository_root() != path_text(project_root, "ProjectRoot")? {
             return Err(
                 "restart pointer recovery authority differs from the derived ProjectRoot".into()

@@ -1,7 +1,7 @@
 //! One immutable start claim per check/attempt. Receipt replay never starts a process.
 
 use super::*;
-use crate::ports::canonical_evidence_store::CommitDisposition;
+use crate::ports::canonical_evidence_store::{CommitDisposition, CanonicalStoreErrorKind, CanonicalCommitEffect};
 use crate::services::{
     canonical_evidence_service::CanonicalEvidenceService,
     delegated_lifecycle_service::DelegatedLifecycleService,
@@ -12,7 +12,44 @@ use ody_domain::canonical_evidence::{
     Sha256Digest,
 };
 
-const SCHEMA: &str = "ody.verification-run.v1";
+#[cfg(test)]
+#[path = "case8_refresh_tests.rs"]
+mod case8_refresh_tests;
+
+const SCHEMA: &str = "ody.verification-run.v2";
+const LEGACY_SCHEMA: &str = "ody.verification-run.v1";
+
+/// Preserve the store's effect proof until the execution caller has made its decision.
+#[derive(Debug)]
+pub enum AppendError {
+    /// Pure validation rejection; no storage retry is justified.
+    Validation(String),
+    /// Exact typed persistence failure, possibly with proven rollback evidence.
+    Evidence(crate::services::canonical_evidence_service::CanonicalEvidenceServiceError),
+}
+
+impl AppendError {
+    /// Only this combination can refresh a failed claim without guessing its effect.
+    pub fn confirmed_head_conflict(&self) -> bool {
+        matches!(self, Self::Evidence(crate::services::canonical_evidence_service::CanonicalEvidenceServiceError::Store(e))
+            if e.kind() == CanonicalStoreErrorKind::StaleHead && e.commit_effect() == CanonicalCommitEffect::ConfirmedNoCommit)
+    }
+}
+impl From<String> for AppendError { fn from(e: String) -> Self { Self::Validation(e) } }
+impl From<&str> for AppendError { fn from(e: &str) -> Self { Self::Validation(e.into()) } }
+impl From<crate::services::canonical_evidence_service::CanonicalEvidenceServiceError> for AppendError {
+    fn from(e: crate::services::canonical_evidence_service::CanonicalEvidenceServiceError) -> Self { Self::Evidence(e) }
+}
+impl std::fmt::Display for AppendError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self { Self::Validation(e) => e.fmt(f), Self::Evidence(e) => e.fmt(f) }
+    }
+}
+impl std::error::Error for AppendError {}
+#[cfg(test)]
+#[path = "case2_append_review_tests.rs"]
+mod case2_append_review_tests;
+
 /// Reserved identity for the final whole-input observation, including all-adopted attempts.
 pub const RESULT_CHECK: &str = "__ody_result__";
 
@@ -127,7 +164,9 @@ pub fn view(receipt: &Receipt) -> Value {
 /// Derives the invocation from the original instruction and its durable workspace authority.
 /// All receipt replay and actual spawning use this same calculation.
 pub fn command(injection: &CompleteDelegatedInjection, records: &[StoredCanonicalSource], check_id: &str) -> Result<Command> {
-    let definition = definition(injection)?.ok_or("관리형 정의가 없습니다")?;
+    let context = ValidationContext::new(records);
+    let work = context.plan(injection)?.ok_or("관리형 정의가 없습니다")?;
+    let definition = &work.managed.as_ref().ok_or("관리형 정의가 없습니다")?.definition;
     let check = definition.checks.iter().find(|c| c.id == check_id).ok_or("알 수 없는 필수 검사입니다")?;
     if check.command.argument_bindings.is_empty() {
         return Ok(check.command.clone());
@@ -140,7 +179,9 @@ pub fn command(injection: &CompleteDelegatedInjection, records: &[StoredCanonica
 }
 
 fn recorded_command(injection: &CompleteDelegatedInjection, records: &[StoredCanonicalSource], check_id: &str) -> Result<Option<Command>> {
-    if check_id == RESULT_CHECK || definition(injection)?.is_none_or(|d| d.version == 1) {
+    let context = ValidationContext::new(records);
+    if check_id == RESULT_CHECK || context.plan(injection)?.as_ref()
+        .and_then(|w| w.managed.as_ref()).is_none_or(|m| m.definition.version == 1) {
         Ok(None)
     } else {
         command(injection, records, check_id).map(Some)
@@ -155,11 +196,24 @@ pub fn is_record(record: &StoredCanonicalSource) -> bool {
 
 /// Reads an already-selected typed receipt.
 pub fn decode(record: &StoredCanonicalSource) -> Result<Receipt> {
+    #[cfg(test)]
+    crate::services::selective_verification::case2_validation_tests::count_receipt();
     require(is_record(record), "검증 실행 기록이 아닙니다")?;
     let data: Receipt =
         serde_json::from_slice(record.source().payload()).map_err(|e| e.to_string())?;
-    require(data.schema == SCHEMA, "알 수 없는 검증 실행 스키마입니다")?;
+    require(matches!(data.schema.as_str(), SCHEMA | LEGACY_SCHEMA), "알 수 없는 검증 실행 스키마입니다")?;
     Ok(data)
+}
+
+/// New receipts opt in to live-input review; historical accepted judgments keep their replay.
+pub fn uses_input_review(injection: &CompleteDelegatedInjection, records: &[StoredCanonicalSource]) -> Result<bool> {
+    for row in records.iter().filter(|r| is_record(r)) {
+        let receipt = decode(row)?;
+        if receipt.schema == SCHEMA && receipt.run_id == run_id(injection, &receipt.check_id) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Deterministic execution key; an arbitrary tool ID cannot reset duplicate protection.
@@ -170,25 +224,12 @@ pub fn run_id(injection: &CompleteDelegatedInjection, check_id: &str) -> String 
 
 /// Returns the latest actual observation, including unresolved reservations.
 pub fn status(records: &[StoredCanonicalSource], id: &str) -> Result<Option<Receipt>> {
-    for record in records.iter().rev().filter(|r| is_record(r)) {
-        let receipt = decode(record)?;
-        if receipt.run_id == id {
-            return Ok(Some(receipt));
-        }
-    }
-    Ok(None)
+    Ok(ValidationContext::new(records).status(id)?.map(|receipt| (*receipt).clone()))
 }
 
 /// A new attempt cannot silently discard an unresolved execution of the same check.
 pub fn unresolved(records: &[StoredCanonicalSource], check_id: &str) -> Result<Option<String>> {
-    let mut latest = BTreeMap::new();
-    for record in records.iter().filter(|r| is_record(r)) {
-        let receipt = decode(record)?;
-        if receipt.check_id == check_id {
-            latest.insert(receipt.run_id.clone(), receipt);
-        }
-    }
-    Ok(latest.into_values().find(|r| !r.event.terminal()).map(|r| r.run_id))
+    ValidationContext::new(records).unresolved(check_id)
 }
 
 /// Output names are derived by the program and declared in the instruction before execution.
@@ -202,14 +243,38 @@ pub fn validate_record(
     record: &StoredCanonicalSource,
     prior: &[StoredCanonicalSource],
 ) -> Result<()> {
-    let data = decode(record)?;
+    let context = ValidationContext::new(prior);
+    context.validate_receipt(record, || validate_record_with_binding(record, &context, |injection_id| {
+        DelegatedLifecycleService::executing_code_binding(prior, injection_id)
+            .map_err(|e| e.to_string())
+    }))
+}
+
+pub(crate) fn validate_record_from_prefix(
+    record: &StoredCanonicalSource,
+    prefix: &crate::services::delegated_lifecycle_service::ValidatedDelegatedPrefix<'_>,
+) -> Result<()> {
+    let context = ValidationContext::new(prefix.records());
+    context.validate_receipt(record, || validate_record_with_binding(record, &context,
+        |injection_id| prefix.executing_binding(injection_id).map_err(|e| e.to_string())))
+}
+
+fn validate_record_with_binding<'a>(
+    record: &StoredCanonicalSource,
+    context: &ValidationContext<'a>,
+    current_binding: impl Fn(&str) -> Result<&'a StoredCanonicalSource>,
+) -> Result<()> {
+    let prior = context.records();
+    #[cfg(test)]
+    crate::services::selective_verification::case2_validation_tests::count_validation();
+    let data = context.receipt(record)?;
     let owner = prior
         .iter()
         .find(|r| r.source().record_id() == data.injection_record_id)
         .ok_or("검증 지시가 없습니다")?;
     let injection =
-        CompleteDelegatedInjection::decode(owner.source().payload()).map_err(|e| e.to_string())?;
-    let work = plan(&injection)?.ok_or("검증 계획이 없습니다")?;
+        context.instruction(owner).map_err(|e| e.to_string())?;
+    let work = context.plan(&injection)?.ok_or("검증 계획이 없습니다")?;
     require(work.managed.is_some(), "실행 영수증에는 v2 계약이 필요합니다")?;
     require(data.command == recorded_command(&injection, prior, &data.check_id)?,
         "실행 argv가 원래 정의 및 정식 시도와 다릅니다")?;
@@ -231,26 +296,27 @@ pub fn validate_record(
                 == [data.injection_record_id.clone(), data.binding_record_id.clone()],
         "검증 영수증의 신원, 담당 또는 계보가 다릅니다",
     )?;
-    let previous = status(prior, &data.run_id)?;
+    let previous = context.status(&data.run_id)?;
     match &data.event {
         Event::Sealed { after } => {
+            if data.schema == SCHEMA {
+                super::input_review::require_reviewed(&injection, prior)?;
+            }
             require(
                 data.check_id == RESULT_CHECK
                     && previous.is_none()
                     && record.before_state() == injection.state_fingerprint(),
                 "최종 스냅샷 신원이 잘못됐습니다",
             )?;
-            let current =
-                DelegatedLifecycleService::executing_code_binding(prior, &data.injection_record_id)
-                    .map_err(|e| e.to_string())?;
+            let current = current_binding(&data.injection_record_id)?;
             require(
                 current.source().record_id() == data.binding_record_id,
                 "최종 스냅샷 담당이 현재 담당이 아닙니다",
             )?;
-            matches_snapshot(&injection, after)?;
+            matches_snapshot_in_context(&injection, after, context)?;
             for check in &work.checks {
                 require(
-                    unresolved(prior, &check.id)?.is_none(),
+                    context.unresolved(&check.id)?.is_none(),
                     "미확정 실행을 봉인할 수 없습니다",
                 )?;
             }
@@ -262,22 +328,20 @@ pub fn validate_record(
                 "시작 예약이 현재 예약이 아닙니다",
             )?;
             require(
-                status(prior, &run_id(&injection, RESULT_CHECK))?.is_none(),
+                context.status(&run_id(&injection, RESULT_CHECK))?.is_none(),
                 "결과가 이미 봉인됐습니다; 실행이 닫혔습니다",
             )?;
             require(
                 previous.is_none(),
                 "검사에 이미 시작 예약이 있습니다; 기존 상태를 조사하세요",
             )?;
-            let current =
-                DelegatedLifecycleService::executing_code_binding(prior, &data.injection_record_id)
-                    .map_err(|e| e.to_string())?;
+            let current = current_binding(&data.injection_record_id)?;
             require(
                 current.source().record_id() == data.binding_record_id,
                 "검증 담당이 현재 담당이 아닙니다",
             )?;
-            matches_snapshot(&injection, before)?;
-            super::allow_start(&injection, prior, &data.check_id)?;
+            matches_snapshot_in_context(&injection, before, context)?;
+            super::allow_start_with_review(&injection, prior, &data.check_id, data.schema == SCHEMA)?;
         }
         Event::Started { pid } => {
             require(
@@ -349,8 +413,55 @@ pub fn append(
     event: Event,
     captured_at: &str,
 ) -> Result<bool> {
+    append_checked(service, records, state, owner, binding, check_id, event, captured_at)
+        .map_err(|e| e.to_string())
+}
+
+/// Revalidate the same fact once after a proven no-commit head collision. Never retries spawn,
+/// unknown effects, or arbitrary storage errors. A second collision remains explicit to callers.
+pub fn append_checked(
+    service: &CanonicalEvidenceService,
+    records: &[StoredCanonicalSource],
+    state: CycleState,
+    owner: &StoredCanonicalSource,
+    binding: &StoredCanonicalSource,
+    check_id: &str,
+    event: Event,
+    captured_at: &str,
+) -> std::result::Result<bool, AppendError> {
+    refresh_confirmed_conflict(service, owner.source().cycle_id(),
+        append_once(service, records, state, owner, binding, check_id, event.clone(), captured_at),
+        |fresh| append_once(service, fresh.records(), fresh.state(), owner, binding, check_id, event, captured_at))
+}
+
+fn refresh_confirmed_conflict(
+    service: &CanonicalEvidenceService,
+    cycle_id: &str,
+    first: std::result::Result<bool, AppendError>,
+    retry: impl FnOnce(&crate::services::canonical_evidence_service::CanonicalCycleSnapshot) -> std::result::Result<bool, AppendError>,
+) -> std::result::Result<bool, AppendError> {
+    match first {
+        Err(error) if error.confirmed_head_conflict() => {
+            let fresh = service.read_cycle_snapshot(cycle_id)?;
+            retry(&fresh)
+        }
+        result => result,
+    }
+}
+
+fn append_once(
+    service: &CanonicalEvidenceService,
+    records: &[StoredCanonicalSource],
+    state: CycleState,
+    owner: &StoredCanonicalSource,
+    binding: &StoredCanonicalSource,
+    check_id: &str,
+    event: Event,
+    captured_at: &str,
+) -> std::result::Result<bool, AppendError> {
+    let context = ValidationContext::new(records);
     let injection =
-        CompleteDelegatedInjection::decode(owner.source().payload()).map_err(|e| e.to_string())?;
+        context.instruction(owner).map_err(|e| e.to_string())?;
     let data = Receipt {
         schema: SCHEMA.into(),
         run_id: run_id(&injection, check_id),
@@ -363,8 +474,13 @@ pub fn append(
     let id = format!("{}:{}", data.run_id, data.event.suffix());
     let payload = serde_json::to_vec(&data).map_err(|e| e.to_string())?;
     if let Some(old) = records.iter().find(|r| r.source().record_id() == id) {
+        let legacy_replay = if decode(old)?.schema == LEGACY_SCHEMA {
+            let mut expected = data.clone();
+            expected.schema = LEGACY_SCHEMA.into();
+            decode(old)? == expected
+        } else { false };
         require(
-            old.source().payload() == payload,
+            old.source().payload() == payload || legacy_replay,
             "실행 관측이 불변 영수증과 충돌합니다",
         )?;
         return Ok(false);
@@ -401,6 +517,9 @@ pub fn append(
         ),
     );
     validate_record(&candidate, records)?;
+    // The store loads independently allocated snapshots during commit/readback. End this
+    // borrowed snapshot's frame so those snapshots can own and reuse their validation memo.
+    drop(context);
     let receipt = service
         .append_control_action(
             state,
@@ -408,8 +527,7 @@ pub fn append(
             source,
             PersistedControlKind::VerificationExecution,
             projection,
-        )
-        .map_err(|e| e.to_string())?;
+        )?;
     Ok(receipt.disposition() == CommitDisposition::Appended)
 }
 
@@ -419,27 +537,37 @@ pub(in crate::services::selective_verification) fn validate_matrix_receipts(
     matrix: &Stage8CheckMatrix,
     records: &[StoredCanonicalSource],
 ) -> Result<()> {
-    let work = plan(injection)?.ok_or("검증 계획이 없습니다")?;
-    let sealed = status(records, &run_id(injection, RESULT_CHECK))?
+    let context = ValidationContext::new(records);
+    context.validate_matrix(injection, matrix, || validate_matrix_in_context(injection, matrix, &context))
+}
+
+fn validate_matrix_in_context(
+    injection: &CompleteDelegatedInjection,
+    matrix: &Stage8CheckMatrix,
+    context: &ValidationContext<'_>,
+) -> Result<()> {
+    let records = context.records();
+    let work = context.plan(injection)?.ok_or("검증 계획이 없습니다")?;
+    let sealed = context.status(&run_id(injection, RESULT_CHECK))?
         .ok_or("최종 전체 입력 관측이 없습니다")?;
-    let Event::Sealed { after } = sealed.event else {
+    let Event::Sealed { after } = &sealed.event else {
         return Err("최종 관측이 잘못됐습니다".into());
     };
-    matches_snapshot(injection, &after)?;
+    matches_snapshot_in_context(injection, after, context)?;
     let detail: Value =
         serde_json::from_slice(matrix.detailed_raw_evidence()).map_err(|e| e.to_string())?;
     let declared: Execution =
         serde_json::from_value(detail["verification"].clone()).map_err(|e| e.to_string())?;
     let mut actual = Vec::new();
     for record in records.iter().filter(|r| is_record(r)) {
-        let receipt = decode(record)?;
+        let receipt = context.receipt(record)?;
         if receipt.run_id != run_id(injection, &receipt.check_id) {
             continue;
         }
         require(
             records.iter().any(|owner| {
                 owner.source().record_id() == receipt.injection_record_id
-                    && owner.source().payload() == injection.encode()
+                    && context.instruction_matches(owner, injection)
             }),
             "실행이 다른 지시에 속합니다",
         )?;
@@ -458,9 +586,10 @@ pub(in crate::services::selective_verification) fn validate_matrix_receipts(
                     }),
                     "반환이 실제 실행 관측 오류를 누락했습니다",
                 )?;
-                matches_snapshot(
+                matches_snapshot_in_context(
                     injection,
                     after.as_ref().ok_or("실행에 최종 입력 캡처가 없습니다")?,
+                    context,
                 )?;
                 let row = matrix
                     .rows()
@@ -493,7 +622,7 @@ pub(in crate::services::selective_verification) fn validate_matrix_receipts(
         }
     }
     for check in &work.checks {
-        if let Some(receipt) = status(records, &run_id(injection, &check.id))? {
+        if let Some(receipt) = context.status(&run_id(injection, &check.id))? {
             require(
                 receipt.event.terminal(),
                 "실행이 미확정입니다; 반환하거나 재실행하지 말고 기존 실행을 조사하세요",

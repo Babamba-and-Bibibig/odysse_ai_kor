@@ -45,6 +45,20 @@ impl RawEvidenceReadService {
         self.reader.list_cycle(cycle_id)
     }
 
+    /// Lists one exact kind without loading unrelated raw bodies.
+    ///
+    /// # Errors
+    /// Returns an error for an empty identifier or a persistence failure.
+    pub fn list_cycle_kind(
+        &self,
+        cycle_id: &str,
+        kind: &str,
+    ) -> RawEvidenceReadResult<Vec<RawEvidenceRecord>> {
+        validate_required_identifier("cycle_id", cycle_id)?;
+        validate_required_identifier("kind", kind)?;
+        self.reader.list_cycle_kind(cycle_id, kind)
+    }
+
     /// Reads one exact event within one exact cycle.
     ///
     /// # Errors

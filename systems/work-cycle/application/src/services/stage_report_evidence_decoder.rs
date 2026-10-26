@@ -203,6 +203,14 @@ pub struct ResolvedStage7CorrectionSourceV1 {
 }
 
 impl ResolvedStage7CorrectionSourceV1 {
+    /// Exact accepted return whose findings or failed checks motivate this correction.
+    #[must_use]
+    pub fn return_record_id(&self) -> &str {
+        match &self.wire {
+            Stage7CorrectionSourceWire::Stage6Review { return_record_id, .. }
+            | Stage7CorrectionSourceWire::Stage8Verification { return_record_id, .. } => return_record_id,
+        }
+    }
     /// Resolves the exact Stage 6 return selected by its accepted orchestra judgment.
     #[must_use]
     pub fn from_stage6_review(

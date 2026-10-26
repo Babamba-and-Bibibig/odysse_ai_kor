@@ -42,7 +42,15 @@ const LIST_CYCLE_SQL: &str = "
     WHERE cycle_id = ?1
     ORDER BY id ASC
 ";
-const SHOW_CYCLE_EVENT_SQL: &str = "
+const LIST_CYCLE_KIND_SQL: &str = "
+    SELECT
+        id, event_id, cycle_id, user_turn_id, kind, role_name,
+        summary, body, metadata_json, sequence_no, content_hash, created_at
+    FROM development_trace_entries
+    WHERE cycle_id = ?1 AND kind = ?2
+    ORDER BY id ASC
+";
+pub(super) const SHOW_CYCLE_EVENT_SQL: &str = "
     SELECT
         id, event_id, cycle_id, user_turn_id, kind, role_name,
         summary, body, metadata_json, sequence_no, content_hash, created_at
@@ -282,6 +290,17 @@ impl RawEvidenceReader for SqliteRawEvidenceReader {
         Ok(records)
     }
 
+    fn list_cycle_kind(
+        &self,
+        cycle_id: &str,
+        kind: &str,
+    ) -> RawEvidenceReadResult<Vec<RawEvidenceRecord>> {
+        let connection = self.connection()?;
+        let mut statement = connection.prepare(LIST_CYCLE_KIND_SQL)?;
+        Ok(statement.query_map(params![cycle_id, kind], row_to_record)?
+            .collect::<Result<Vec<_>, _>>()?)
+    }
+
     fn show_cycle_event(
         &self,
         cycle_id: &str,
@@ -320,7 +339,7 @@ pub(super) fn validate_schema(connection: &Connection) -> RawEvidenceReadResult<
     Ok(())
 }
 
-fn row_to_record(row: &Row<'_>) -> rusqlite::Result<RawEvidenceRecord> {
+pub(super) fn row_to_record(row: &Row<'_>) -> rusqlite::Result<RawEvidenceRecord> {
     Ok(RawEvidenceRecord {
         row_id: row.get(0)?,
         event_id: row.get(1)?,
@@ -336,6 +355,9 @@ fn row_to_record(row: &Row<'_>) -> rusqlite::Result<RawEvidenceRecord> {
         created_at: row.get(11)?,
     })
 }
+
+#[cfg(test)]
+mod release_index_contract_20261026;
 
 #[cfg(test)]
 mod tests {
@@ -502,6 +524,7 @@ mod tests {
         let directory = TestDirectory::new("case15-contention");
         let path = fs::canonicalize(&directory.0).unwrap().join("trace.sqlite3");
         create_fixture(&path);
+        let writer = SqliteRawEvidenceWriter::open(&path).unwrap();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel();
         let worker_path = path.clone();
@@ -516,7 +539,6 @@ mod tests {
         assert!(sidecar_path(&path, "-journal").is_file());
         let reader = SqliteRawEvidenceReader::open_read_only(&path).unwrap();
         assert_eq!(reader.list_cycle("cycle-target").unwrap().len(), 2);
-        let writer = SqliteRawEvidenceWriter::open(&path).unwrap();
         let event = RawEvidenceInput {
             event_id: "concurrent-return".into(),
             cycle_id: "formal-cycle".into(),
@@ -773,6 +795,7 @@ mod tests {
         let path = directory.path("trace.sqlite3");
         create_fixture(&path);
         let path = fs::canonicalize(path).unwrap();
+        drop(SqliteRawEvidenceWriter::open(&path).unwrap());
         let original = fs::read(&path).unwrap();
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .arg("case15_hot_journal_writer_recovers_without_reader_writes")

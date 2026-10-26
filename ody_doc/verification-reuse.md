@@ -20,9 +20,9 @@
 
 root는 `current_task`에 준비 산출물·담당 역할/허용 단계·실제 완료 근거·알려진 호스트 조건을 명시한다. 제품 준비는 승인된 Implementation/Correction 또는 명시적으로 검토한 완전한 검사 adapter가 수행한다. v2 Test는 runner 밖 mkdir/redirect/Add File·제품 prep을 실행하지 않으며 증거 파일 선언도 이를 허용하지 않는다. 준비가 없으면 UNRUN과 정확한 원인을 반환하고 root는 유효한 matrix를 검토해 `verification-correction-required → Stage 7` 또는 필요한 새 Stage 8 시도를 선택한다. 수정 권한을 얻으려고 FAIL을 만들지 않는다. 필요한 호스트 승인은 정확한 `run_argv`의 첫 시작 전에 요청하며 `environment_sensitive`는 재사용 조건이지 호스트 권한이 아니다.
 
-정의·필수 목록·의존·명령을 실제로 바꿔야 하면 유효한 FAIL/UNRUN 반환 검토에서 `verification-plan-revision-required → Stage 2`로 돌아가 Stage 3 새 사용자 승인을 받는다. 새 판단은 wire32이며 과거 값·저장 bytes를 재해석하지 않는다. 정의를 유지하는 준비 교정은 Stage 7을 따른다. 시작·완료·효과 불명 예약을 권한 변경이나 명령 수정으로 재시작하지 않는다.
+정의·필수 목록·의존·명령을 실제로 바꿔야 하면 유효한 FAIL/UNRUN 반환 검토 또는 전부 PASS 뒤 명시적 입력 변경 검토를 근거로 `verification-plan-revision-required → Stage 2`로 돌아가 Stage 3 새 사용자 승인을 받는다. 새 판단은 wire32이며 과거 값·저장 bytes를 재해석하지 않는다. 정의를 유지하는 준비 교정은 Stage 7을 따른다. 시작·완료·효과 불명 예약을 권한 변경이나 명령 수정으로 재시작하지 않는다.
 
-유효한 재사용 PASS가 있으면 근거 없는 Execute를 거절한다. root가 변경을 검토해 Adopt 또는 필요한 새 실행으로 정리한다. 명시적 재실행은 selection의 `rerun_request`에 실제 UserBoundary SourceRef(`record_id`, `order`, `payload_sha256`, `envelope_sha256`)를 연결한다. 원문이 해당 검사 재실행 요청인지 root가 판단해야 하며 임의 사용자 메시지는 근거가 아니다. 요청은 원래 PASS 뒤에 있어야 하고 검사별 예약에서 한 번 소비된다. 실제 NotStarted이면 정식 새 시도에서 같은 요청을 이어 쓸 수 있지만 효과 불명/실제 시작 뒤에는 같은 요청으로 재실행하지 않는다. 실제 위임 Pre 뒤 같은 승인 아래 정의·명령·필수 목록을 임의 변경하지 않는다. 정상 파일 내용 변경은 새 스냅샷에 반영하고 실제 정의 변경은 위 유효한 FAIL/UNRUN 검토·Stage 2 계획 개정·Stage 3 새 승인을 따른다. 미실행 지시의 기존 Revise는 유지한다.
+유효한 재사용 PASS가 있으면 근거 없는 Execute를 거절한다. root가 변경을 검토해 Adopt 또는 필요한 새 실행으로 정리한다. 명시적 재실행은 selection의 `rerun_request`에 실제 UserBoundary SourceRef(`record_id`, `order`, `payload_sha256`, `envelope_sha256`)를 연결한다. 원문이 해당 검사 재실행 요청인지 root가 판단해야 하며 임의 사용자 메시지는 근거가 아니다. 요청은 원래 PASS 뒤에 있어야 하고 검사별 예약에서 한 번 소비된다. 실제 NotStarted이면 정식 새 시도에서 같은 요청을 이어 쓸 수 있지만 효과 불명/실제 시작 뒤에는 같은 요청으로 재실행하지 않는다. 실제 위임 Pre 뒤 같은 승인 아래 정의·명령·필수 목록을 임의 변경하지 않는다. 정상 파일 내용 변경은 새 스냅샷에 반영하고 실제 정의 변경은 위의 유효한 FAIL/UNRUN 또는 명시적 입력 변경 검토·Stage 2 계획 개정·Stage 3 새 승인을 따른다. 미실행 지시의 기존 Revise는 유지한다.
 
 현재 Test 담당은 주입된 절대 `verification run --repo-root ... --injection-record-id ... --check-id ...`만 단독 호출한다. 내장 명령을 별도 실행하지 않는다. runner는 범위·담당/주입·실행 효과 권한·PASS 필요성·전체 입력·순서·앞선 FAIL을 확인하고 SQLite에 단일 예약을 먼저 저장한다. cycle/attempt/check는 도구 ID가 달라도 같은 실행이며 새 예약 커밋 성공자만 시작한다. 재전달은 기존 영수증을 조회한다. 기존 경로/호스트 권한을 넓히지 않고 선언된 tmp/runtime·새 출력 파일만 준비한다. 첫 FAIL 뒤 다음 검사를 시작하지 않는다.
 
@@ -31,6 +31,24 @@ root는 `current_task`에 준비 산출물·담당 역할/허용 단계·실제 
 `verification result --repo-root ... --injection-record-id ... --scope <실제 범위> --limitations <한계>`는 모두 Adopt인 경우도 최종 전체 입력과 실제 출력 해시를 확인하고 정확한 correlated 반환을 조립한다. AI는 설명만 제공한다. PASS는 **전체 수용 조건을 검사하는 프로그램의 exit 0**이며 준비·screenshot 생성·브라우저 기동 성공이 아니다. 필수 수동/live 판단까지 포함하는 adapter가 없거나 근거가 없으면 UNRUN/보류로 남긴다.
 
 실행·최종 입력 영수증은 기존 정식 DB의 `VerificationExecution`(코드 14)에 원래 주입/binding/시도로 저장하고 늦은 관측도 원래 소유자에 귀속한다. 수락·현재 보기·판단 대안·next-operation·보고 replay는 같은 근거를 검증한다. 출력 일부가 없어도 실제 비정상 종료와 유효한 전후 입력이 확인되면 FAIL·잔여 UNRUN, `observation_error`와 남은 출력 해시를 보존한다. 관측 오류가 있는 exit 0을 PASS로 인증하거나 오류를 숨기지 않는다. 설명 정정은 FAIL/UNRUN을 유지하며 재실행 권한이 아니다. 불명 프로세스 자동 재시작·시간 만료는 제공하지 않는다. 전후 입력 대조는 파일 잠금이나 임의 프로그램 내부 sandbox가 아니다.
+
+<a id="input-review-and-confirmed-no-commit"></a>
+
+## 실행 중 입력 검토와 확정 미커밋
+
+실제 새 대화 원문은 정식 UserBoundary로 보존한다. 현재 루트는 `verification review-inputs --repo-root <BootstrapRoot> --injection-record-id <현재 주입>`으로 미검토 입력과 정확한 참조를 읽고 `--input-json '{"through":"<마지막 입력 record_id>","decision":"continue-unchanged","reason":"<실제 영향 판단>"}'`으로 해당 입력까지 빠짐없이 검토한다. 실제 변경에는 `change-required`를 사용하며 키워드로 의미를 자동 판정하지 않는다. Test 담당은 읽기만 가능하다.
+
+`VerificationInputReview`(wire16, `ody.verification-input-review.v1`)는 현재 루트·원래 주입·정확한 입력 원문에 결속된다. 기존 지시·채택 검토·승인·attempt를 바꾸지 않는다. 미검토 상태에서는 신규 예약·최종 결과를 기다리며 무영향 검토 뒤 같은 시도의 미예약 검사만 계속한다. 이미 실행한 결과·효과 불명 예약의 재실행 권한은 아니다. source/envelope/binary·수용 조건·선행 FAIL 검사는 유지한다.
+
+루트는 `notify_current_worker`의 정확한 대상·본문만 `followup_task`로 원래 실행 중 담당에게 전달할 수 있다. Pre는 현재 정식 루트/turn·원래 담당·저장된 본문을 검증하고 늦은 Post는 실제 전달만 관측한다. 담당은 폴링 없이 이벤트를 기다린 뒤 같은 주입을 조회한다. 실제 반환 뒤에는 통지 경로를 닫으며 검토는 루트의 판단에만 사용한다. 일반 후속 작업 권한으로 확대하지 않는다.
+
+검사 중·seal 전·seal 뒤 최종 판단 전 입력을 모두 검토한다. `change-required`이면 실행을 멈추고 원래 PASS/FAIL/UNRUN을 보존해 Stage 2 개정·Stage 3 새 승인으로 연결한다. 모두 PASS여도 명시적 변경 근거가 있으면 개정하며 FAIL을 만들지 않는다. 새 입력도 앞선 변경 판단을 지우지 않고 검토한다.
+
+새 실행 영수증 `ody.verification-run.v2`는 실행/봉인에 검토 경계를 적용한다. 현재 managed 새 판단은 영수증 v1/v2 모두 새 입력을 검토한다. 과거 v1 원문·해시·당시 재생 규칙·수락은 유지하고 Stage9는 정확한 Stage8 판단 직전 prefix로 그 수락을 검증한다. 이후 질문이 과거 수락을 소급 취소하지 않는다.
+
+검토 응답 유실은 같은 root/주입/입력 끝/판단/이유의 정확한 재전달만 기존 기록으로 답한다. 이후 입력은 미검토이며 다른 판단으로 덮지 않는다. `last_review_record_id`와 `notify_current_worker`로 사실을 복구하고 새 정식 루트도 현재 권위로 전달할 수 있다. 반환한 담당은 재시작하지 않는다.
+
+저장 append는 typed `StaleHead + ConfirmedNoCommit`일 때만 최신 전체 검증 snapshot에서 같은 관측을 한 번 재검토한다. 현재 역할·주입·시도·입력·기존 결과를 다시 확인하고 이미 저장된 예약은 조회만 한다. 두 번째 충돌은 `reservation-not-committed`와 현재 상태로 반환한다. Unknown·다른 Storage 오류·실제 시작 뒤 관측 실패는 재실행 근거가 아니다. 새 예약 commit의 단일 승자만 spawn하며 관측 append 재처리는 spawn하지 않는다.
 
 <a id="attempt-bound-argv"></a>
 

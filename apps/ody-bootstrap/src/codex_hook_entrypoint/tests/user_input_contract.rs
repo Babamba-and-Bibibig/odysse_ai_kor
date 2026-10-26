@@ -547,10 +547,7 @@ fn clarification_observation_selection_and_judgment_have_separate_authority() {
         ("turn-answer", "지정한 API와 모델로 진행해."),
     ] {
         let (raw, response) = h.prompt(turn, text);
-        let context: Value = serde_json::from_str(
-            response["hookSpecificOutput"]["additionalContext"].as_str().unwrap(),
-        )
-        .unwrap();
+        let context: Value = c26_context_json(&response);
         let digest = Sha256Digest::of_payload(&raw).to_string();
         assert_eq!(context["candidate_sha256"], digest);
         assert_eq!(context["waiting_question"], "clarification required");
@@ -637,10 +634,7 @@ fn clarification_observation_selection_and_judgment_have_separate_authority() {
     assert_eq!(&complete.0[..resumed.0.len()], resumed.0.as_slice());
     assert_eq!(complete.1.attempt().unwrap().stage(), CanonicalStage::OrchestraPlan);
     let prompt_replay = h.hook(serde_json::from_slice(&selected_raw).unwrap());
-    let context: Value = serde_json::from_str(
-        prompt_replay["hookSpecificOutput"]["additionalContext"].as_str().unwrap(),
-    )
-    .unwrap();
+    let context: Value = c26_context_json(&prompt_replay);
     assert_eq!(context["snapshot"]["head_order"], complete.0.len());
     assert_eq!(context["operation"], "AppendOrchestraPlan");
     assert_eq!(
@@ -705,8 +699,7 @@ fn delayed_clarification_keeps_raw_input_but_requires_a_fresh_selection() {
     let (raw, response) =
         h.prompt("turn-delayed-answer", "입력이 보류돼도 이 원문으로 답변을 선택해.");
     let context: Value =
-        serde_json::from_str(response["hookSpecificOutput"]["additionalContext"].as_str().unwrap())
-            .unwrap();
+        c26_context_json(&response);
     let digest = Sha256Digest::of_payload(&raw).to_string();
     assert_eq!(context["candidate_sha256"], digest);
     assert!(response.to_string().contains("보류"), "{response}");
@@ -723,8 +716,7 @@ fn delayed_clarification_keeps_raw_input_but_requires_a_fresh_selection() {
     assert_eq!(connected.0.last().unwrap().source().payload(), raw);
     let replay = h.hook(serde_json::from_slice(&raw).unwrap());
     let refreshed: Value =
-        serde_json::from_str(replay["hookSpecificOutput"]["additionalContext"].as_str().unwrap())
-            .unwrap();
+        c26_context_json(&replay);
     assert_eq!(refreshed["candidate_sha256"], digest);
     assert_eq!(c18_snapshot(&h.fixture.canonical), connected);
     let current = h.command(NextOperation::ResumeClarification, &values, Input::Bytes(b""));

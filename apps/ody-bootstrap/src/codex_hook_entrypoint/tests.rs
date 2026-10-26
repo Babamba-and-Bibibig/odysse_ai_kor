@@ -42,6 +42,8 @@ mod initial_review;
 mod omission_report;
 mod runtime_recovery;
 mod user_input_contract;
+mod context_json_20261026;
+use context_json_20261026::c26_context_json;
 use initial_review::case15_review_initial;
 use std::io::{Cursor, Write as _};
 use std::num::NonZeroU64;
@@ -5265,11 +5267,7 @@ fn c21_same_session_recovery_raw(turn_id: &str) -> Vec<u8> {
 
 fn c21_next_operation(output: &[u8]) -> serde_json::Value {
     let output: serde_json::Value = serde_json::from_slice(output).unwrap();
-    let context = output
-        .pointer("/hookSpecificOutput/additionalContext")
-        .and_then(serde_json::Value::as_str)
-        .unwrap();
-    serde_json::from_str(context).unwrap()
+    c26_context_json(&output)
 }
 
 fn c21_assert_ready_reserve(output: &[u8]) {
@@ -6758,10 +6756,7 @@ fn case8_session_restart_automatically_continues_with_scope_and_trace() {
         "hook_event_name":"UserPromptSubmit", "prompt":"이전 작업을 계속 진행해줘"
     });
     let response = case4_run_hook(&fixture, &fixture.executable, prompt.clone());
-    let next: serde_json::Value = serde_json::from_str(
-        response["hookSpecificOutput"]["additionalContext"].as_str().unwrap(),
-    )
-    .expect("automatic handoff must return an executable operation contract, not a failure notice");
+    let next = c26_context_json(&response);
     assert_eq!(next["schema"], "xavi.next_operation.v1");
     let (after, after_state) = c18_snapshot(&fixture.canonical);
     assert_eq!(after_state, state);

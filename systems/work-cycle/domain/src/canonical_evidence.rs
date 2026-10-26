@@ -530,6 +530,8 @@ pub enum PersistedCycleAction {
 /// Provider-neutral control projections persisted beside, but never instead of, exact raw bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PersistedControlKind {
+    /// Explicit root interpretation of new Stage 8 inputs (codec tag 16).
+    VerificationInputReview,
     /// Host-proven continuation of the same root work chain; never a user approval (tag 15).
     RootTurnRecovery,
     /// Exact same-session user prompt that changes the current root turn without changing state.
@@ -1021,7 +1023,8 @@ fn validate_control_projection(
 ) -> Result<(), EvidenceValidationError> {
     let valid =
         match kind {
-            PersistedControlKind::CodeChangeEvidence | PersistedControlKind::VerificationExecution => payload.len() == 33 && payload[0] == 1,
+            PersistedControlKind::CodeChangeEvidence | PersistedControlKind::VerificationExecution
+            | PersistedControlKind::VerificationInputReview => payload.len() == 33 && payload[0] == 1,
             PersistedControlKind::CycleAuthority | PersistedControlKind::UserContinuation
             | PersistedControlKind::RootTurnRecovery => {
                 RecoveryAuthority::decode(payload).is_ok()
@@ -1068,6 +1071,7 @@ fn validate_control_state(
     kind: PersistedControlKind,
 ) -> Result<(), EvidenceValidationError> {
     let valid = match kind {
+        PersistedControlKind::VerificationInputReview => matches!(state.view(), CycleStateView::Active(a) if a.stage() == CanonicalStage::Verification),
         PersistedControlKind::RootTurnRecovery => matches!(state.view(),
             CycleStateView::Active(_) | CycleStateView::Waiting { .. }
             | CycleStateView::ReportCloseOperations(_)),
@@ -1710,6 +1714,7 @@ const fn control_kind_code(kind: PersistedControlKind) -> u8 {
         PersistedControlKind::CodeChangeEvidence => 13,
         PersistedControlKind::UserContinuation => 12,
         PersistedControlKind::RootTurnRecovery => 15,
+        PersistedControlKind::VerificationInputReview => 16,
         PersistedControlKind::CycleAuthority => 1,
         PersistedControlKind::Interruption => 2,
         PersistedControlKind::PermissionRequest => 3,
@@ -1730,6 +1735,7 @@ fn decode_control_kind(code: u8) -> Result<PersistedControlKind, EvidenceValidat
         13 => Ok(PersistedControlKind::CodeChangeEvidence),
         12 => Ok(PersistedControlKind::UserContinuation),
         15 => Ok(PersistedControlKind::RootTurnRecovery),
+        16 => Ok(PersistedControlKind::VerificationInputReview),
         1 => Ok(PersistedControlKind::CycleAuthority),
         2 => Ok(PersistedControlKind::Interruption),
         3 => Ok(PersistedControlKind::PermissionRequest),

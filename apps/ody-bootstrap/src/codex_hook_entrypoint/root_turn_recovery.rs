@@ -27,7 +27,7 @@ fn attach_with_reader(
     root: &RootContext<'_>,
     read: impl FnOnce(&str, &str) -> EntryResult<serde_json::Value>,
 ) -> EntryResult<bool> {
-    let initial = open_evidence_read_only(database)?.read_cycle_snapshot(root.cycle_id)?;
+    let initial = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(database, root.cycle_id)?;
     if contract::stage(initial.state()).is_none()
         || input.observed_runtime_agent_id().is_some()
         || !(input.is_pre_tool_use() || input.stop().is_some())
@@ -55,7 +55,7 @@ fn attach_with_reader(
     let host = read(input.runtime_session_id(), previous_turn)?;
     let store = BashAdmissionStore::new(root.bootstrap_root, root.cycle_id)?;
     let _lock = store.try_cycle_control_lock()?;
-    let snapshot = open_evidence_read_only(database)?.read_cycle_snapshot(root.cycle_id)?;
+    let snapshot = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(database, root.cycle_id)?;
     if root_formal_turn_status_in_records(input, snapshot.records())
         == RootFormalTurnStatus::Current
     {

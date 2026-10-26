@@ -34,6 +34,17 @@ fn observed_nanoseconds(start: &str, end: &str) -> Option<u128> {
 }
 
 impl CanonicalCycleSnapshot {
+    /// Validates and replays owned records without consulting storage again.
+    /// Storage adapters must additionally verify their schema and same-read cycle head.
+    /// This does not assert that a later independent read has the same authority.
+    ///
+    /// # Errors
+    /// Returns the existing replay or lineage error; no unchecked state can be supplied.
+    pub fn replay(records: Vec<StoredCanonicalSource>) -> CanonicalEvidenceServiceResult<Self> {
+        let state = replay_ordered_records(&records)?;
+        Ok(Self { records, state })
+    }
+
     /// Returns exact records in canonical store order.
     #[must_use]
     pub fn records(&self) -> &[StoredCanonicalSource] {
@@ -620,8 +631,7 @@ impl CanonicalEvidenceService {
     ) -> CanonicalEvidenceServiceResult<CanonicalCycleSnapshot> {
         validate_cycle_id(cycle_id)?;
         let records = self.store.read_cycle(cycle_id)?;
-        let state = replay_ordered_records(&records)?;
-        Ok(CanonicalCycleSnapshot { records, state })
+        CanonicalCycleSnapshot::replay(records)
     }
 
     /// Reads all exact source records in canonical per-cycle order.

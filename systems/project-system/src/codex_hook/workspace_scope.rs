@@ -5,6 +5,9 @@ use std::path::{Component, Path, PathBuf};
 use super::product_effect::{Token, Word, patch_targets, tokenize};
 use super::{CodexHookInput, CodexHookResponse};
 
+#[cfg(test)]
+mod case13_executable_tests;
+
 const PATH_KEYS: &[&str] = &[
     "file_path",
     "path",
@@ -33,7 +36,10 @@ pub fn verification_command(
     let words = command.environment.iter().map(|(k,v)| format!("{k}={v}"))
         .chain(std::iter::once(program)).chain(command.args.iter().cloned())
         .map(|value| Word { value, literal: true, quoted: true, redirection: false }).collect::<Vec<_>>();
-    scope.command(&words, &mut cwd, true)
+    scope.command(&words, &mut cwd, true).map_err(|reason| format!(
+        "경로 정책으로 검증 명령이 거절됐습니다: {reason}; 실행파일: {}; cwd: {}",
+        command.program, cwd.display(),
+    ))
 }
 
 /// Only the existing registered Cargo entry can authorize Rustup's fixed metadata queries.
@@ -685,6 +691,10 @@ impl Scope<'_> {
             && !["/bin/", "/usr/bin/", "/usr/local/bin/", "/opt/homebrew/bin/"]
                 .iter()
                 .any(|prefix| executable.value.starts_with(prefix))
+            && !(self.is_verification_delegate && canonical_installed_executable(
+                Path::new(&executable.value),
+                &[Path::new("/bin"), Path::new("/usr/bin"), Path::new("/usr/local/bin"), Path::new("/opt/homebrew/bin")],
+            ))
         {
             self.check(cwd, &executable.value, false)?;
         }
@@ -912,6 +922,17 @@ fn reader_follows_links(name: &str, args: &[Word]) -> bool {
         }
     }
     false
+}
+
+// Managed definitions keep their exact argv. Accept the resolved file of an already
+// supported installed entry without treating its directory or arbitrary aliases as tools.
+fn canonical_installed_executable(program: &Path, bins: &[&Path]) -> bool {
+    let Some(name) = program.file_name() else { return false };
+    program.is_absolute() && program.is_file()
+        && program.canonicalize().is_ok_and(|resolved| resolved == program)
+        && bins.iter().any(|bin| {
+            bin.join(name).canonicalize().is_ok_and(|resolved| resolved == program)
+        })
 }
 
 /// Reading exceptions must not authorize writes or execution through reader options.

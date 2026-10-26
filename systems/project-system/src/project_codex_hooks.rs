@@ -400,6 +400,12 @@ impl ResolvedProjectHookContext {
         &self.snapshot
     }
 
+    /// Shares the same immutable observation, never a fresh execution authority.
+    #[must_use]
+    pub fn shared_snapshot(&self) -> Arc<CanonicalCycleSnapshot> {
+        Arc::clone(&self.snapshot)
+    }
+
     /// Returns the canonical Bootstrap root for compatibility with existing callers.
     #[must_use]
     pub fn repository_root(&self) -> &Path {
@@ -1082,6 +1088,22 @@ impl ProjectCodexHookManager {
         Ok(context)
     }
 
+    /// Resolves the currently installed cycle without inspecting its health twice just to
+    /// discover the installation ID. Uses the same trust contract as an explicit ID lookup.
+    ///
+    /// # Errors
+    /// Returns an error for unavailable installation, configuration, artifact or cycle authority.
+    pub fn resolve_current_installed_context(&self) -> ProjectCodexHooksResult<ResolvedProjectHookContext> {
+        let receipt = load_receipt(&self.repository_root)?
+            .ok_or_else(|| invalid_state("프로젝트 로컬 훅 수신 확인서를 사용할 수 없습니다"))?;
+        self.require_installed_receipt(&receipt)?;
+        let cycle_id = receipt
+            .active_cycle_id
+            .as_deref()
+            .ok_or_else(|| context_mismatch("설치된 관문에 활성 싸이클 연결이 없습니다"))?;
+        self.validate_cycle(&self.database_path(cycle_id), cycle_id, true)
+    }
+
     fn trusted_receipt(
         &self,
         installation_id: &str,
@@ -1245,13 +1267,8 @@ impl ProjectCodexHookManager {
         require_identifier("cycle_id", cycle_id)?;
         let database = self.database_path(cycle_id);
         require_plain_regular_file(&database)?;
-        let evidence = CanonicalEvidenceService::new(
-            CanonicalEvidenceStoreFactory
-                .open_read_only(database)
-                .map_err(|error| unavailable(error.to_string()))?,
-        );
-        let snapshot = evidence
-            .read_cycle_snapshot(cycle_id)
+        let snapshot = CanonicalEvidenceStoreFactory
+            .load_snapshot(database, cycle_id)
             .map_err(|error| unavailable(error.to_string()))?;
         if snapshot.records().is_empty() {
             return Ok(ProjectHookBoundCycleState::Prepared);
@@ -1291,13 +1308,8 @@ impl ProjectCodexHookManager {
                 "정식 데이터베이스가 선택된 저장소·싸이클과 다릅니다",
             ));
         }
-        let evidence = CanonicalEvidenceService::new(
-            CanonicalEvidenceStoreFactory
-                .open_read_only(&expected)
-                .map_err(|error| unavailable(error.to_string()))?,
-        );
-        let snapshot = evidence
-            .read_cycle_snapshot(cycle_id)
+        let snapshot = CanonicalEvidenceStoreFactory
+            .load_snapshot(&expected, cycle_id)
             .map_err(|error| unavailable(error.to_string()))?;
         if snapshot.records().is_empty() {
             return Ok(ResolvedProjectHookContext {

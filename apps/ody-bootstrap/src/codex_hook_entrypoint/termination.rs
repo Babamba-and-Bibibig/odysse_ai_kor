@@ -9,12 +9,12 @@ use ody_application::services::raw_evidence_write_service::RawEvidenceWriteServi
 use ody_application::ports::canonical_evidence_store::{
     CanonicalCommitReceipt, CommitDisposition, StoredCanonicalSource,
 };
-use ody_application::services::canonical_evidence_service::CanonicalEvidenceService;
+use ody_application::services::canonical_evidence_service::CanonicalCycleSnapshot;
 use ody_application::services::close_lifecycle_service::CloseLifecycleService;
 use ody_domain::canonical_close::{
     FinalReportOutcome, UserTerminationEvidenceV1, UserTerminationOutcomeV1,
 };
-use ody_domain::canonical_cycle::{CanonicalStage, CycleState, CycleStateView, JudgmentKind};
+use ody_domain::canonical_cycle::{CanonicalStage, CycleStateView, JudgmentKind};
 use ody_domain::canonical_evidence::{
     CanonicalRole, CanonicalSourceEnvelope, CanonicalSourceInput, CanonicalSourceKind,
     PersistedCycleAction, ProvenanceRef, RuntimeProvenance, Sha256Digest,
@@ -53,6 +53,7 @@ pub(super) fn route_cycle_end_request(
     installation_id: &str,
     association: &ProjectHookAssociation,
     input: &CodexHookInput,
+    reads: &mut super::HookReadPhase,
 ) -> EntryResult<CodexHookResponse> {
     let prompt = input.user_prompt().ok_or("싸이클 종료에는 UserPromptSubmit이 필요합니다")?;
     if !is_user_termination_prompt(prompt.prompt())
@@ -61,8 +62,10 @@ pub(super) fn route_cycle_end_request(
         return Err("싸이클 종료 경로에는 정확한 종료 표식이 필요합니다".into());
     }
     let context = match association {
-        ProjectHookAssociation::Bound(_) => {
-            bound_cycle_end_context(manager, bootstrap_root, project_root, installation_id, input)?
+        ProjectHookAssociation::Bound(cycle) => {
+            bound_cycle_end_context(
+                manager, bootstrap_root, project_root, installation_id, cycle, input, reads,
+            )?
         }
         ProjectHookAssociation::Unbound => no_admitted_cycle_context(),
         ProjectHookAssociation::Pending(cycle_id) => format!(
@@ -80,14 +83,14 @@ fn bound_cycle_end_context(
     bootstrap_root: &Path,
     project_root: &Path,
     installation_id: &str,
+    expected_cycle: &str,
     input: &CodexHookInput,
+    reads: &mut super::HookReadPhase,
 ) -> EntryResult<String> {
-    let context = manager.resolve_installed_context(installation_id)?;
+    let context = reads.context_for_cycle(bootstrap_root, installation_id, expected_cycle)?;
     validate_resolved_context_roots(&context, bootstrap_root, project_root)?;
-    let reader = CanonicalEvidenceService::new(
-        CanonicalEvidenceStoreFactory::new().open_read_only(context.database_path())?,
-    );
-    let records = reader.read_cycle(context.cycle_id())?;
+    let snapshot = context.snapshot();
+    let records = snapshot.records();
     if records.is_empty() {
         return Ok(no_admitted_cycle_context());
     }
@@ -97,13 +100,13 @@ fn bound_cycle_end_context(
         project_root: path_text(project_root, "ProjectRoot")?,
         logical_id: context.root_logical_agent_id(),
     };
-    let state = reader.replay_cycle(context.cycle_id())?;
+    let state = snapshot.state();
     match state.view() {
         CycleStateView::FinalClose => {
             let stored_user_termination =
-                reconcile_stored_user_termination_history(context.database_path(), &root, &records)?.is_some();
+                reconcile_stored_user_termination_history(context.database_path(), &root, records)?.is_some();
             if !stored_user_termination
-                && reconcile_stored_termination_continuation(&context, input, &records)?
+                && reconcile_stored_termination_continuation(&context, input, records)?
             {
                 persist_current_user_termination_delivery(&context, &root, input)?;
             }
@@ -147,7 +150,7 @@ fn bound_cycle_end_context(
             "연결된 싸이클이 이미 {:?} 종료 상태이므로 Ody가 종료 기록을 추가하지 않았습니다. 추가로 종료한 싸이클이 없다고 사용자에게 짧게 알리세요.",
             state.view()
         )),
-        _ => commit_user_termination(&context, &root, input, &records, state),
+        _ => commit_user_termination(&context, &root, input, snapshot),
     }
 }
 
@@ -266,50 +269,46 @@ pub(super) fn commit_user_termination(
     context: &ResolvedProjectHookContext,
     root: &RootContext<'_>,
     input: &CodexHookInput,
-    records: &[StoredCanonicalSource],
-    state: CycleState,
+    snapshot: &CanonicalCycleSnapshot,
 ) -> EntryResult<String> {
     input.user_prompt().ok_or("싸이클 종료에는 UserPromptSubmit이 필요합니다")?;
-    state.attempt().ok_or("사용자 종료에는 종료되지 않은 시도가 필요합니다")?;
+    snapshot.state().attempt().ok_or("사용자 종료에는 종료되지 않은 시도가 필요합니다")?;
     if let Some(context) = super::project_documents::prepare(
-        root, records, input, "user", "사용자가 작업싸이클 종료를 요청함",
+        root, snapshot.records(), input, "user", "사용자가 작업싸이클 종료를 요청함",
     )? {
         return Ok(context);
     }
-    write_user_termination(context, root, input, records, state)
+    write_user_termination(context, root, input, snapshot)
 }
 
 pub(super) fn commit_user_termination_after_documents(
     context: &ResolvedProjectHookContext,
     root: &RootContext<'_>,
     input: &CodexHookInput,
-    records: &[StoredCanonicalSource],
-    state: CycleState,
+    snapshot: &CanonicalCycleSnapshot,
     pending: &serde_json::Value,
 ) -> EntryResult<String> {
     if pending["kind"] != "user"
         || pending["trigger"].as_str().map(str::as_bytes) != Some(input.raw())
-        || records.last().is_none_or(|record| pending["head"] != record.source().envelope_hash().to_string())
+        || snapshot.records().last().is_none_or(|record| pending["head"] != record.source().envelope_hash().to_string())
         || !super::project_documents::completed(root, pending)?
     {
         return Err("사용자 종료에는 정확한 현재 프로젝트 문서 완료 근거가 필요합니다".into());
     }
-    write_user_termination(context, root, input, records, state)
+    write_user_termination(context, root, input, snapshot)
 }
 
 fn write_user_termination(
     context: &ResolvedProjectHookContext,
     root: &RootContext<'_>,
     input: &CodexHookInput,
-    records: &[StoredCanonicalSource],
-    state: CycleState,
+    snapshot: &CanonicalCycleSnapshot,
 ) -> EntryResult<String> {
+    let records = snapshot.records();
+    let state = snapshot.state();
     let prompt = input.user_prompt().ok_or("싸이클 종료에는 UserPromptSubmit이 필요합니다")?;
     let attempt = state.attempt().ok_or("사용자 종료에는 종료되지 않은 시도가 필요합니다")?;
-    let close_reader = CloseLifecycleService::new(
-        CanonicalEvidenceStoreFactory::new().open_read_only(context.database_path())?,
-    );
-    let frozen_summary = close_reader.derive_user_termination_summary(context.cycle_id())?;
+    let frozen_summary = CloseLifecycleService::user_termination_summary_from_snapshot(snapshot)?;
     let reviewed =
         records.iter().map(|record| record.source().record_id().to_owned()).collect::<Vec<_>>();
     let evidence = UserTerminationEvidenceV1::new(

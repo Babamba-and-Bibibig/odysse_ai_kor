@@ -16,6 +16,8 @@ use serde_json::{Value, json};
 /// Program-captured inputs and execution receipts for the explicitly selected v2 contract.
 pub mod managed;
 pub mod result;
+pub(crate) mod validation_context;
+use validation_context::ValidationContext;
 use std::collections::{BTreeMap, BTreeSet};
 
 type Result<T> = std::result::Result<T, String>;
@@ -26,7 +28,7 @@ const PLAN_SCHEMA: &str = "ody.stage8-work-plan.v1";
 const RESULT_SCHEMA: &str = "ody.stage8-execution.v1";
 
 /// Current root input guidance, shared by dispatch and next-operation.
-pub const INPUT_GUIDANCE: &str = "프로그램이 입력을 캡처하고 검사별 실행을 강제하려면 현재 작업과 전체 필수 검사 목록에서 새로운 ody.stage8-work-request.v2 정의와 선택을 구성하세요; ody_doc/verification-reuse.md를 참고하세요. 해시를 제출하거나 저장 계획을 복사하지 마세요. verification prepare로 PASS 후보, 정의 고정 근거와 dispatch_preflight를 확인하세요; 실행·호스트 권한을 부여하지 않으며 dispatch가 입력을 다시 캡처합니다. 위임 전에 current_task에 선행 산출물, 담당 역할·단계, 실제 완료 근거와 알려진 호스트 요구사항을 명시하세요. 준비 누락은 정확한 원인과 함께 UNRUN으로 반환합니다; root는 FAIL을 만들어내지 않고 verification-correction-required로 Stage 7을 선택할 수 있습니다. 실제 정의 변경은 verification-plan-revision-required로 Stage 2에 돌아가 새 Stage 3 승인을 받습니다. definition version 2는 정식 시도 ID/runtime 디렉터리를 위한 불변 typed argument_bindings를 지원하며 임의 명령 편집은 허용하지 않습니다. 의존성, caller와 외부 상태를 검토하세요; environment_sensitive는 재사용을 제어하며 호스트 권한이 아닙니다. 필요한 호스트 권한으로 주입된 verification run argv만 실행하세요; result가 영수증에 근거한 사실을 생성합니다. 미확정·완료 실행은 조회하고 같은 예약을 다시 시작하지 마세요. legacy v1/자유형은 v2를 선택하지 않은 싸이클에서만 지원하며 선택한 싸이클은 하위 계약으로 전환할 수 없습니다.";
+pub const INPUT_GUIDANCE: &str = "프로그램이 입력을 산출하고 검사별 실행을 통제하려면 현재 과제와 전체 필수 검사 목록으로 새 ody.stage8-work-request.v2 정의와 선택을 구성하세요. ody_doc/verification-reuse.md를 따르세요. 해시를 직접 제공하거나 저장된 계획을 복사하지 마세요. verification prepare로 PASS 후보·정의 고정 근거·dispatch_preflight를 확인하세요. prepare는 실행권이나 호스트 권한을 부여하지 않으며 dispatch는 입력을 다시 산출합니다. 위임 전에 current_task에 선행 산출물·담당 역할/단계·실제 완료 근거·알려진 호스트 요구사항을 명시하세요. 준비가 없으면 정확한 원인과 UNRUN을 반환하며 root는 FAIL을 만들지 않고 verification-correction-required로 Stage 7을 선택할 수 있습니다. 실제 정의 변경은 verification-plan-revision-required로 Stage 2에 돌아가 새 Stage 3 승인을 받습니다. 정의 버전 2는 정식 시도 ID/runtime 디렉터리를 위한 불변 정형 argument_bindings를 지원하며 임의 명령 수정을 허용하지 않습니다. 의존성·호출자·외부 상태를 검토하세요. environment_sensitive는 재사용 조건이지 호스트 권한이 아닙니다. 필요한 호스트 권한으로 주입된 verification run argv만 실행하세요. result는 영수증에 근거한 사실을 생성합니다. 미확정·완료 실행은 조회하고 같은 예약을 재시작하지 마세요. 작업 중 또는 판단 전 새 사용자 입력이 있으면 현재 루트가 정확한 주입의 verification review-inputs를 읽고 --input-json {through, decision: continue-unchanged or change-required, reason}으로 명시적 영향을 기록합니다. 키워드로 의미를 추측하거나 고정 지시를 바꾸지 마세요. 입력 검토 대기는 최종 반환·실패·새 시도가 아닙니다. 아직 실행 중인 담당에게 생성된 notify_current_worker의 정확한 사실 통지만 followup_task로 전달하세요. 새 작업 권한은 생기지 않습니다. 담당은 폴링 없이 그 이벤트를 기다린 뒤 원래 작업을 다시 확인하며 무영향 검토 뒤 미예약 검사만 계속합니다. 과제가 바뀌면 원래 결과를 보존하고 이전 과제가 이미 PASS여도 Stage 2 개정과 새 Stage 3 승인을 받습니다. 실제 반환 뒤 검토는 판단에만 쓰며 담당을 재시작하지 않습니다. 저장 append는 typed StaleHead와 ConfirmedNoCommit 뒤 전체를 새로 검증한 경우에만 재검토하세요. 효과 불명과 이미 시작한 예약은 조회만 합니다. 구형 v1/자유형은 v2를 선택하지 않은 싸이클에서만 지원하며 선택 후 보호를 낮출 수 없습니다.";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -249,6 +251,8 @@ fn source<'a>(
 }
 
 fn plan(injection: &CompleteDelegatedInjection) -> Result<Option<Work>> {
+    #[cfg(test)]
+    case2_validation_tests::count_plan();
     if !injection.declares_selective_verification_contract() {
         return Ok(None);
     }
@@ -265,7 +269,8 @@ fn plan(injection: &CompleteDelegatedInjection) -> Result<Option<Work>> {
 fn return_injection(
     records: &[StoredCanonicalSource],
     record: &StoredCanonicalSource,
-) -> Result<CompleteDelegatedInjection> {
+) -> Result<std::rc::Rc<CompleteDelegatedInjection>> {
+    let context = ValidationContext::new(records);
     require(
         followup::is_return(record)
             && record.source().stage() == CanonicalStage::Verification
@@ -288,7 +293,7 @@ fn return_injection(
         "반환 지시 주입의 기준점 또는 소유자가 유효하지 않습니다",
     )?;
     let injection =
-        CompleteDelegatedInjection::decode(owner.source().payload()).map_err(|e| e.to_string())?;
+        context.instruction(owner).map_err(|e| e.to_string())?;
     require(
         injection.cycle_id() == record.source().cycle_id()
             && record.source().runtime().logical_agent_id().value()
@@ -330,15 +335,13 @@ fn changes(records: &[StoredCanonicalSource], after: u64) -> Vec<String> {
 fn observed_matrix(
     records: &[StoredCanonicalSource],
     row: &StoredCanonicalSource,
-) -> Result<Option<Stage8CheckMatrix>> {
+) -> Result<Option<std::rc::Rc<Stage8CheckMatrix>>> {
+    let context = ValidationContext::new(records);
     if row.source().stage() != CanonicalStage::Verification {
         return Ok(None);
     }
     if followup::is_return(row) {
-        return return_injection(records, row)?
-            .decode_stage8_check_matrix_return(row.source().payload())
-            .map(Some)
-            .map_err(|e| e.to_string());
+        return context.matrix(return_injection(records, row)?.as_ref(), row.source().payload()).map(Some);
     }
     let Some(data) = super::runtime_recovery_service::decode(row).map_err(|e| e.to_string())?
     else {
@@ -357,7 +360,7 @@ fn observed_matrix(
         "보존된 반환 출처의 식별 정보가 다릅니다",
     )?;
     let injection =
-        CompleteDelegatedInjection::decode(owner.source().payload()).map_err(|e| e.to_string())?;
+        context.instruction(owner).map_err(|e| e.to_string())?;
     require(
         injection.cycle_id() == row.source().cycle_id(),
         "보존된 반환이 싸이클 범위를 벗어납니다",
@@ -368,10 +371,7 @@ fn observed_matrix(
             == proof.final_hash,
         "보존된 최종 반환이 기록된 해시와 다릅니다",
     )?;
-    injection
-        .decode_stage8_check_matrix_return(&body.final_payload)
-        .map(Some)
-        .map_err(|e| e.to_string())
+    context.matrix(&injection, &body.final_payload).map(Some)
 }
 
 fn reuse_blockers(records: &[StoredCanonicalSource], after: u64, check_id: &str) -> Vec<Value> {
@@ -396,6 +396,7 @@ fn reuse_blockers(records: &[StoredCanonicalSource], after: u64, check_id: &str)
 }
 
 fn validate_selection(work: &Work, records: &[StoredCanonicalSource]) -> Result<()> {
+    let context = ValidationContext::new(records);
     shape(work)?;
     let approval = latest(records, CanonicalSourceKind::UserApproval)?;
     // Once execution may have started, keep the entire required set under this approval.
@@ -403,7 +404,7 @@ fn validate_selection(work: &Work, records: &[StoredCanonicalSource]) -> Result<
     for record in
         records.iter().rev().filter(|r| r.source().kind() == CanonicalSourceKind::InjectionBundle)
     {
-        let injection = CompleteDelegatedInjection::decode(record.source().payload())
+        let injection = context.instruction(record)
             .map_err(|e| e.to_string())?;
         if injection.approval_evidence_record_id() == approval.source().record_id()
             && records.iter().any(|r| {
@@ -414,7 +415,7 @@ fn validate_selection(work: &Work, records: &[StoredCanonicalSource]) -> Result<
                         Some(PersistedCycleAction::DelegatedDispatch(action))
                         if action.boundary().phase() == DelegatedDispatchPhase::PreToolUse))
             })
-            && let Some(previous) = plan(&injection)?
+            && let Some(previous) = context.plan(&injection)?
         {
             require(
                 work.checks.iter().map(|c| &c.id).collect::<BTreeSet<_>>()
@@ -429,8 +430,13 @@ fn validate_selection(work: &Work, records: &[StoredCanonicalSource]) -> Result<
 }
 
 fn validate_adoptions(work: &Work, records: &[StoredCanonicalSource]) -> Result<()> {
+    validate_adoption_checks(&work.checks, records)
+}
+
+fn validate_adoption_checks(checks: &[Check], records: &[StoredCanonicalSource]) -> Result<()> {
+    let context = ValidationContext::new(records);
     let approval = latest(records, CanonicalSourceKind::UserApproval)?;
-    for check in &work.checks {
+    for check in checks {
         let Action::Adopt { source: reference } = &check.action else { continue };
         require(
             !check.environment_sensitive,
@@ -443,11 +449,11 @@ fn validate_adoptions(work: &Work, records: &[StoredCanonicalSource]) -> Result<
                 && injection.cycle_id() == approval.source().cycle_id(),
             "PASS 재사용이 싸이클 또는 승인 범위를 벗어납니다",
         )?;
-        let original = plan(&injection)?.ok_or("과거 PASS에 검사별 입력 계약이 없습니다. 보존하되 자동 채택하지 마세요")?;
-        let matrix = injection
-            .decode_stage8_check_matrix_return(origin.source().payload())
+        let original = context.plan(&injection)?.ok_or("과거 PASS에 검사별 입력 계약이 없습니다. 보존하되 자동 채택하지 마세요")?;
+        let matrix = context
+            .matrix(&injection, origin.source().payload())
             .map_err(|e| e.to_string())?;
-        validate_matrix(&original, &matrix)?;
+        context.report_summary(&injection, &matrix)?;
         // A corrected explanation may be the direct source, but not a same-attempt rerun
         // that hid an earlier failed item while leaving another item FAIL.
         for earlier in records.iter().filter(|r| {
@@ -514,6 +520,7 @@ fn validate_adoptions(work: &Work, records: &[StoredCanonicalSource]) -> Result<
 
 /// Checks caller input before protected dispatch starts. Legacy bytes are not transformed.
 pub fn preflight(text: &str, records: &[StoredCanonicalSource]) -> Result<()> {
+    let _context = ValidationContext::new(records);
     require(!managed::selected(records) || managed::is_managed(text),
         "이 싸이클은 관리형 검증을 선택했습니다; v2 계약을 제출하세요")?;
     if let Some(work) = decode(text)? {
@@ -559,6 +566,7 @@ pub fn validate_injection(
     injection: &CompleteDelegatedInjection,
     records: &[StoredCanonicalSource],
 ) -> Result<()> {
+    let context = ValidationContext::new(records);
     if injection.attempt().stage() == CanonicalStage::Verification {
         require(!managed::selected(records) || managed::is_managed(injection.stage_work_input()),
             "저장된 관리형 정책을 다른 입력 형식으로 해제할 수 없습니다")?;
@@ -568,7 +576,7 @@ pub fn validate_injection(
             || injection.declares_selective_verification_contract(),
         "명시적 선택 검증 업무 입력에 선언된 반환 계약이 없습니다",
     )?;
-    let Some(work) = plan(injection)? else { return Ok(()) };
+    let Some(work) = context.plan(injection)? else { return Ok(()) };
     let binding = work.binding.as_ref().ok_or("계획 결속 정보가 없습니다")?;
     require(
         binding.cycle_id == injection.cycle_id()
@@ -592,6 +600,8 @@ fn validate_matrix(
     work: &Work,
     matrix: &Stage8CheckMatrix,
 ) -> Result<ody_domain::canonical_delegation::Stage8ExecutionSummary> {
+    #[cfg(test)]
+    managed::rereview_cost_tests::count_report_validation();
     require(
         matrix.rows().len() == work.checks.len()
             && work
@@ -721,20 +731,22 @@ pub fn validate_return_with_records(
     payload: &[u8],
     records: &[StoredCanonicalSource],
 ) -> Result<Stage8CheckMatrix> {
-    let matrix = injection.decode_stage8_check_matrix_return(payload).map_err(|e| e.to_string())?;
-    if let Some(work) = plan(injection)? {
-        let summary = validate_matrix(&work, &matrix)?;
+    let context = ValidationContext::new(records);
+    let matrix = context.matrix(injection, payload).map_err(|e| e.to_string())?;
+    if let Some(work) = context.plan(injection)? {
+        let summary = context.report_summary(injection, &matrix)?;
         if work.managed.is_some() {
             require(!records.is_empty(), "관리형 결과에는 정식 실행 근거가 필요합니다")?;
             managed::execution::validate_matrix_receipts(injection, &matrix, records)?;
         }
-        return matrix.with_execution_summary(summary).map_err(|e| e.to_string());
+        return (*matrix).clone().with_execution_summary(summary).map_err(|e| e.to_string());
     }
-    Ok(matrix)
+    Ok((*matrix).clone())
 }
 
 /// Read-only current check view; no historical instruction body or nested adoption is emitted.
 pub fn current_view(records: &[StoredCanonicalSource]) -> Result<Option<Value>> {
+    let context = ValidationContext::new(records);
     let Some(owner) = records.iter().rev().find(|r| {
         r.source().kind() == CanonicalSourceKind::InjectionBundle
             && r.source().stage() == CanonicalStage::Verification
@@ -742,8 +754,8 @@ pub fn current_view(records: &[StoredCanonicalSource]) -> Result<Option<Value>> 
         return Ok(None);
     };
     let injection =
-        CompleteDelegatedInjection::decode(owner.source().payload()).map_err(|e| e.to_string())?;
-    let Some(work) = plan(&injection)? else { return Ok(None) };
+        context.instruction(owner).map_err(|e| e.to_string())?;
+    let Some(work) = context.plan(&injection)? else { return Ok(None) };
     // Include interruption/Pre links as well as both return formats. The existing selector
     // follows explicit successor links; neither row order nor a raw RuntimeBoundary is authority.
     let lineage = records
@@ -770,12 +782,25 @@ pub fn current_view(records: &[StoredCanonicalSource]) -> Result<Option<Value>> 
             "changes_to_review":changed,"reuse_blocked_by":blocked,"acceptance":check.acceptance,"inputs":check.inputs,
             "environment_sensitive":check.environment_sensitive})
     }).collect::<Vec<_>>();
+    let current_assignment = records.last().is_some_and(|r| r.after_state() == injection.state_fingerprint())
+        && records.iter().rev().find(|r| r.source().kind() == CanonicalSourceKind::InjectionBundle)
+            .is_some_and(|r| r.source().record_id() == owner.source().record_id());
+    let input_review = if work.managed.is_some() && current_assignment {
+        let mut view = managed::input_review::view(&injection, records)?;
+        if let Some(pending) = view["pending"].as_array_mut() {
+            for input in pending { input.as_object_mut().unwrap().remove("original_input"); }
+        }
+        Some(view)
+    } else { None };
     Ok(Some(
         json!({"schema":"ody.current-verification.v1","instruction_record_id":owner.source().record_id(),
         "return_record_id":latest_return.map(|r| r.source().record_id()),"checks":checks,
-        "validation_error":validation_error,"input_guidance":INPUT_GUIDANCE}),
+        "validation_error":validation_error,"input_guidance":INPUT_GUIDANCE,"input_review":input_review}),
     ))
 }
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(crate) mod case2_validation_tests;

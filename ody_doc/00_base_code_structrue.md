@@ -14,7 +14,7 @@ Ody는 개발 작업 절차를 지원하는 시스템이며 실행 명령은 `od
 
 훅·작업싸이클·보고서 제공은 Ody 내부 구성이다. 제품에 관한 보고서·검사 실행 기록도 Ody가 소유한다. 접근 제한을 피하려고 Ody 자료를 `project/`에 복사하지 않는다. 일반 유지보수에서는 `project/`의 문서·소스·목록·메타정보를 읽을 수 있지만 제품 쓰기·실행·검사·빌드·설치와 하위 담당 사용은 금지한다. 제품 경로가 기록돼 있다는 사실은 쓰기·실행 권한을 만들지 않는다. Ody 조사에 필요한 루트 밖 자료는 읽을 수 있으며 외부 쓰기는 기존 호스트 권한 절차를 따른다. 작업싸이클에서는 승인된 제품 루트에서만 프로그램 작업을 하고 기존 Ody 제어·보고 명령을 사용한다.
 
-의미·범위·채택은 AI가 판단한다. Ody는 정형 계약을 검사하고 실제 제출·관측 사실을 기록한다. 관측 저장이 실행 권한을 만들지 않는다. 원본 근거는 파생 설명·HTML보다 우선한다.
+의미·범위·채택은 AI가 판단한다. Ody는 정형 계약을 검사하고 실제 제출·관측 사실을 기록한다. 관측 저장이 실행 권한을 만들지 않는다. 원본 근거는 파생 설명·HTML보다 우선한다. 저장된 에이전트의 발언·판단은 제출 사실의 원문이며 실제 도구 관측·검사 결과·정식 수락과 구분한다. 원문·해시·계보 일치는 신원과 무결성을 확인할 뿐 판단 내용의 옳음을 보증하지 않는다.
 
 | 패키지 | 책임 |
 | --- | --- |
@@ -50,13 +50,19 @@ Ody는 개발 작업 절차를 지원하는 시스템이며 실행 명령은 `od
 
 `project_shell_command_prefix`는 프로젝트 프로그램 명령용이다. 공통 문서·지시·근거는 제공된 절대 경로로 읽고, 공식 Ody 제어·capture/seal은 제공된 실행파일·argv의 단독 명령으로 제출한다. actionable의 `argv`·`argv_bindings`를 직접 사용하며 full의 별도 `inline_input`과 혼동하지 않는다. prompt reference의 경로·hash·길이는 도구 결과 객체에서 그대로 재사용한다.
 
+현재 actionable의 공식 실행파일이 제공하는 `assist`는 이미 관측한 JSON의 선택·분할·조립·형식 확인만 수행한다. [보조 도구 지침](../skills/ody_skills/references/assistance.md)과 [검사 선택 지침](../skills/ody_skills/references/verification-selection.md)을 필요할 때 읽는다. 의미 판단·실행 승인·원장 쓰기를 대신하지 않는다. 긴 훅 응답의 `output read`는 같은 호출의 Ody 원문을 작업공간·세션·에이전트와 해시에 결속해 복구하며 임의 임시 경로나 새 상태 조회를 대신하지 않는다.
+
+반복 도구의 코드·지침·상태 위치는 [tools 안내](../tools/README.md)를 따른다. Codex 공용 리셋 보고는 명시적으로 켠 경우에만 실제 루트 활동에서 시간당 한 번 조회한다. 기존 제어·모델 문맥·표시를 보존하고 `systemMessage` 뒤에 한 줄을 추가한다. 미사용 중 조회·상주 감시·예약 모델 호출은 하지 않는다.
+
 ## 필요할 때 읽는 상세
 
 | 변경 영역 | 직접 관련 소스 |
 | --- | --- |
 | 현재 동작과 허용 선택 | `systems/work-cycle/application/src/services/next_operation_service.rs`와 같은 이름의 디렉터리, `apps/ody-bootstrap/src/next_operation_renderer.rs` |
 | 검사별 근거와 선택 실행 | `systems/work-cycle/application/src/services/selective_verification.rs`와 `selective_verification/managed.rs`. 전체 목록·현재 승인·직접 PASS·변경 검토·이후 FAIL·실행 순서를 검증하며 Adopt/Execute에 같은 재사용 조건을 적용한다. dispatch·현재 보기·판단/replay·Stage9/HTML이 같은 근거를 소비한다. ReturnProof는 재사용 차단 근거이지 PASS 채택 권위가 아니다. [선택 검증과 제품 검증기 적용](verification-reuse.md)을 따른다. |
-| 실제 검증 입력·실행·반환 | `systems/project-system/src/verification_inputs.rs`가 실제 의존 입력을 산출하고 `apps/ody-bootstrap/src/verification_entrypoint.rs`가 prepare/run/status/result를 조립한다. 실행 판단과 기존 정식 DB의 `VerificationExecution` 영수증은 `selective_verification/managed/execution.rs`가 검증한다. Application/domain은 파일을 읽거나 프로세스를 실행하지 않는다. |
+| 실제 검증 입력·실행·반환 | `systems/project-system/src/verification_inputs.rs`가 실제 의존 입력을 산출하고 `apps/ody-bootstrap/src/verification_entrypoint.rs`가 prepare/run/status/result/review-inputs를 조립한다. 실행 판단과 기존 정식 DB의 `VerificationExecution` 영수증은 `selective_verification/managed/execution.rs`가 검증한다. Application/domain은 파일을 읽거나 프로세스를 실행하지 않는다. |
+| 진행 중 입력 검토 | `selective_verification/managed/input_review.rs`가 현재 루트·원래 주입·정확한 UserBoundary를 `VerificationInputReview`에 결속한다. 현재 판단은 새 입력을 검토하고 과거 수락은 당시 판단 직전 prefix에서 검증한다. [입력 검토 계약](verification-reuse.md#input-review-and-confirmed-no-commit)을 따른다. |
+| 훅 관측 공유 | `HookReadPhase`가 한 요청의 명시적 관측 구간에서 검증된 불변 snapshot을 공유한다. 제어 라우팅·root 연결·선택 변경 뒤에는 폐기하며 raw 마감·association·admission과 실행 직전 최신 head 검사는 별도로 유지한다. |
 | 기존·선택 v1 반환 조립 | `verification result --input-json`과 `selective_verification/result.rs`가 저장된 주입·엄격한 관측·실제 선언 파일 바이트로 반환을 조립한다. 실행·정식 기록 추가·로그 수정은 하지 않으며 v2는 실제 실행 영수증을 사용한다. [입력과 한계](verification-reuse.md#result-assembly)를 따른다. |
 | 부모 복구 턴의 정식 연결 | 공개 host 계보 관측, 실제 PreToolUse/Stop, 이전 formal root와 잠금 뒤 현재 head를 대조해 state-neutral `RootTurnRecovery`를 저장·재검증한다. 실제 사용자 입력과 cycle 전체 문서 마감 의도가 우선하며 연결은 실행 재개·반환 검토·완료가 아니다. [05-03](05_read_before_path_that.md#guard-05-03)을 따른다. |
 | 정식 지시·반환·복구 | `systems/work-cycle/domain/src/canonical_delegation.rs`, `canonical_interruption.rs`, `canonical_recovery/`, 애플리케이션 위임/복구 서비스 |
@@ -73,7 +79,7 @@ Ody는 개발 작업 절차를 지원하는 시스템이며 실행 명령은 `od
 
 호스트 CARGO_HOME 또는 HOME/.cargo/bin의 정확한 cargo 진입점은 실행 도구로 구분하되 명령 이름·인수의 효과와 현재 담당·Stage 권한을 계속 검사한다. rustup 직접 호출·임의 alias·일반 파일 읽기/쓰기까지 예외를 넓히지 않는다. Python의 값 없는 선행 `-B` 뒤 `-c`는 같은 인라인 명령으로 식별하지만 모듈·스크립트·`--` 뒤의 `-c`는 데이터 예외를 열지 않는다. 실제 경로·cwd·실행파일 검사는 유지한다.
 
-새 Stage 5/7 코드 변경 지시는 `XAVI_STAGE_CODE_CHANGE_SET_CONTRACT_V3`를 사용한다. 현재 담당은 실제 지시의 정확한 capture/seal argv를 사용한다. 첫 수정 전에 `{path,intent:modify|create|delete}`로 최초 존재 의도를 명시한다. modify/delete는 기존 파일을, create는 부재를 요구하며 구형 문자열 입력은 기존 파일 수정으로 처리한다. 경로는 `BootstrapRoot/project` 기준이고 `project/`를 다시 붙이지 않는다. 응답의 `resolved_path`·`exists`·최초 before의 `sha256`을 확인한다. 명시적 패치·파일 쓰기 대상은 편집 전에 같은 injection/binding의 첫 before와 대조한다. 프로그램은 실제 바이트 또는 부재를 보존하고 최초 before와 실제 after에서 해시·변경 종류·전체 diff를 계산하여 상태를 바꾸지 않는 `CodeChangeEvidence`로 저장한다. AI는 파일별 이유와 짧은 저장 참조를 반환하며 파일 본문이나 hunk를 전사하지 않는다. 반복 capture와 실행된 후속 수정도 최초 before를 교체하지 않는다. 임의 프로그램 내부 쓰기나 외부 동시 쓰기를 자동 추적하지 않으며 누락 원본을 현재 파일이나 HEAD로 복원하지 않는다. 저장 형식과 과거 V3 계약은 바꾸지 않는다.
+새 Stage 5/7 코드 변경 지시는 `XAVI_STAGE_CODE_CHANGE_SET_CONTRACT_V3`를 사용한다. 현재 담당은 실제 지시의 정확한 capture/seal argv를 사용한다. 첫 수정 전에 `{path,intent:modify|create|delete}`로 최초 존재 의도를 명시한다. modify/delete는 기존 파일을, create는 부재를 요구하며 구형 문자열 입력은 기존 파일 수정으로 처리한다. 경로는 `BootstrapRoot/project` 기준이고 `project/`를 다시 붙이지 않는다. 응답의 `resolved_path`·`exists`·최초 before의 `sha256`을 확인한다. 명시적 패치·파일 쓰기 대상은 편집 전에 같은 injection/binding의 첫 before와 대조한다. 프로그램은 실제 바이트 또는 부재를 보존하고 최초 before와 실제 after에서 해시·변경 종류·전체 diff를 계산하여 상태를 바꾸지 않는 `CodeChangeEvidence`로 저장한다. AI는 파일별 이유와 짧은 저장 참조를 반환하며 파일 본문이나 hunk를 전사하지 않는다. 반복 capture와 실행된 후속 수정도 최초 before를 교체하지 않는다. 임의 프로그램 내부 쓰기나 외부 동시 쓰기를 자동 추적하지 않으며 누락 원본을 현재 파일이나 HEAD로 복원하지 않는다. 최초 before와 과거 V3 지시 계약은 유지한다. 새 code-evidence.v2는 UTF-8 또는 표준 Base64로 원문을 저장하고 과거 v1 hex도 엄격히 읽는다. 부재와 빈 파일을 구분하고 표현 혼용·스키마 불일치를 거절하며 기존 DB를 재작성하지 않는다. raw 본문도 UTF-8·Base64·과거 json_bytes를 원래 바이트로 복원한 뒤 필터링한다. 같은 과거 이벤트의 표현만 바뀐 재전달은 복원 바이트와 인코딩 외 메타데이터 전체가 같을 때만 기존 표현으로 대조한다.
 
 저장된 지시가 V1/V2/V3 해석 버전을 선택하며 수락·진단·재생·보고는 같은 근거를 해석한다. 최초 반환의 binding과 후속 반환의 실제 Pre 연결, 정확한 원본·해시·순서·싸이클·시도·반환 이전 seal을 검증한다. 나중의 seal은 과거 반환 기준점을 바꾸지 않는다. `code-evidence read`는 목록·이유·해시를 제공하고 `--path`는 실제 hunk를 제공한다. 참조 형식이나 해시 일치는 의미 검수를 대신하지 않는다. 누락 before나 외부 동시 편집의 작성자를 현재 작업 트리로 추정하지 않는다.
 

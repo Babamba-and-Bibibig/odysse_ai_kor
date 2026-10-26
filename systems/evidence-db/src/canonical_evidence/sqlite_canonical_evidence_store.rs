@@ -4,6 +4,7 @@
 //! exact v1 schema or opened only after its v1 application identity and schema are verified.
 
 use super::lock_diagnostics::{self, LockDiagnostics};
+use ody_application::services::canonical_evidence_service::CanonicalCycleSnapshot;
 
 use std::collections::HashSet;
 use std::fs::OpenOptions;
@@ -29,6 +30,17 @@ use ody_domain::canonical_evidence::{
 const APPLICATION_ID: i64 = 0x5841_5631;
 const USER_VERSION: i64 = 1;
 const RELATED_REFS_MAGIC: &[u8; 4] = b"XRR1";
+
+#[cfg(test)]
+thread_local! {
+    static CASE4_READ_PASSES: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+#[cfg(test)]
+mod case4_snapshot_tests;
+
+#[cfg(test)]
+pub(super) mod case6_commit_tests;
 
 const CYCLE_HEADS_SCHEMA_V1: &str = "
     CREATE TABLE cycle_heads (
@@ -306,7 +318,26 @@ impl SqliteCanonicalEvidenceStore {
     /// non-regular file, cannot be opened read-only, or does not have the exact v1 identity,
     /// schema, and replay-valid cycle contents.
     pub fn open_read_only(path: impl AsRef<Path>) -> CanonicalStoreResult<Self> {
-        let path = path.as_ref();
+        Self::open_read_only_snapshot(path.as_ref(), None).map(|(store, _)| store)
+    }
+
+    /// Opens and validates the whole database once, retaining the selected immutable snapshot.
+    /// Every call opens a fresh read-only connection and preserves rejection of corrupt siblings.
+    pub fn load_snapshot(
+        path: impl AsRef<Path>,
+        cycle_id: &str,
+    ) -> CanonicalStoreResult<CanonicalCycleSnapshot> {
+        if cycle_id.trim().is_empty() || cycle_id.contains('\0') {
+            return Err(integrity_error("cycle_id는 비어 있지 않고 NUL을 포함하지 않아야 합니다"));
+        }
+        let (_, snapshot) = Self::open_read_only_snapshot(path.as_ref(), Some(cycle_id))?;
+        snapshot.ok_or_else(|| integrity_error("선택한 정식 스냅샷이 보존되지 않았습니다"))
+    }
+
+    fn open_read_only_snapshot(
+        path: &Path,
+        selected: Option<&str>,
+    ) -> CanonicalStoreResult<(Self, Option<CanonicalCycleSnapshot>)> {
         let metadata = std::fs::symlink_metadata(path).map_err(|error| {
             storage_error(format!(
                 "{}의 읽기 전용 정식 근거 파일을 사용할 수 없습니다: {error}",
@@ -333,8 +364,8 @@ impl SqliteCanonicalEvidenceStore {
         configure_connection(&connection)?;
         configure_query_only(&connection)?;
         validate_schema(&connection)?;
-        validate_all_cycles_snapshot(&mut connection)?;
-        Ok(Self { connection: Mutex::new(connection), diagnostics })
+        let snapshot = validate_all_cycles_retaining(&mut connection, selected)?;
+        Ok((Self { connection: Mutex::new(connection), diagnostics }, snapshot))
     }
 
     /// Reads every exact cycle identity stored in this database in lexical order.
@@ -375,50 +406,76 @@ impl CanonicalEvidenceStore for SqliteCanonicalEvidenceStore {
         &self,
         command: &CanonicalSourceCommit,
     ) -> CanonicalStoreResult<CanonicalCommitReceipt> {
+        let cycle_id = command.source().cycle_id();
+        let record_id = command.source().record_id();
+        let _diagnostic = self.diagnostics.enter("commit", Some(cycle_id), Some(record_id));
+        // Own one exact database image, then release BOTH SQLite and the connection mutex.
+        // Source decoding and business validation must not serialize unrelated writers.
+        let snapshot = {
+            let mut connection = self.connection()?;
+            lock_diagnostics::phase("begin_deferred", &connection, None);
+            let transaction =
+                connection.transaction_with_behavior(TransactionBehavior::Deferred).map_err(
+                    |error| sqlite_storage_error("커밋 준비를 시작할 수 없습니다", error),
+                )?;
+            let snapshot = capture_cycle_from(&transaction, cycle_id)?;
+            transaction.commit().map_err(|error| {
+                sqlite_storage_error("커밋 준비 읽기를 마칠 수 없습니다", error)
+            })?;
+            lock_diagnostics::phase("decode_and_validate_cycle", &connection, Some(cycle_id));
+            snapshot
+        };
+        let prepared = prepare_commit(command, &snapshot);
+        #[cfg(test)]
+        case6_commit_tests::after_preparation();
+
         let mut connection = self.connection()?;
-        let _diagnostic = self.diagnostics.enter(
-            "commit",
-            Some(command.source().cycle_id()),
-            Some(command.source().record_id()),
-        );
         lock_diagnostics::phase("begin_immediate", &connection, None);
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|error| sqlite_storage_error("정식 트랜잭션을 시작할 수 없습니다", error))?;
+        #[cfg(test)]
+        lock_diagnostics::phase("case6_write_acquired", &transaction, None);
 
-        let cycle_id = command.source().cycle_id();
-        let record_id = command.source().record_id();
-
-        let existing = read_source_from(&transaction, cycle_id, record_id)?;
-        let validated_cycle = read_cycle_from(&transaction, cycle_id)?;
-        if let Some(stored) = existing {
-            if !stored.matches_commit(command) {
-                return Err(CanonicalStoreError::new(
-                    CanonicalStoreErrorKind::ConflictingReplay,
-                    format!(
-                        "싸이클 {cycle_id:?}의 기록 {record_id:?}에 이미 다른 불변 내용이 있습니다"
-                    ),
+        // The final proof uses every persisted column, not just order/state or stored hashes.
+        // This also catches same-head edits made between capture and write-lock acquisition.
+        let current = capture_cycle_from(&transaction, cycle_id)?;
+        let current_head = current.head;
+        if current != snapshot {
+            let rolled_back = transaction.execute_batch("ROLLBACK").is_ok();
+            let ended = transaction.is_autocommit();
+            drop(transaction);
+            if !rolled_back || !ended {
+                return Err(storage_error(
+                    "변경된 이전 기록을 검증하기 전에 트랜잭션 종료를 확인하지 못했습니다",
                 ));
             }
-            return Ok(CanonicalCommitReceipt::new(
-                CommitDisposition::AlreadyPresent,
-                stored.order(),
-                stored.source().envelope_hash(),
-                stored.after_state(),
-            ));
+            let no_commit = rolled_back
+                && ended
+                && source_absent_and_head_unchanged(
+                    &mut connection,
+                    cycle_id,
+                    record_id,
+                    current_head,
+                )
+                .unwrap_or(false);
+            lock_diagnostics::phase("decode_and_validate_cycle", &connection, Some(cycle_id));
+            drop(connection);
+            // A competing exact replay is still idempotent. Validate its captured image only
+            // after releasing the write transaction; never retry the append automatically.
+            let records = validate_cycle_snapshot(cycle_id, current)?;
+            if let Some(stored) = records.iter().find(|r| r.source().record_id() == record_id) {
+                return replay_receipt(stored, command);
+            }
+            let error = head_conflict(command, current_head, "커밋 준비 중 정식 이전 기록이 변경됐습니다");
+            return Err(if no_commit {
+                error.with_commit_effect(CanonicalCommitEffect::ConfirmedNoCommit)
+            } else {
+                error
+            });
         }
-        validate_pending_control_gate(&validated_cycle, command)?;
-        if matches!(command.action(), Some(PersistedCycleAction::DelegatedDispatch(action))
-            if action.boundary().phase() == ody_domain::canonical_delegation::DelegatedDispatchPhase::PreToolUse)
-        {
-            ody_application::services::delegated_lifecycle_service::initial_review::validate_pre_authority(command.source(), &validated_cycle, false)
-                .map_err(|error| integrity_error(format!("새 위임 Pre에 지시 권한이 없습니다: {error}")))?;
-        }
-
-        validate_related_sources(&transaction, command.source())?;
-        let current_head = read_head_from(&transaction, cycle_id)?;
-        let next_order = match next_order_for(command, current_head) {
-            Ok(order) => order,
+        let receipt = match prepared {
+            Ok(receipt) => receipt,
             Err(error) => {
                 let rolled_back = transaction.execute_batch("ROLLBACK").is_ok();
                 let ended = transaction.is_autocommit();
@@ -432,13 +489,22 @@ impl CanonicalEvidenceStore for SqliteCanonicalEvidenceStore {
                         current_head,
                     )
                     .unwrap_or(false);
-                return Err(if no_commit {
+                return Err(if no_commit && error.kind() == CanonicalStoreErrorKind::StaleHead {
                     error.with_commit_effect(CanonicalCommitEffect::ConfirmedNoCommit)
                 } else {
                     error
                 });
             }
         };
+        if receipt.disposition() == CommitDisposition::AlreadyPresent {
+            return Ok(receipt);
+        }
+        // Removing full post-write replay relies on these exact append-only definitions.
+        // Do not run whole-database quick_check or history validation in the write section.
+        read_store_identity(&transaction)?;
+        validate_schema_objects(&transaction)?;
+        validate_related_sources(&transaction, command.source())?;
+        let next_order = receipt.order();
         lock_diagnostics::phase("write_head_and_source", &transaction, None);
         write_head(&transaction, command, current_head, next_order)?;
         insert_source(&transaction, command, next_order)?;
@@ -459,13 +525,6 @@ impl CanonicalEvidenceStore for SqliteCanonicalEvidenceStore {
                 "정식 싸이클 최신 상태가 트랜잭션 재조회와 정확히 일치하지 않습니다",
             ));
         }
-        let validated_cycle = read_cycle_from(&transaction, cycle_id)?;
-        if validated_cycle.last().map(StoredCanonicalSource::order) != Some(next_order) {
-            return Err(integrity_error(
-                "새 정식 원문이 트랜잭션 싸이클 재조회의 마지막 기록이 아닙니다",
-            ));
-        }
-
         lock_diagnostics::phase("commit", &transaction, None);
         if let Err(error) = transaction.execute_batch("COMMIT") {
             let failure = sqlite_storage_error("정식 트랜잭션을 확정할 수 없습니다", error);
@@ -488,12 +547,9 @@ impl CanonicalEvidenceStore for SqliteCanonicalEvidenceStore {
             });
         }
         drop(transaction);
-        Ok(CanonicalCommitReceipt::new(
-            CommitDisposition::Appended,
-            next_order,
-            command.source().envelope_hash(),
-            command.after_state(),
-        ))
+        #[cfg(test)]
+        lock_diagnostics::phase("case6_write_released", &connection, None);
+        Ok(receipt)
     }
 
     fn read_source(
@@ -830,10 +886,16 @@ fn next_order_for(
                 .and_then(NonZeroU64::new)
                 .ok_or_else(|| integrity_error("싸이클별 정식 순번 범위 초과"))
         }
-        Some(_) => Err(stale_head_error(
-            "예상 싸이클별 순번 또는 이전 상태 지문이 확정된 최신 상태와 다릅니다",
-        )),
+        Some(head) => Err(head_conflict(command, Some(head),
+            "예상 싸이클별 순번 또는 이전 상태 지문이 확정된 최신 상태와 다릅니다")),
     }
+}
+
+fn head_conflict(command: &CanonicalSourceCommit, head: Option<CanonicalCycleHead>, detail: &str) -> CanonicalStoreError {
+    stale_head_error(format!("{detail}; source={}; expected_order={}; expected_state={}; observed_order={}; observed_state={}",
+        command.source().record_id(), command.expected_previous_order(), command.before_state().digest(),
+        head.map_or(0, |h| h.last_order().get()),
+        head.map_or_else(|| "absent".to_owned(), |h| h.state().digest().to_string())))
 }
 
 fn write_head(
@@ -984,7 +1046,7 @@ fn validate_pending_control_gate(
                     compact_pending = false;
                     interruption_pending = Some(record.source().record_id());
                 }
-                PersistedControlKind::VerificationExecution | PersistedControlKind::CodeChangeEvidence
+                PersistedControlKind::VerificationExecution | PersistedControlKind::VerificationInputReview | PersistedControlKind::CodeChangeEvidence
                 | PersistedControlKind::CycleAuthority
                 | PersistedControlKind::UserContinuation
                 | PersistedControlKind::RootTurnRecovery
@@ -1170,15 +1232,105 @@ fn read_source_from(
     raw.map(stored_source_from_raw).transpose()
 }
 
+#[derive(PartialEq, Eq)]
 struct RawCycleSnapshot {
     rows: Vec<RawStoredSource>,
     head: Option<CanonicalCycleHead>,
+}
+
+fn replay_receipt(
+    stored: &StoredCanonicalSource,
+    command: &CanonicalSourceCommit,
+) -> CanonicalStoreResult<CanonicalCommitReceipt> {
+    if !stored.matches_commit(command) {
+        return Err(CanonicalStoreError::new(
+            CanonicalStoreErrorKind::ConflictingReplay,
+            format!(
+                "기록 {:?}(싸이클 {:?})에 이미 다른 불변 내용이 있습니다",
+                command.source().record_id(),
+                command.source().cycle_id()
+            ),
+        ));
+    }
+    Ok(CanonicalCommitReceipt::new(
+        CommitDisposition::AlreadyPresent,
+        stored.order(),
+        stored.source().envelope_hash(),
+        stored.after_state(),
+    ))
+}
+
+/// Pure preparation over owned raw bytes. The result is usable only with this exact snapshot.
+fn prepare_commit(
+    command: &CanonicalSourceCommit,
+    snapshot: &RawCycleSnapshot,
+) -> CanonicalStoreResult<CanonicalCommitReceipt> {
+    let cycle_id = command.source().cycle_id();
+    let mut records = snapshot
+        .rows
+        .iter()
+        .cloned()
+        .map(stored_source_from_raw)
+        .collect::<CanonicalStoreResult<Vec<_>>>()?;
+    let recorded_head = records.last().map(|r| CanonicalCycleHead::new(r.order(), r.after_state()));
+    if snapshot.head != recorded_head {
+        return Err(integrity_error("준비한 싸이클의 최신 상태가 저장된 마지막 원문과 다릅니다"));
+    }
+    if let Some(stored) =
+        records.iter().find(|r| r.source().record_id() == command.source().record_id())
+    {
+        validate_ordered_cycle(cycle_id, &records, snapshot.head)?;
+        return replay_receipt(stored, command);
+    }
+    let append = (|| {
+        validate_pending_control_gate(&records, command)?;
+        if matches!(command.action(), Some(PersistedCycleAction::DelegatedDispatch(action))
+            if action.boundary().phase() == ody_domain::canonical_delegation::DelegatedDispatchPhase::PreToolUse)
+        {
+            ody_application::services::delegated_lifecycle_service::initial_review::validate_pre_authority(command.source(), &records, false)
+                .map_err(|error| integrity_error(format!("새 위임 Pre에 지시 권한이 없습니다: {error}")))?;
+        }
+        for related in command.source().related_source_record_ids() {
+            if !records.iter().any(|r| r.source().record_id() == related) {
+                return Err(CanonicalStoreError::new(
+                    CanonicalStoreErrorKind::MissingRelatedSource,
+                    format!(
+                        "관련 원문 기록 {related:?}가 싸이클 {cycle_id:?}에 없습니다"
+                    ),
+                ));
+            }
+        }
+        next_order_for(command, snapshot.head)
+    })();
+    let mut head = snapshot.head;
+    if let Ok(order) = append {
+        records.push(StoredCanonicalSource::new(
+            order,
+            command.source().clone(),
+            command.before_state(),
+            command.after_state(),
+            command.action().cloned(),
+        ));
+        head = Some(CanonicalCycleHead::new(order, command.after_state()));
+    }
+    // Validate the complete proposed history once, including the new transition and its exact
+    // earlier prefix. Even a rejected proposal must not conceal corrupt existing history.
+    validate_ordered_cycle(cycle_id, &records, head)?;
+    let order = append?;
+    Ok(CanonicalCommitReceipt::new(
+        CommitDisposition::Appended,
+        order,
+        command.source().envelope_hash(),
+        command.after_state(),
+    ))
 }
 
 fn capture_cycle_from(
     connection: &Connection,
     cycle_id: &str,
 ) -> CanonicalStoreResult<RawCycleSnapshot> {
+    #[cfg(test)]
+    CASE4_READ_PASSES.with(|count| { let (reads, validations) = count.get(); count.set((reads + 1, validations)); });
     lock_diagnostics::phase("read_rows", connection, Some(cycle_id));
     let mut statement = connection
         .prepare(READ_CYCLE_SQL)
@@ -1204,15 +1356,6 @@ fn validate_cycle_snapshot(
     Ok(records)
 }
 
-fn read_cycle_from(
-    connection: &Connection,
-    cycle_id: &str,
-) -> CanonicalStoreResult<Vec<StoredCanonicalSource>> {
-    let snapshot = capture_cycle_from(connection, cycle_id)?;
-    lock_diagnostics::phase("decode_and_validate_cycle", connection, Some(cycle_id));
-    validate_cycle_snapshot(cycle_id, snapshot)
-}
-
 fn read_cycle_ids_from(connection: &Connection) -> CanonicalStoreResult<Vec<String>> {
     let mut statement = connection
         .prepare(
@@ -1231,6 +1374,13 @@ fn read_cycle_ids_from(connection: &Connection) -> CanonicalStoreResult<Vec<Stri
 }
 
 fn validate_all_cycles_snapshot(connection: &mut Connection) -> CanonicalStoreResult<()> {
+    validate_all_cycles_retaining(connection, None).map(|_| ())
+}
+
+fn validate_all_cycles_retaining(
+    connection: &mut Connection,
+    selected: Option<&str>,
+) -> CanonicalStoreResult<Option<CanonicalCycleSnapshot>> {
     lock_diagnostics::phase("begin_deferred", connection, None);
     let transaction =
         connection.transaction_with_behavior(TransactionBehavior::Deferred).map_err(|error| {
@@ -1247,10 +1397,32 @@ fn validate_all_cycles_snapshot(connection: &mut Connection) -> CanonicalStoreRe
         sqlite_storage_error("정식 검증 트랜잭션을 확정할 수 없습니다", error)
     })?;
     lock_diagnostics::phase("decode_and_validate_cycle", connection, None);
+    let mut retained = None;
     for (cycle_id, snapshot) in snapshots {
-        validate_cycle_snapshot(&cycle_id, snapshot)?;
+        if selected == Some(cycle_id.as_str()) {
+            let RawCycleSnapshot { rows, head } = snapshot;
+            let records = rows.into_iter().map(stored_source_from_raw)
+                .collect::<CanonicalStoreResult<Vec<_>>>()?;
+            // Keep storage-specific historical gates before application lineage validation.
+            // The application produces the state; callers cannot supply a trusted-state flag.
+            validate_ordered_rows(&cycle_id, &records, head)?;
+            let snapshot = CanonicalCycleSnapshot::replay(records).map_err(|error| {
+                integrity_error(format!("저장된 정식 원문 계보가 올바르지 않습니다: {error}"))
+            })?;
+            if !snapshot.records().is_empty() {
+                validate_final_cycle_head(head, snapshot.records(), snapshot.state())?;
+            }
+            retained = Some(snapshot);
+        } else {
+            validate_cycle_snapshot(&cycle_id, snapshot)?;
+        }
     }
-    Ok(())
+    if selected.is_some() && retained.is_none() {
+        retained = Some(CanonicalCycleSnapshot::replay(Vec::new()).map_err(|error| {
+            integrity_error(format!("빈 정식 스냅샷을 재생할 수 없습니다: {error}"))
+        })?);
+    }
+    Ok(retained)
 }
 
 fn read_head_from(
@@ -1280,11 +1452,28 @@ fn validate_ordered_cycle(
     records: &[StoredCanonicalSource],
     head: Option<CanonicalCycleHead>,
 ) -> CanonicalStoreResult<()> {
+    let state = validate_ordered_rows(cycle_id, records, head)?;
+    if records.is_empty() {
+        return Ok(());
+    }
+    StoredCanonicalSource::validate_ordered_lineage(records).map_err(|error| {
+        integrity_error(format!("저장된 정식 원문 계보가 올바르지 않습니다: {error}"))
+    })?;
+    validate_final_cycle_head(head, records, state)
+}
+
+fn validate_ordered_rows(
+    cycle_id: &str,
+    records: &[StoredCanonicalSource],
+    head: Option<CanonicalCycleHead>,
+) -> CanonicalStoreResult<CycleState> {
+    #[cfg(test)]
+    CASE4_READ_PASSES.with(|count| { let (reads, validations) = count.get(); count.set((reads, validations + 1)); });
     if records.is_empty() {
         if head.is_some() {
             return Err(integrity_error("정식 원문 행 없이 싸이클 최신 상태가 존재합니다"));
         }
-        return Ok(());
+        return Ok(CycleState::start());
     }
 
     let mut expected_order = 1_u64;
@@ -1372,10 +1561,7 @@ fn validate_ordered_cycle(
             .ok_or_else(|| integrity_error("정식 싸이클 읽기 순번 범위 초과"))?;
         state = next_state;
     }
-    StoredCanonicalSource::validate_ordered_lineage(records).map_err(|error| {
-        integrity_error(format!("저장된 정식 원문 계보가 올바르지 않습니다: {error}"))
-    })?;
-    validate_final_cycle_head(head, records, state)
+    Ok(state)
 }
 
 fn validate_final_cycle_head(
@@ -1422,7 +1608,7 @@ fn validate_head_source(
     Ok(())
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct RawStoredSource {
     cycle_id: String,
     record_id: String,
@@ -1666,7 +1852,7 @@ fn source_kind_from_stored(
             Some(PersistedCycleAction::Control(control))
                 if matches!(
                     control.kind(),
-                    PersistedControlKind::VerificationExecution | PersistedControlKind::CodeChangeEvidence
+                    PersistedControlKind::VerificationExecution | PersistedControlKind::VerificationInputReview | PersistedControlKind::CodeChangeEvidence
                         | PersistedControlKind::CycleAuthority
                         | PersistedControlKind::PreCompact
                         | PersistedControlKind::PostCompact
@@ -2041,3 +2227,7 @@ mod tests {
         assert_eq!(fs::read_dir(diagnostics.join("active")).unwrap().count(), 0);
     }
 }
+
+#[cfg(test)]
+#[path = "sqlite_canonical_evidence_store/case8_head_tests.rs"]
+mod case8_head_tests;

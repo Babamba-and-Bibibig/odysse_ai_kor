@@ -28,7 +28,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
 pub(crate) fn is_command(args: &[String]) -> bool {
     args.get(1).is_some_and(|s| s == "verification")
-        && matches!(args.get(2).map(String::as_str), Some("prepare" | "run" | "status" | "result"))
+        && matches!(args.get(2).map(String::as_str), Some("prepare" | "run" | "status" | "result" | "review-inputs"))
 }
 
 pub(crate) fn matches_scope(args: &[String], root: &Path, injection: Option<&str>) -> bool {
@@ -71,7 +71,7 @@ fn directory(root: &Path, relative: &Path) -> Result<()> {
 }
 
 pub(crate) fn run(args: &[String]) -> Result<()> {
-    let action = args.first().ok_or("prepare, run, status 또는 result가 필요합니다")?;
+    let action = args.first().ok_or("prepare, run, status, result 또는 review-inputs가 필요합니다")?;
     let options = CliOptions::parse(&args[1..])?;
     options.ensure_only(&[
         "repo-root",
@@ -95,10 +95,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         return Err("잘못된 싸이클 신원입니다".into());
     }
     let database = root.join(".xavi/cycles").join(cycle).join("canonical.sqlite3");
-    let reader = CanonicalEvidenceService::new(
-        CanonicalEvidenceStoreFactory::new().open_read_only(&database)?,
-    );
-    let snapshot = reader.read_cycle_snapshot(cycle)?;
+    let snapshot = CanonicalEvidenceStoreFactory::new().load_snapshot(&database, cycle)?;
     let records = snapshot.records();
     let authority = ControlBoundaryService::recovery_authority_from_snapshot(records)?;
     if Path::new(authority.repository_root()) != project {
@@ -144,10 +141,43 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         return Ok(());
     }
     let definition = managed::definition(&injection)?.ok_or("지시가 v2를 선택하지 않았습니다")?;
+    if action == "review-inputs" {
+        options.ensure_only(&["repo-root", "injection-record-id", "input-json"])?;
+        let notification = |id: &str| -> Result<Option<serde_json::Value>> {
+            if managed::input_review::original_returned(injection_id, records) { return Ok(None); }
+            let view = DelegatedLifecycleService::project_snapshot(records, snapshot.state())?;
+            Ok(if view.awaiting_final_return() && view.injection() == Some(&injection) {
+                view.runtime_agent_id().map(|target| json!({"tool":"followup_task","target":target,
+                    "message":managed::input_review::notice_message(id)}))
+            } else { None })
+        };
+        if let Some(request) = options.value("input-json") {
+            let writer = CanonicalEvidenceService::new(
+                CanonicalEvidenceStoreFactory::new().open_existing(&database)?,
+            );
+            let id = managed::input_review::append(&writer, records, snapshot.state(), &injection,
+                request, &timestamp()?)?;
+            let notice = notification(&id)?;
+            println!("{}", json!({"review_record_id":id,"execution_authorized":false,"notify_current_worker":notice}));
+        } else {
+            let mut review = managed::input_review::view(&injection, records)?;
+            let notice = if review["assignment_returned"] == false {
+                review["last_review_record_id"].as_str().map(notification).transpose()?.flatten()
+            } else { None };
+            review["notify_current_worker"] = json!(notice);
+            println!("{review}");
+        }
+        return Ok(());
+    }
     if action == "result" {
         options.ensure_only(&["repo-root", "injection-record-id", "scope", "limitations"])?;
         let scope = options.required_non_blank("scope")?;
         let limitations = options.required_non_blank("limitations")?;
+        let review = managed::input_review::view(&injection, records)?;
+        if review["state"] == "awaiting-input-review" {
+            println!("{}", json!({"input_review":review,"result_sealed":false}));
+            return Ok(());
+        }
         for receipt in records.iter().filter(|r| execution::is_record(r)).map(execution::decode) {
             let receipt = receipt?;
             if receipt.injection_record_id != injection_id {
@@ -173,7 +203,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
             let writer = CanonicalEvidenceService::new(
                 CanonicalEvidenceStoreFactory::new().open_existing(&database)?,
             );
-            execution::append(
+            let seal = execution::append_checked(
                 &writer,
                 records,
                 snapshot.state(),
@@ -182,9 +212,24 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
                 execution::RESULT_CHECK,
                 Event::Sealed { after },
                 &timestamp()?,
-            )?;
+            );
+            if let Err(error) = seal {
+                let latest = CanonicalEvidenceStoreFactory::new().load_snapshot(&database, cycle)?;
+                let review = managed::input_review::view(&injection, latest.records())?;
+                if (error.confirmed_head_conflict() || matches!(error, execution::AppendError::Validation(_)))
+                    && review["state"] == "awaiting-input-review" {
+                    println!("{}", json!({"input_review":review,"result_sealed":false}));
+                    return Ok(());
+                }
+                return Err(error.into());
+            }
         }
-        let latest = reader.read_cycle_snapshot(cycle)?;
+        let latest = CanonicalEvidenceStoreFactory::new().load_snapshot(&database, cycle)?;
+        let review = managed::input_review::view(&injection, latest.records())?;
+        if review["state"] == "awaiting-input-review" {
+            println!("{}", json!({"input_review":review,"result_available":false}));
+            return Ok(());
+        }
         println!(
             "{}",
             managed::result(
@@ -204,6 +249,11 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
     // A retransmission is a query, including after the actor or attempt has changed.
     if let Some(existing) = execution::status(records, &id)? {
         println!("{}", execution::view(&existing));
+        return Ok(());
+    }
+    let review = managed::input_review::view(&injection, records)?;
+    if review["state"] == "awaiting-input-review" {
+        println!("{}", json!({"input_review":review,"reservation_committed":false,"execution_started":false}));
         return Ok(());
     }
     let binding = DelegatedLifecycleService::executing_code_binding(records, injection_id)?;
@@ -251,7 +301,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
     let writer = CanonicalEvidenceService::new(
         CanonicalEvidenceStoreFactory::new().open_existing(&database)?,
     );
-    let claim = execution::append(
+    let claim = execution::append_checked(
         &writer,
         records,
         snapshot.state(),
@@ -264,38 +314,39 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
     match claim {
         Ok(true) => {}
         result => {
-            let latest = reader.read_cycle_snapshot(cycle)?;
+            let latest = CanonicalEvidenceStoreFactory::new().load_snapshot(&database, cycle)?;
             if let Some(existing) = execution::status(latest.records(), &id)? {
                 println!("{}", execution::view(&existing));
                 return Ok(());
             }
-            return Err(result
-                .err()
-                .unwrap_or_else(|| "시작 예약이 새로 커밋되지 않았습니다".into())
-                .into());
+            let review = managed::input_review::view(&injection, latest.records())?;
+            let error = result.err().unwrap_or_else(|| execution::AppendError::Validation(
+                "시작 예약이 새로 커밋되지 않았습니다".into()));
+            if error.confirmed_head_conflict()
+                || matches!(error, execution::AppendError::Validation(_)) && review["state"] == "awaiting-input-review" {
+                println!("{}", json!({"state":"reservation-not-committed", "input_review":review,
+                    "reservation_committed":false,"execution_started":false,"error":error.to_string(),
+                    "instruction":"현재 입력·상태를 검토한 뒤 같은 작업에서 이 미예약 검사만 다시 요청하세요. 이번 저장 경합을 이유로 완료한 검사를 재실행하거나 새 시도를 만들지 마세요."}));
+                return Ok(());
+            }
+            return Err(error.into());
         }
     }
     // Retry a fact append only against a freshly verified canonical head; never retry spawn.
     let record = |event: Event| -> Result<()> {
-        let mut last = None;
         let captured = timestamp()?;
-        for _ in 0..2 {
-            let fresh = reader.read_cycle_snapshot(cycle)?;
-            match execution::append(
+        let fresh = CanonicalEvidenceStoreFactory::new().load_snapshot(&database, cycle)?;
+        execution::append_checked(
                 &writer,
                 fresh.records(),
                 fresh.state(),
                 owner,
                 binding,
                 check_id,
-                event.clone(),
+                event,
                 &captured,
-            ) {
-                Ok(_) => return Ok(()),
-                Err(e) => last = Some(e),
-            }
-        }
-        Err(last.unwrap().into())
+            )?;
+        Ok(())
     };
     let paths = execution::output_names(check_id).map(|name| {
         format!(".xavi/validation/{cycle}/stage8-attempt{}/{name}", injection.attempt().sequence())
@@ -361,7 +412,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         );
         return Err(error);
     }
-    let latest = reader.read_cycle_snapshot(cycle)?;
+    let latest = CanonicalEvidenceStoreFactory::new().load_snapshot(&database, cycle)?;
     println!(
         "{}",
         json!({"run":execution::status(latest.records(), &id)?.as_ref().map(execution::view),

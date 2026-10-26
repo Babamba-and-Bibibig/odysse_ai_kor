@@ -149,7 +149,7 @@ pub(super) fn after_release(
     input: &CodexHookInput,
     response: CodexHookResponse,
 ) -> EntryResult<CodexHookResponse> {
-    let records = open_evidence_read_only(database)?.read_cycle(root.cycle_id)?;
+    let records = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(database, root.cycle_id)?.into_records();
     let Some(pending) = latest_pending(root, &records)? else { return Ok(response) };
     if input.stop().is_none()
         || input.observed_runtime_agent_id().is_some()

@@ -7,7 +7,7 @@ use ody_application::ports::canonical_evidence_store::{
 };
 use ody_application::ports::project_history_store::ProjectHistoryReader;
 use ody_application::services::canonical_evidence_service::{
-    CanonicalEvidenceService, CanonicalPrefixReadService,
+    CanonicalPrefixReadService,
 };
 use ody_application::services::close_lifecycle_service::CloseLifecycleService;
 use ody_application::services::control_boundary_service::{
@@ -197,10 +197,7 @@ pub(crate) fn classify_recovery_plan(facts: &RecoveryPlanFacts<'_>) -> RecoveryP
 pub(crate) fn plan_cross_session_recovery(
     input: &RecoveryPlanningInput<'_>,
 ) -> EntryResult<RecoveryPlan> {
-    let canonical = CanonicalEvidenceService::new(
-        CanonicalEvidenceStoreFactory::new().open_read_only(input.canonical_database)?,
-    )
-    .read_cycle_snapshot(input.logical_cycle_id)?;
+    let canonical = CanonicalEvidenceStoreFactory::new().load_snapshot(input.canonical_database, input.logical_cycle_id)?;
     let contract = NextOperationService::project_snapshot(input.logical_cycle_id, &canonical)?;
 
     let history_path = resolve_history_path(input.bootstrap_root)?;
@@ -313,10 +310,7 @@ pub(crate) fn persist_detected_cross_session_continuation(
         return Err("정식 계속 진행 대상이 정형 수신과 다릅니다".into());
     }
 
-    let canonical = CanonicalEvidenceService::new(
-        CanonicalEvidenceStoreFactory::new().open_read_only(input.canonical_database)?,
-    )
-    .read_cycle_snapshot(input.logical_cycle_id)?;
+    let canonical = CanonicalEvidenceStoreFactory::new().load_snapshot(input.canonical_database, input.logical_cycle_id)?;
     let records = canonical.records();
     let destination_index = usize::try_from(input.destination_receipt.order().get() - 1)?;
     let stored_destination = records

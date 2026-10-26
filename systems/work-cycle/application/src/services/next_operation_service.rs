@@ -51,6 +51,7 @@ impl NextOperationService {
         cycle_id: &str,
         snapshot: &CanonicalCycleSnapshot,
     ) -> Result<NextOperationContract, NextOperationServiceError> {
+        let _frame = super::delegated_lifecycle_service::DelegatedValidationMemoFrame::enter(snapshot.records());
         let mut contract = resolver::resolve(cycle_id, snapshot)?;
         if contract.operation() == Some(NextOperation::FinalClose)
             || matches!(snapshot.state().view(), ody_domain::canonical_cycle::CycleStateView::FinalClose)

@@ -55,12 +55,24 @@ impl ProgressReport {
 }
 
 impl ActivityTrace {
+    #[cfg(test)]
     pub(in crate::codex_hook_entrypoint) fn prepare_progress_report(
         &self,
         input: &CodexHookInput,
         response: &CodexHookResponse,
         replayed: Option<bool>,
         now: u128,
+    ) -> EntryResult<Option<ProgressReport>> {
+        self.prepare_progress_report_in_phase(input, response, replayed, now, &mut HookReadPhase::default())
+    }
+
+    pub(in crate::codex_hook_entrypoint) fn prepare_progress_report_in_phase(
+        &self,
+        input: &CodexHookInput,
+        response: &CodexHookResponse,
+        replayed: Option<bool>,
+        now: u128,
+        reads: &mut HookReadPhase,
     ) -> EntryResult<Option<ProgressReport>> {
         if self.role != CanonicalRole::Orchestra
             || input.observed_runtime_agent_id().is_some()
@@ -118,7 +130,7 @@ impl ActivityTrace {
         // Routing may have advanced/closed the cycle since ActivityTrace was resolved.
         // A closeout owner can differ from the canonical execution turn. Validate its
         // reporting scope independently, without promoting scope-only observations.
-        let snapshot = open_evidence_read_only(&self.database)?.read_cycle_snapshot(&self.cycle)?;
+        let snapshot = reads.snapshot(&self.database, &self.cycle)?;
         if snapshot.state().is_terminal() { return Ok(None); }
         let bootstrap = self.path.parent().and_then(Path::parent)
             .ok_or("진행 보고 추적에 BootstrapRoot가 없습니다")?;

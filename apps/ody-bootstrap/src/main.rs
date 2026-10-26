@@ -13,6 +13,9 @@ mod project_profile_entrypoint;
 mod project_report_entrypoint;
 mod short_term_memory_entrypoint;
 mod verification_entrypoint;
+mod retained_output;
+#[path = "../../../tools/ody-assist/mod.rs"]
+mod work_assist;
 
 use std::env;
 use std::error::Error;
@@ -48,6 +51,12 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     }
     if args.first().is_some_and(|value| value == "trace") {
         return run_trace(&args[1..]);
+    }
+    if args.first().is_some_and(|value| value == "assist") {
+        return work_assist::run(&args[1..]);
+    }
+    if args.first().is_some_and(|value| value == "output") {
+        return retained_output::run(&args[1..]);
     }
     if args.first().is_some_and(|value| value == "hook") {
         return codex_hook_entrypoint::run(&args[1..], &invoked_as);
@@ -87,7 +96,7 @@ pub(crate) fn is_help_request(args: &[String]) -> bool {
     let flag = |value: &str| matches!(value, "help" | "--help" | "-h");
     match args {
         [value] => flag(value),
-        [group, value] => matches!(group.as_str(), "cycle" | "memory" | "hook" | "report" | "project" | "trace" | "project-docs" | "verification") && flag(value),
+        [group, value] => matches!(group.as_str(), "cycle" | "memory" | "hook" | "report" | "project" | "trace" | "project-docs" | "verification" | "assist" | "output") && flag(value),
         [group, command, value] => group == "memory" && matches!(command.as_str(), "save" | "list" | "read") && flag(value),
         _ => false,
     }
@@ -206,7 +215,9 @@ fn print_help() {
          \n  cycle prompt --db <path> --cycle-id <id> --snapshot-head-order <n>\
          \n    --snapshot-head-hash <64hex> --dispatch-id <id> --injection-record-id <id>\
          \n    --prompt-sha256 <64hex> --prompt-byte-length <n> [--repo-root <BootstrapRoot>] [--format reference|fields]\
-         \n    fields는 검증된 프롬프트 필드를 JSON으로 출력합니다. 기본값은 --repo-root가 있으면 파일 참조를, 없으면 정확한 바이트를 출력합니다.\
+         \n    fields는 검증된 지시 필드를 JSON으로 출력합니다. 기본 형식은 --repo-root가 있으면 파일 참조를, 없으면 정확한 원문 바이트를 출력합니다.\
+         \n  assist page|select|delegation|commands|verification|definition|diagnostic|case-append (--input-json <observed-data> | --input-stdin true) --max-bytes <total-output-budget> [--offset <UTF-8-byte-offset> --sha256 <original-hash>]\
+         \n  output read --repo-root <BootstrapRoot> --id <supplied-reference> --max-bytes <total-output-budget> [--offset <UTF-8-byte-offset> --sha256 <original-hash>]\
          \n  trace list --cycle-id <id> [--db <path>]\
          \n  trace show --cycle-id <id> --event-id <id> [--db <path>]"
     );

@@ -208,11 +208,11 @@ fn attach_one(
     let (input, metadata) = receipt_matches(row, root, installation_id, &session)?;
     let prompt = input.user_prompt().ok_or("계속 진행 수신에 입력문이 없습니다")?;
     let _lock = store.try_cycle_control_lock()?;
-    let snapshot = open_evidence_read_only(database)?.read_cycle_snapshot(root.cycle_id)?;
+    let snapshot = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(database, root.cycle_id)?;
     let records = snapshot.records();
     let state = snapshot.state();
     let Some(stage) = source_stage(state) else { return Ok(false) };
-    let authority = open_control_read_only(database)?.recovery_authority(root.cycle_id)?;
+    let authority = ControlBoundaryService::recovery_authority_from_snapshot(records)?;
     if authority.runtime_session_id() != prompt.session_id()
         || authority_source_id(records) != metadata["capture_authority_source_id"].as_str()
     {
@@ -284,7 +284,7 @@ pub(super) fn attach_pending(
     if !Path::new(root.bootstrap_root).join(".xavi/development_trace.sqlite3").exists() {
         return Ok(None);
     }
-    let records = open_evidence_read_only(database)?.read_cycle(root.cycle_id)?;
+    let records = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(database, root.cycle_id)?.into_records();
     let reader = raw_reader(root)?;
     let latest_connected = records.iter().rev().find(|record| {
         matches!(record.action(), Some(PersistedCycleAction::Control(action))
@@ -302,7 +302,7 @@ pub(super) fn attach_pending(
     let store = BashAdmissionStore::new(root.bootstrap_root, root.cycle_id)?;
     if let Some(record) = latest_connected {
         let _lock = store.try_cycle_control_lock()?;
-        let current = open_evidence_read_only(database)?.read_cycle_snapshot(root.cycle_id)?;
+        let current = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(database, root.cycle_id)?;
         let suffix = resolve_effect_control_suffix(current.records(), current.state())?;
         if let Some(continuation) =
             current.records()[suffix.semantic_position()..].iter().rev().find(|row| {
@@ -366,8 +366,19 @@ pub(super) fn observe(
     authority: &RecoveryAuthority,
     installation_id: &str,
 ) -> EntryResult<CodexHookResponse> {
-    let snapshot =
-        open_evidence_read_only(context.database_path())?.read_cycle_snapshot(root.cycle_id)?;
+    let snapshot = ody_evidence_db::CanonicalEvidenceStoreFactory
+        .load_snapshot(context.database_path(), root.cycle_id)?;
+    observe_in_snapshot(input, context, root, authority, installation_id, &snapshot)
+}
+
+pub(super) fn observe_in_snapshot(
+    input: &CodexHookInput,
+    context: &ResolvedProjectHookContext,
+    root: &RootContext<'_>,
+    authority: &RecoveryAuthority,
+    installation_id: &str,
+    snapshot: &ody_application::services::canonical_evidence_service::CanonicalCycleSnapshot,
+) -> EntryResult<CodexHookResponse> {
     if snapshot.state().is_terminal()
         || authority.runtime_session_id() != input.runtime_session_id()
         || input.user_prompt().is_none_or(|prompt| prompt.has_subagent_context())
@@ -390,7 +401,8 @@ pub(super) fn observe(
     let attachment =
         attach_pending(context.database_path(), root, installation_id, input.runtime_session_id());
     let connected = attachment.is_ok()
-        && open_evidence_read_only(context.database_path())?.read_cycle(root.cycle_id)?.iter().any(
+        && ody_evidence_db::CanonicalEvidenceStoreFactory
+            .load_snapshot(context.database_path(), root.cycle_id)?.records().iter().any(
             |record| {
                 record.source().record_id() == continuation_id(root.cycle_id, input.raw())
                     && record.source().payload() == input.raw()

@@ -80,10 +80,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
     }
     let database = root.join(".xavi/cycles").join(cycle).join("canonical.sqlite3");
     // An inspection must never create a database. Mutations open for write only after authority validation.
-    let evidence = CanonicalEvidenceService::new(
-        CanonicalEvidenceStoreFactory::new().open_read_only(&database)?,
-    );
-    let snapshot = evidence.read_cycle_snapshot(cycle)?;
+    let snapshot = CanonicalEvidenceStoreFactory::new().load_snapshot(&database, cycle)?;
     let records = snapshot.records();
     if command == "read" {
         let record = records
