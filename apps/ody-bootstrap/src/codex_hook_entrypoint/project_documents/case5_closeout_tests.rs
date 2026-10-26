@@ -770,7 +770,7 @@ fn case5_closeout_actual_cli_status_finish_and_stop() -> EntryResult<()> {
         "Cargo.toml",
         "Cargo.lock",
         "starter.md",
-        "WORKFLOW.md",
+        "JOB_CYCLE_FLOW.md",
         "apps/ody-bootstrap/Cargo.toml",
         "systems/project-system/Cargo.toml",
     ] {

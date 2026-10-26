@@ -50,7 +50,7 @@ impl Workspace {
             "Cargo.toml",
             "Cargo.lock",
             "starter.md",
-            "WORKFLOW.md",
+            "JOB_CYCLE_FLOW.md",
             "apps/ody-bootstrap/Cargo.toml",
             "systems/project-system/Cargo.toml",
         ] {

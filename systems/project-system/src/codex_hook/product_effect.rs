@@ -375,6 +375,7 @@ pub(super) fn exact_management_document_path(cwd: &Path, bootstrap_root: &Path, 
         "starter.md"
             | "ender.md"
             | "AGENTS.md"
+            | "JOB_CYCLE_FLOW.md"
             | "WORKFLOW.md"
             | "ody_doc/00_base_code_structrue.md"
             | "ody_doc/01_full_implementation_plan.md"

@@ -13,7 +13,7 @@ const BOOTSTRAP_MARKER_PATHS: [&str; 6] = [
     "Cargo.toml",
     "Cargo.lock",
     "starter.md",
-    "WORKFLOW.md",
+    "JOB_CYCLE_FLOW.md",
     "apps/ody-bootstrap/Cargo.toml",
     "systems/project-system/Cargo.toml",
 ];
@@ -267,6 +267,16 @@ fn require_exact_git_top_level(path: &Path, field: &str) -> ContextResult<()> {
 }
 
 fn require_bootstrap_marker(root: &Path, relative_path: &str) -> ContextResult<()> {
+    // A code-only recipient update preserves the user's previous document name.
+    // Fall back only for absence; a present invalid current path must still fail.
+    let relative_path = if relative_path == "JOB_CYCLE_FLOW.md"
+        && matches!(fs::symlink_metadata(root.join(relative_path)), Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound)
+    {
+        "WORKFLOW.md"
+    } else {
+        relative_path
+    };
     let marker_path = root.join(relative_path);
     require_named_plain_file(&marker_path, &format!("BootstrapRoot marker {relative_path:?}"))?;
     let resolved_path = fs::canonicalize(&marker_path).map_err(|error| {

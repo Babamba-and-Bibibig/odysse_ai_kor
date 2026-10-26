@@ -1718,7 +1718,7 @@ mod tests {
             (
                 WorkspaceMode::WorkCycle,
                 &root,
-                "wc -lc starter.md 'WORKFLOW.md'",
+                "wc -lc starter.md 'JOB_CYCLE_FLOW.md'",
                 true,
             ),
             (WorkspaceMode::WorkCycle, &root, "cat ody_doc/sub_agent/test/starter.md", true),

@@ -133,9 +133,9 @@ fn case14_verification_dispatch_delivers_execution_guidance_and_preserves_replay
         let starter = include_str!("../../../../../ody_doc/sub_agent/test/starter.md");
         assert!(starter.contains("브라우저 검증이 없으면 해당 상세 문서를 읽지 않는다"));
         assert!(starter.contains("skills/ody_skills/references/browser-verification.md"));
-        for detail in ["CDP", "viewport", "고정 경로의 범위가 한정된 검증 driver 하나",
-                       "prefix_rule`은 interpreter와 정확한 driver 경로로 한정",
-                       "대기 중 및 후속 프로토콜 요청"] {
+        for detail in ["CDP", "화면 크기", "고정 경로에 범위가 제한된 검증 실행 파일 하나",
+                       "prefix_rule은 그 인터프리터와 정확한 경로로 한정",
+                       "진행 중·후속 프로토콜 요청"] {
             assert!(!cautions.contains(detail), "브라우저 검증이 없는 지시에 브라우저 상세가 포함됨: {detail}");
             assert!(!starter.contains(detail), "공통 starter에 브라우저 상세가 포함됨: {detail}");
             assert!(browser.contains(detail), "조건부 브라우저 참조에 상세가 누락됨: {detail}");

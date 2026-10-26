@@ -3019,7 +3019,7 @@ fn bootstrap_only_resolution_does_not_require_or_create_project_root() {
         "Cargo.toml",
         "Cargo.lock",
         "starter.md",
-        "WORKFLOW.md",
+        "JOB_CYCLE_FLOW.md",
         "apps/ody-bootstrap/Cargo.toml",
         "systems/project-system/Cargo.toml",
     ] {
@@ -3120,7 +3120,7 @@ fn bootstrap_owned_state_never_mutates_connected_project_root() {
         "Cargo.toml",
         "Cargo.lock",
         "starter.md",
-        "WORKFLOW.md",
+        "JOB_CYCLE_FLOW.md",
         "apps/ody-bootstrap/Cargo.toml",
         "systems/project-system/Cargo.toml",
     ] {
@@ -3720,7 +3720,7 @@ fn current_cycle_authority_reconciles_stranded_request_without_rewriting_origin(
             "Cargo.toml",
             "Cargo.lock",
             "starter.md",
-            "WORKFLOW.md",
+            "JOB_CYCLE_FLOW.md",
             "apps/ody-bootstrap/Cargo.toml",
             "systems/project-system/Cargo.toml",
         ] {
@@ -7037,7 +7037,7 @@ fn seed_recovery_fixture_with_source_executable(
         "Cargo.toml",
         "Cargo.lock",
         "starter.md",
-        "WORKFLOW.md",
+        "JOB_CYCLE_FLOW.md",
         "apps/ody-bootstrap/Cargo.toml",
         "systems/project-system/Cargo.toml",
     ] {

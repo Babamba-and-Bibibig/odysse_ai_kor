@@ -79,7 +79,7 @@ fn case1_distribution_report_starts_reuses_serves_and_stops_the_actual_worker() 
         "Cargo.toml",
         "Cargo.lock",
         "starter.md",
-        "WORKFLOW.md",
+        "JOB_CYCLE_FLOW.md",
         "apps/ody-bootstrap/Cargo.toml",
         "systems/project-system/Cargo.toml",
     ] {

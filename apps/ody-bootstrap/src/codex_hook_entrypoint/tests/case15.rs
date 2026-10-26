@@ -16,7 +16,7 @@ fn case15_root_documents_and_communication_do_not_depend_on_delegated_replay() {
     for (name, append_only) in [
         ("ody_doc/03_defects_and_cases.md", true),
         ("Case_15_plan.md", false),
-        ("WORKFLOW.md", false),
+        ("JOB_CYCLE_FLOW.md", false),
     ] {
         let patch = if append_only {
             format!("*** Begin Patch\n*** Update File: {}\n@@\n old\n+record\n*** End Patch", cases.display())

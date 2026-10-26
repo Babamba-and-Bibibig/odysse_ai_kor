@@ -13,7 +13,7 @@ fn case22_real_hook_admits_root_assistance_and_rejects_unassigned_actor_and_wron
         "Cargo.toml",
         "Cargo.lock",
         "starter.md",
-        "WORKFLOW.md",
+        "JOB_CYCLE_FLOW.md",
         "apps/ody-bootstrap/Cargo.toml",
         "systems/project-system/Cargo.toml",
     ] {

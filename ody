@@ -26,7 +26,7 @@ PROJECT_DOCS = frozenset("project/doc/" + name for name in (
 ))
 ROOT_FILES = {"ody", "start.command", ".gitignore", ".cargo/config.toml", "Cargo.toml",
               "Cargo.lock", "rustfmt.toml", "LICENSE", "THIRD_PARTY_NOTICES", "README.md",
-              "AGENTS.md", "starter.md", "ender.md", "WORKFLOW.md", MANIFEST,
+              "AGENTS.md", "starter.md", "ender.md", "WORKFLOW.md", "JOB_CYCLE_FLOW.md", MANIFEST,
               "apps/xavi-bootstrap/Cargo.toml"}
 PREFIXES = ("apps/ody-bootstrap/", "systems/", "ody_doc/", "skills/", "tools/ody-assist/")
 REPOSITORIES = {"ko": "odysse_ai_kor", "en": "odysse_ai_eng"}

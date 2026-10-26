@@ -36,7 +36,7 @@ impl ReviewRoot {
         }
         for marker in [
             "starter.md",
-            "WORKFLOW.md",
+            "JOB_CYCLE_FLOW.md",
             "Cargo.toml",
             "Cargo.lock",
             "apps/ody-bootstrap/Cargo.toml",

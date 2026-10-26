@@ -1,5 +1,159 @@
 {
-  "engine_source_commit": "0bf01cc01520007d4cb9892b1959e5e82b31ef6b",
+  "document_sources": {
+    "AGENTS.md": {
+      "kind": "host-guidance",
+      "source": "AGENTS.md"
+    },
+    "JOB_CYCLE_FLOW.md": {
+      "kind": "shared-policy",
+      "source": "작업 싸이클 10단계 지침사항.md"
+    },
+    "README.md": {
+      "kind": "onboarding",
+      "source": "README.md"
+    },
+    "ender.md": {
+      "kind": "shared-policy",
+      "source": "ender.md"
+    },
+    "ody_doc/00_base_code_structrue.md": {
+      "kind": "shared-policy",
+      "source": "ody_doc/00_base_code_structrue.md"
+    },
+    "ody_doc/01_full_implementation_plan.md": {
+      "kind": "shared-policy",
+      "source": "ody_doc/01_full_implementation_plan.md"
+    },
+    "ody_doc/02_recent_changes.md": {
+      "kind": "initial-state",
+      "source": "ody_doc/02_recent_changes.md"
+    },
+    "ody_doc/03_case_history.md": {
+      "kind": "initial-state",
+      "source": "ody_doc/03_case_history.md"
+    },
+    "ody_doc/03_defects_and_cases.md": {
+      "kind": "initial-state",
+      "source": "ody_doc/03_defects_and_cases.md"
+    },
+    "ody_doc/04_next_session_work.md": {
+      "kind": "initial-state",
+      "source": "ody_doc/04_next_session_work.md"
+    },
+    "ody_doc/05_read_before_path_that.md": {
+      "kind": "shared-policy",
+      "source": "ody_doc/05_read_before_path_that.md"
+    },
+    "ody_doc/sub_agent/code/starter.md": {
+      "kind": "shared-policy",
+      "source": "ody_doc/sub_agent/code/starter.md"
+    },
+    "ody_doc/sub_agent/correction/starter.md": {
+      "kind": "shared-policy",
+      "source": "ody_doc/sub_agent/correction/starter.md"
+    },
+    "ody_doc/sub_agent/orchestra/starter.md": {
+      "kind": "shared-policy",
+      "source": "ody_doc/sub_agent/orchestra/starter.md"
+    },
+    "ody_doc/sub_agent/planning/starter.md": {
+      "kind": "shared-policy",
+      "source": "ody_doc/sub_agent/planning/starter.md"
+    },
+    "ody_doc/sub_agent/report/starter.md": {
+      "kind": "shared-policy",
+      "source": "ody_doc/sub_agent/report/starter.md"
+    },
+    "ody_doc/sub_agent/review/starter.md": {
+      "kind": "shared-policy",
+      "source": "ody_doc/sub_agent/review/starter.md"
+    },
+    "ody_doc/sub_agent/test/starter.md": {
+      "kind": "shared-policy",
+      "source": "ody_doc/sub_agent/test/starter.md"
+    },
+    "ody_doc/verification-reuse.md": {
+      "kind": "shared-policy",
+      "source": "ody_doc/verification-reuse.md"
+    },
+    "project/doc/00_base_code_structrue.md": {
+      "kind": "shared-policy",
+      "source": "templates/project-doc/00_base_code_structrue.md"
+    },
+    "project/doc/01_full_implementation_plan.md": {
+      "kind": "shared-policy",
+      "source": "templates/project-doc/01_full_implementation_plan.md"
+    },
+    "project/doc/02_recent_changes.md": {
+      "kind": "shared-policy",
+      "source": "templates/project-doc/02_recent_changes.md"
+    },
+    "project/doc/03_case_history.md": {
+      "kind": "shared-policy",
+      "source": "templates/project-doc/03_case_history.md"
+    },
+    "project/doc/03_defects_and_cases.md": {
+      "kind": "shared-policy",
+      "source": "templates/project-doc/03_defects_and_cases.md"
+    },
+    "project/doc/04_next_session_work.md": {
+      "kind": "shared-policy",
+      "source": "templates/project-doc/04_next_session_work.md"
+    },
+    "project/doc/05_read_before_path_that.md": {
+      "kind": "shared-policy",
+      "source": "templates/project-doc/05_read_before_path_that.md"
+    },
+    "project/doc/ender.md": {
+      "kind": "shared-policy",
+      "source": "templates/project-doc/ender.md"
+    },
+    "project/doc/starter.md": {
+      "kind": "shared-policy",
+      "source": "templates/project-doc/starter.md"
+    },
+    "skills/README.md": {
+      "kind": "shared-policy",
+      "source": "skills/README.md"
+    },
+    "skills/mcp/README.md": {
+      "kind": "shared-policy",
+      "source": "skills/mcp/README.md"
+    },
+    "skills/ody-maintenance-docs/SKILL.md": {
+      "kind": "shared-policy",
+      "source": "skills/ody-maintenance-docs/SKILL.md"
+    },
+    "skills/ody-maintenance-docs/references/document-system.md": {
+      "kind": "shared-policy",
+      "source": "skills/ody-maintenance-docs/references/document-system.md"
+    },
+    "skills/ody_skills/SKILL.md": {
+      "kind": "shared-policy",
+      "source": "skills/ody_skills/SKILL.md"
+    },
+    "skills/ody_skills/references/assistance.md": {
+      "kind": "shared-policy",
+      "source": "skills/ody_skills/references/assistance.md"
+    },
+    "skills/ody_skills/references/browser-verification.md": {
+      "kind": "shared-policy",
+      "source": "skills/ody_skills/references/browser-verification.md"
+    },
+    "skills/ody_skills/references/verification-selection.md": {
+      "kind": "shared-policy",
+      "source": "skills/ody_skills/references/verification-selection.md"
+    },
+    "starter.md": {
+      "kind": "shared-policy",
+      "source": "starter.md"
+    },
+    "systems/README.md": {
+      "kind": "shared-policy",
+      "source": "tools/README.md"
+    }
+  },
+  "engine_source_commit": "0d56fc84ca5a0e5eed2ceb722ff1be95c5869e0d",
   "executable_files": [
     "ody",
     "start.command"
@@ -10,10 +164,10 @@
     "AGENTS.md": "0233ac533db24a2383a920b01323b608504bb5815b2d7390e7b7a4e71fe6cf25",
     "Cargo.lock": "ffaae87fbd076fd78fca6da491a93ddf2f6b8d7d06451927de0ecf3310c2a6b5",
     "Cargo.toml": "e108eb274ad53fd180ef59853dd966b18ba4dcd3c2eaba00c60e4501c56bfba7",
+    "JOB_CYCLE_FLOW.md": "f58a47eac7bb557365edc2b1fd84a1ebc11b688d098611464107d186fb9fea99",
     "LICENSE": "a903d8087e6ff91d7fc58187ad276d0cbe3a15b99e473a7ff4cdcb37c6b7f641",
-    "README.md": "7ffe6b5aa032056f8d1da3b635df3749c2c23766d10850b0540388547094d0e5",
+    "README.md": "05cbe94f7f30cd3e9e57f22b2b391e0a1f4a59c3960b8d0a0f1f66c134303c42",
     "THIRD_PARTY_NOTICES": "f1161afcbc8e282b70b01245ebed763e28b06215b437438213e934d95bf70917",
-    "WORKFLOW.md": "084e4f37a93a7a0b16681ec6075976a788e2c333838e269539e94845a95ff738",
     "apps/ody-bootstrap/Cargo.toml": "7902e98921b68956af8a7da0185e4c31d4834e9a0b6f01e22cd8358cda56f178",
     "apps/ody-bootstrap/src/canonical_cycle_entrypoint.rs": "586d5fb32c4343ef1b64ea854d80522b07371c6898f0716816ab1875daa7d846",
     "apps/ody-bootstrap/src/canonical_cycle_entrypoint/delegation_recovery.rs": "4096b73b87bb0645c0db8af0cd5fcc9542e353ff54e334e1ad88dd015806d33b",
@@ -33,9 +187,9 @@
     "apps/ody-bootstrap/src/codex_hook_entrypoint/activity_trace/case4_review_tests.rs": "dca0a2d269155e6c3457517291a6813a2b2b87dcab5110bad6863fe40a889e5a",
     "apps/ody-bootstrap/src/codex_hook_entrypoint/activity_trace/progress_report.rs": "4f644817bb5eb9e6334adc794b3770e62feefab2696efeb56edfad6966c86bc9",
     "apps/ody-bootstrap/src/codex_hook_entrypoint/activity_trace/raw_body.rs": "649e9123fc401acc8b9960656c8d09de61e5aed66b4cc8f1b98c0749cf2ba708",
-    "apps/ody-bootstrap/src/codex_hook_entrypoint/case22_admission_tests.rs": "f91e27a86cafd50ca434cc1acb1ffbcd217a6756d8e88c3f2b41ace4d6320c90",
-    "apps/ody-bootstrap/src/codex_hook_entrypoint/case29_review_tests.rs": "41f88347a5225d69535b3f24c018d47a1a2980855ce16e3cce8a80a992647c4e",
-    "apps/ody-bootstrap/src/codex_hook_entrypoint/case4_read_phase_tests.rs": "1c5e7a57cc056ebe6b6272b6899c4fd00a32efb648d85e28ac99d8ead86540ee",
+    "apps/ody-bootstrap/src/codex_hook_entrypoint/case22_admission_tests.rs": "a4e530da76068befa3772d8a5cc8901ba76c864127fea4c4867a0956ca69837b",
+    "apps/ody-bootstrap/src/codex_hook_entrypoint/case29_review_tests.rs": "164e9f39f2331c89e637c01b5e7194d173d69f29739f557e7382d73bb48db569",
+    "apps/ody-bootstrap/src/codex_hook_entrypoint/case4_read_phase_tests.rs": "254089882159626cba9ecb97549362540dd0b170956f494e82a2901f566baf3b",
     "apps/ody-bootstrap/src/codex_hook_entrypoint/clarification.rs": "49ac05fb1cc2e25795c6dfa76f44b8c0f60b5c405abd202cccc8539cff1f37dd",
     "apps/ody-bootstrap/src/codex_hook_entrypoint/delegation_cleanup.rs": "bc5424acdb703413e6a39405d5b25f1375f4a92b5e96c02a506a8cdda825a102",
     "apps/ody-bootstrap/src/codex_hook_entrypoint/delegation_control.rs": "317f34f5742d18250e051854d7c781f52706781b5f92998a2a0a83943855c9a6",
@@ -46,7 +200,7 @@
     "apps/ody-bootstrap/src/codex_hook_entrypoint/product_effect.rs": "8b8ac9643606b7a34f05c511d69cd6bc8e280cfbd1281d44fd64d12b3e9d7e4f",
     "apps/ody-bootstrap/src/codex_hook_entrypoint/project_documents.rs": "b7518ab67c9d20fb50746e8c0a838dc23f8caf0c9e546e3c1be6349a3871dcf2",
     "apps/ody-bootstrap/src/codex_hook_entrypoint/project_documents/case26_query_tests.rs": "b8fd17d1b3b5fefcc793b9fdc78bd97f9c8ef3087e3c4440a26b72f67e59a207",
-    "apps/ody-bootstrap/src/codex_hook_entrypoint/project_documents/case5_closeout_tests.rs": "38ef085358aa82337a4171aeb5771f4cf88709cd36154ebbdae4c2f98b27f9a8",
+    "apps/ody-bootstrap/src/codex_hook_entrypoint/project_documents/case5_closeout_tests.rs": "3c0c6c5bd937eb17838af3e1bd6f57043b1a2a046ce26de32e5b08b2da8b0f47",
     "apps/ody-bootstrap/src/codex_hook_entrypoint/project_documents/context_delivery.rs": "2977f609188e18f02cd96b2dfde69cea0fcbeb3e97f5b58ec5c12bd4347b9cde",
     "apps/ody-bootstrap/src/codex_hook_entrypoint/project_documents/notice.rs": "a562725e71e66b200ec21f554a781cf20ddf213a5f018f0c710491e93d908a7a",
     "apps/ody-bootstrap/src/codex_hook_entrypoint/project_documents/requests.rs": "aa0570482c50b19c9ab9c02aa74df94970d1468eb240a85a45f31f66213cd2e8",
@@ -62,14 +216,14 @@
     "apps/ody-bootstrap/src/codex_hook_entrypoint/stage_notice.rs": "b55205770ec9ff8ca64b62c489868c602f5de8ee76faeb0fe97da440f28c8755",
     "apps/ody-bootstrap/src/codex_hook_entrypoint/terminal.rs": "890b049f1ec7e0c07f4e172eede19e717866e5632de5a8bf5e90273c869d851a",
     "apps/ody-bootstrap/src/codex_hook_entrypoint/termination.rs": "f0394044e33b0f2432fca782ee60dc363484c3fd95a6174966017960d982f404",
-    "apps/ody-bootstrap/src/codex_hook_entrypoint/tests.rs": "36948d5b559ee7a1a530ea01e03eb7d95bdbe28d38282716052e5038b235d2b3",
+    "apps/ody-bootstrap/src/codex_hook_entrypoint/tests.rs": "a644a24899adba7727b56193381ecae43423daa5c4bb75a977a401536c028f41",
     "apps/ody-bootstrap/src/codex_hook_entrypoint/tests/activity_trace.rs": "d097012737b154611be4a3ac6bfb2625d62e6c4c97812d26b57fb13b482974cf",
     "apps/ody-bootstrap/src/codex_hook_entrypoint/tests/app_server_trace.rs": "989968b06667ee4d4dab0a95132a3ef8d623b12ac23d5c8e2e797dffb06ddfcc",
     "apps/ody-bootstrap/src/codex_hook_entrypoint/tests/case1.rs": "7fe889e8a2f39521202a64f964bec67a1bfb3785bcc27e4b8b0bc282b00fa503",
     "apps/ody-bootstrap/src/codex_hook_entrypoint/tests/case12.rs": "5404ebf61e75e8d402c37d6f8b5acc8d57d828f05f5519e9802156583282246f",
     "apps/ody-bootstrap/src/codex_hook_entrypoint/tests/case13.rs": "23ab0c61f5fc90da4e533b46599a491a5edb8d72fd973567adf8a31aed510932",
-    "apps/ody-bootstrap/src/codex_hook_entrypoint/tests/case14.rs": "e8e024d49350e3759adcb5a56ab09ed38d84e90484b5d6ef10a75ab2180ba14b",
-    "apps/ody-bootstrap/src/codex_hook_entrypoint/tests/case15.rs": "1a0af9734649a8e0969b3f66362f404940883671d5bc825626ed57af0a4aedbc",
+    "apps/ody-bootstrap/src/codex_hook_entrypoint/tests/case14.rs": "b2c1f8dbbf55527ada85d5ed783ca87201cda3567efc460ba18892a9377ec56f",
+    "apps/ody-bootstrap/src/codex_hook_entrypoint/tests/case15.rs": "1aa2c2afbc6cf5efbef5d8f17f73f724cdd8384c2810c94daeac5d643617c47d",
     "apps/ody-bootstrap/src/codex_hook_entrypoint/tests/case16.rs": "ee281cb64df65791bad492019743c90458643064857c5f94279098b437cc1afd",
     "apps/ody-bootstrap/src/codex_hook_entrypoint/tests/case18.rs": "acfa450e92303e112c170b90ba51c592da69108662b53fa97d1485bafc85fbc7",
     "apps/ody-bootstrap/src/codex_hook_entrypoint/tests/case2.rs": "0b5584bd588380a6d36f7d47ad032697998a6347b839a766872e59864b2698d3",
@@ -99,7 +253,7 @@
     "apps/ody-bootstrap/src/next_operation_renderer.rs": "6f28cd006efb7ddc6f7a5de11ac1d9c9869ba34e66c335b85169a9b515234a09",
     "apps/ody-bootstrap/src/next_operation_renderer/recovery.rs": "8851791fa016009212e163614632729f3f2d148bd735a721ec4d7449d20fa52e",
     "apps/ody-bootstrap/src/next_operation_renderer/tests.rs": "ac2807e634b0e023d85dcb7881475e4a1b435548ba4609d999134bade43007c8",
-    "apps/ody-bootstrap/src/project_context.rs": "4e0963256828c15582f02f348b4d4a8d7f93dd81a6f16528c5976ffa096dc740",
+    "apps/ody-bootstrap/src/project_context.rs": "88544cde362c1a5eff5d5fa82f3973426488937187cc571b03b0bfcdb0ed0e46",
     "apps/ody-bootstrap/src/project_history_entrypoint.rs": "c81990366f73a3c19f14fdc8da3f248a8888b7eec4c6a6e136767afc037061ad",
     "apps/ody-bootstrap/src/project_history_entrypoint/continuation.rs": "9b4de431632583707a0f175e1dd2babcc94902da7cce3f0afbd1ec11fc893c49",
     "apps/ody-bootstrap/src/project_history_entrypoint/terminal.rs": "36a028ef5e1758093e4966f67ef80808cbac31795f77ea233336a2516dfb837c",
@@ -115,25 +269,25 @@
     "apps/ody-bootstrap/src/retained_output/tests.rs": "de23230409792f912a560d3b89a7d51580f1718195a835c538fc67a074665c63",
     "apps/ody-bootstrap/src/short_term_memory_entrypoint.rs": "8995d3d0d91d5f2ae6e2783c35ac99c94b070ec07700da3dc79b82e2734319b4",
     "apps/ody-bootstrap/src/verification_entrypoint.rs": "bc15bfd792afb8af3c4b9017fcb864c50781b8378994430ab3dc1f142ac09220",
-    "apps/ody-bootstrap/tests/distribution_report.rs": "19a766dabd8cd391764ebf768bd72ca7ed24fde83228fe1e49f579d47a6f6e98",
+    "apps/ody-bootstrap/tests/distribution_report.rs": "1755e3aba561f92012239cee3508a325fcda116a822b5945a91e629baf7c2e84",
     "apps/xavi-bootstrap/Cargo.toml": "5663ef98f48192a302f8da7bcd405826dc9763e5af40d7dc4de6fe4b4793d1be",
-    "ender.md": "7e4e4d8316028f316c5a42cda37034ca2e9679a100861ac6210474fd42d6201d",
-    "ody": "8d5487b937b0cf63de453f368eb73be062e0a2ad9eb174698d6b3a36d438fdf3",
-    "ody_doc/00_base_code_structrue.md": "f18dc6b5ff09782fecde2861f2211eac8f89c6a908cf22bb3be2d287760c4e58",
-    "ody_doc/01_full_implementation_plan.md": "a4daad0a9dbac18ead90acef0f590418d24ebff2dc1c89926771c25f564c5011",
-    "ody_doc/02_recent_changes.md": "bf9f56d66e2f75a5594f549b0752dfdcf6fe6b67aba4f43f87d8f127532a4807",
-    "ody_doc/03_case_history.md": "d1ff59244f8792727efaf2f504cb41231f6f0904597a002828317c847c4edac9",
-    "ody_doc/03_defects_and_cases.md": "78960dfed0c599c019524bd902c72b29517fb97c6ec02fb2e302ea3d0953809f",
-    "ody_doc/04_next_session_work.md": "8f265522d7cd16a9bdb0617e6b24a03d9b5493cc8210d06ea7754b03a2922bec",
-    "ody_doc/05_read_before_path_that.md": "ff00b70befad71f7e70e04847cb08ff6acbf3eac7227c8ac010eae1b3ee9f08b",
-    "ody_doc/sub_agent/code/starter.md": "7335598c0542672d57705411fead47cb0652689f4e0479b7d6aedc0621e8b91d",
-    "ody_doc/sub_agent/correction/starter.md": "a84fa03ed2fc3bbfc6fa0decb5e72efca9d4db42207ffc174b77bd3d55f85ab4",
-    "ody_doc/sub_agent/orchestra/starter.md": "45a49cbdbcb8f5873b12452d35aa02ecc3ece47ccf4655a77badf645f494d925",
-    "ody_doc/sub_agent/planning/starter.md": "af80fc67c47d50514d9c435a1fa5c06ef1b9b9dc55ec6c7a0352d5e4bb54ddf4",
-    "ody_doc/sub_agent/report/starter.md": "a1d44eaeca3d219565bbd5733bc2938c6501ba436e509815ccacb0cfa666eb9a",
-    "ody_doc/sub_agent/review/starter.md": "94422c8db2f51df8afa09dc4732b1b35d4bb155b86e38ec4223324ca00d5cd9d",
-    "ody_doc/sub_agent/test/starter.md": "a2bd27f24e4b7d577de3d1027b25979b594461d219e83b6f48032655045cf8c6",
-    "ody_doc/verification-reuse.md": "b3937db9817d8ea8fccf1d945ec1da2ac6567890a3455d2e1a7cf08d361ffc6a",
+    "ender.md": "07906e8a81860f7c09511258696e400cb0fcb2bcda26926ad220382a8562dc9f",
+    "ody": "e05d760a565a4b5b40137f5af09bf3daff2d6cb44aeed02565fd544e5d5976f4",
+    "ody_doc/00_base_code_structrue.md": "2c08b6297401ffca3d73f13ce44c4816d0a3a3e59d2a5ebc162b24b271fa6902",
+    "ody_doc/01_full_implementation_plan.md": "2ccc415fe758d01a8fe435b56a2be8ac2cfe4d4512d0c622d7dc5aaca229d921",
+    "ody_doc/02_recent_changes.md": "475244c5cde2a2931c1a80a9c4b501a50260559b6e972ce14b4ec9caac5e86d6",
+    "ody_doc/03_case_history.md": "b7e5c14dd69faf6df1d46d501cd0d8c1e969f7778b433bf89c50478e63c0d7cf",
+    "ody_doc/03_defects_and_cases.md": "1a9dc474420617afd54b80649f38c5c9bec431c9897ca9ff1aa08c9c9e64fc11",
+    "ody_doc/04_next_session_work.md": "016e9a2bb3641a9aba0c86db8cbfd6651cda41ed3930ebb71aba23de19854eb7",
+    "ody_doc/05_read_before_path_that.md": "7e44f5ccbb79f0b0b3c5d69b7ce55bc369f1d3b30351eb1db07c3bf49e336d91",
+    "ody_doc/sub_agent/code/starter.md": "19b00b1f74eefec83feeae4a71cbf81769df55141b2f472c3483a8f68af4be33",
+    "ody_doc/sub_agent/correction/starter.md": "cd95be49ac4ceb5a25f5c115579f778a28d47c53c85d1bbe43a0cd0bc5172857",
+    "ody_doc/sub_agent/orchestra/starter.md": "7ebf44d8c2fafbe5c933262b2fab9f83f87233290cdf012d146035a84d26c951",
+    "ody_doc/sub_agent/planning/starter.md": "0c02c590eda09c68e4ce2f50e6fe97c1b7581be82ed1c95bae72744f17a251e0",
+    "ody_doc/sub_agent/report/starter.md": "9d46561586fa7ef520b56cd4141ad1002cff2b91a0474e3d8207ca79020c62cb",
+    "ody_doc/sub_agent/review/starter.md": "46032493eae2a08f922372ad1a91e463c9381a4b26575bb22815d10bcdc76618",
+    "ody_doc/sub_agent/test/starter.md": "c7d896707dc0a2c94e44b181d907577837c5ac4bdb52d292b05c22230d19d092",
+    "ody_doc/verification-reuse.md": "fdef5b36329673546f4d849ebaa15ceb3332f8be53b49035a660c6c248163380",
     "project/doc/00_base_code_structrue.md": "1e7adf3d8c484802e8ff28293b385d0d7c0150366dbd7658e10a771f726a9d5d",
     "project/doc/01_full_implementation_plan.md": "c3c226ad2871757d06cd8213292040d4f8bcf55588b2280cffee19ea6ef56598",
     "project/doc/02_recent_changes.md": "c4a95142ae7b7617a4e4805fdaa3c88490309c7108e3a74a900eb53a41303969",
@@ -144,18 +298,18 @@
     "project/doc/ender.md": "48050a9d66c764fba311247586c0311d5a0505b7b339ae5d4d93810de2a35e7d",
     "project/doc/starter.md": "e8e82a37a21c805f6705a8f8d09e9f6b561ac3699894cdbf38f24d3c9d78bc57",
     "rustfmt.toml": "f74204a6f92aa7422a16ecb2ffe2d5bae0f123b778d08b5db1a398a3c9ca4306",
-    "skills/README.md": "18549afa7e7fef4d4a24c1ffd1e6f25012706e8861080fecd60a63a330046fc5",
+    "skills/README.md": "850caa8f328bd327f8cedf4046d7edab8bfaae05a916ab35e9f08f49304fba3e",
     "skills/link.py": "bdca7cca7c74099d7b44521b2496f8c59e15d28a0b9e11a790be37d4814569b6",
     "skills/mcp/README.md": "8a370440509f645a83105a10bad58a565f28ed631b88ea6aaed00ba0592b4ed8",
-    "skills/ody-maintenance-docs/SKILL.md": "6e04968d11743f1f6a9880b49e464a060da5bd7b20908ad4a5804e322741ec66",
-    "skills/ody-maintenance-docs/references/document-system.md": "833c956a608220f013cdfb7ea0dc2915678b67bae648c3079446cc3e13d7c3f5",
-    "skills/ody_skills/SKILL.md": "73f5b4b35652ee2dc9c92931eb1afe3e629a64a1b63bc774e34e727466abe654",
+    "skills/ody-maintenance-docs/SKILL.md": "ec81546a73410de08a642b13c1aea460f11c010e7244bd8d8c98e589be806345",
+    "skills/ody-maintenance-docs/references/document-system.md": "b8893b4bf5f3e14a934b199df853c980e057c2cacdcf83ee7d38ceddb3ede59a",
+    "skills/ody_skills/SKILL.md": "b74b594ab93a5f0eafe4d99ba4b5933db66b5b963365830a56b1f41cc80e1bae",
     "skills/ody_skills/references/assistance.md": "6aeccf1551055c38da51a3ba764fd5865db9cb3b62e04fa3faee869dae804c9b",
-    "skills/ody_skills/references/browser-verification.md": "7d1393740e2cd9018aea39afef737cf425f513d88599168098e215566660bbe4",
-    "skills/ody_skills/references/verification-selection.md": "b5f548921c5e12d543527229e84deeb9d2bf13a29fb00440f9e2f93e1e984a83",
-    "start.command": "4d9bab8f423d7c863c83a386ec7b6688fafaacc75387f75fd63da455112154a1",
-    "starter.md": "1db9557cc87a2af1897800377d3fd339247880805ef19cbd6745c735fc52f9a0",
-    "systems/README.md": "5edff97aa9a1be5de8d7b1c73f7176fbe0c45c0183c4c0f3a193b7174347eafb",
+    "skills/ody_skills/references/browser-verification.md": "29cb206d2ebc6e05b440df63bccb687c3635185c064cfa2cc1c6c599a454d79a",
+    "skills/ody_skills/references/verification-selection.md": "1fc5a6594bbf4a27b012697c273e50ba794b50c462f8919060f570f8f2ab3392",
+    "start.command": "30bab54f3682b89122b3d717f02fee12c8d83bd0c133ca9dfc6b669fe2adb738",
+    "starter.md": "7ef45c7a2f18da4adbc709319f49819966dd795bb4a415e0089c47e724d4a6e9",
+    "systems/README.md": "4cdd005c0b24a60f92881a9bf068059f9aba0979e81a00b66ffa4a06aad20d85",
     "systems/codex-reset-report/report.py": "eeb63cdac3dfbfb8013aec5fb960e09a9b6a7d22b7d1c091346a9595e349ca88",
     "systems/codex-reset-report/test_report.py": "d70eea2431a48bd4e85657d15229e1fc7765ffdf8a8c51cc3bfbb88db55de1a3",
     "systems/evidence-db/Cargo.toml": "b3b4201165b25b374ea42d87c7efd4f22b292895df500a7b6194e2fb8688a97b",
@@ -199,10 +353,10 @@
     "systems/project-system/src/codex_hook.rs": "d7c111a084c330457540dac89667e6137e5a7d0e6217a48643a6a63458cd0a3e",
     "systems/project-system/src/codex_hook/activity.rs": "e52070248fd0d03c4ef8c5b86f84289d161ee4984f4f3d37f57ce187dddbd0bd",
     "systems/project-system/src/codex_hook/control_lock_tests.rs": "9b5dcd8840ca63cba3923f9fc3cce55f2be246d3197677ba2f3e83d9b04f7331",
-    "systems/project-system/src/codex_hook/product_effect.rs": "d0ef57684543a8366cb0b541b436f4c9fbedc174ae7211685f0d56243b64404c",
+    "systems/project-system/src/codex_hook/product_effect.rs": "fd5940db402a95b9c6469180a3c273b45d21547d52b9d282a381277bb2e65aea",
     "systems/project-system/src/codex_hook/product_effect/code_writes.rs": "f032b9bee94d251fe90c86f55c027439bd1535ced50f46c8cc3a015699657b4f",
     "systems/project-system/src/codex_hook/storage.rs": "1b163025b5b8e8a6f213fe2e309c9e1d0d2d2996b0595e9718263217cd24ac0c",
-    "systems/project-system/src/codex_hook/workspace_scope.rs": "3c6b769ed7871e4e4a8f28f6dbacd83d17e71c594da95aae5479d2137941f122",
+    "systems/project-system/src/codex_hook/workspace_scope.rs": "0af46bba2d4cefb0743202d7898e28a9acfa33649832c7a001264e8094bba47f",
     "systems/project-system/src/codex_hook/workspace_scope/case13_executable_tests.rs": "934a86a874fceeecccaec6a372215a553d81d717999d34bf31bda341a79ff813",
     "systems/project-system/src/codex_return_source.rs": "83146b2e9a43d025ca318ce5321fec3a72fa19c7c079efa12c8bbcd506832a32",
     "systems/project-system/src/lib.rs": "209c37f9141d563c4e77ce04cae9deaa277057526e007c77adfa995baed595ec",
@@ -392,8 +546,8 @@
   },
   "language": "ko",
   "language_catalog_sha256": "b687193f474d16cc42c087c3f0ce1080d6cfcd0e63d671a602b8cb4dba1a6fad",
-  "language_overrides_sha256": "cd381c2ed77825ca8b2010f801b606440074acb68c36ebee5b871d7eed4f8e71",
-  "language_patches_sha256": "e02641c8226a8e0cf75258f95631275c1bd0a11f5db246d05dde4a306b163648",
+  "language_overrides_sha256": "eca64942eba6b231596bf174049a37faed1c5388ecbb855e879483131c1bee67",
+  "language_patches_sha256": "b22c0a3694b7355cc58b943f7c28a83d2b24409650d176d3f6dc67ae3bc9f605",
   "product": "Ody",
   "schema": 1,
   "source_files": {
@@ -488,7 +642,7 @@
     "apps/ody-bootstrap/src/next_operation_renderer.rs": "f6d8ce66ce90da9e42e0ddc5ae99f8065a5ce3d4c8dd98c111cc38bd1514a817",
     "apps/ody-bootstrap/src/next_operation_renderer/recovery.rs": "f740ae5bb98e64697dfdf5fad6ba3a3725443d4b567509c223ff787d99854c89",
     "apps/ody-bootstrap/src/next_operation_renderer/tests.rs": "ccf1755c11ef1d8d545d22105f370575322c9982f6f791f01c34f4bc410eabdc",
-    "apps/ody-bootstrap/src/project_context.rs": "7ddcd690489b595f72f3465f6e36369a863b29e2fcc7f5da407f785636a95f2e",
+    "apps/ody-bootstrap/src/project_context.rs": "909187113674b1461fc90b07d399eff69dd97880e1b836a2d3965c656d04b2a5",
     "apps/ody-bootstrap/src/project_history_entrypoint.rs": "038a86aade3ba3b00348a4f81ff215f902019ef2023f379ad697ffd954728afc",
     "apps/ody-bootstrap/src/project_history_entrypoint/continuation.rs": "ed39e7e74d6561f576390b89917b132322669abde37c87659ad00bcb44eaa46e",
     "apps/ody-bootstrap/src/project_history_entrypoint/terminal.rs": "dd820a052b7d3841c271cc07ed0262aee0f7107a4ae231e5e6ff807befd87561",
@@ -506,17 +660,17 @@
     "apps/ody-bootstrap/src/verification_entrypoint.rs": "6ee1723bab24bea8bc8bc42ff44f1f534e91752394ee1e6c61acf154d2f3fca2",
     "apps/ody-bootstrap/tests/distribution_report.rs": "f033a73defb021ea472105507a764b6662636932ff0d33e3cef9977a5b94e26a",
     "apps/xavi-bootstrap/Cargo.toml": "5663ef98f48192a302f8da7bcd405826dc9763e5af40d7dc4de6fe4b4793d1be",
-    "ody": "8d5487b937b0cf63de453f368eb73be062e0a2ad9eb174698d6b3a36d438fdf3",
+    "ody": "e05d760a565a4b5b40137f5af09bf3daff2d6cb44aeed02565fd544e5d5976f4",
     "rustfmt.toml": "f74204a6f92aa7422a16ecb2ffe2d5bae0f123b778d08b5db1a398a3c9ca4306",
-    "skills/README.md": "1d6762063322ab6cd09168bc83619dd72e86f82130f819a0515aff6e9168fda2",
+    "skills/README.md": "f4160025c6bbde6c9bfe3f27373f78362c38ae34b2e1976ed105e38ac198e00f",
     "skills/link.py": "be9aa478187c152b8c6e19c0062a83e43ecaba31fa1a13c81dceca77e241b9fe",
     "skills/mcp/README.md": "f3967f7f1cba1ccaf2875b791b6339ed33c3d33ae89633247bb3fb26a12f6f18",
     "skills/ody-maintenance-docs/SKILL.md": "ec81546a73410de08a642b13c1aea460f11c010e7244bd8d8c98e589be806345",
     "skills/ody-maintenance-docs/references/document-system.md": "ce73309e7ded0c4fdba2c6c2b921ad01e86cc5fbf07d92c283ac89e6db35faf1",
-    "skills/ody_skills/SKILL.md": "6322ee5e24d8384c9ea3dced52acc255866aa362e3dd6e5069f66bb0b0e93525",
+    "skills/ody_skills/SKILL.md": "b07cfc7b618bd9c796ff1ad8da59c099be7cde0494920db0112d6c1924bcf7c5",
     "skills/ody_skills/references/assistance.md": "eba1a1074066f56d123042c704cdea9a2192afb3f5102f4a9a4115bd4fd9616e",
-    "skills/ody_skills/references/browser-verification.md": "2242c92800983f6e59faca7a51c18b997121cc38fd0efd090a901d08e5db26d1",
-    "skills/ody_skills/references/verification-selection.md": "d3c9cefbc0470dcf40220b53211228417cbd0e37c9a93d936906eaded3edcd0b",
+    "skills/ody_skills/references/browser-verification.md": "fcc8fe08d941f16c8333ca4842560e0ea03f05c40cd7d2b5d6da69b73c78830a",
+    "skills/ody_skills/references/verification-selection.md": "60ae4762b015fb939b04cf1e0af58627505cae21e21757591bd99de850de6e39",
     "systems/evidence-db/Cargo.toml": "b3b4201165b25b374ea42d87c7efd4f22b292895df500a7b6194e2fb8688a97b",
     "systems/evidence-db/src/canonical_evidence/lock_diagnostics.rs": "2ce37c725e1061624f0096094c4fd0d3a878fcece651b6325c401fba7e1eb7bd",
     "systems/evidence-db/src/canonical_evidence/mod.rs": "a8e5308ebfaf2550e35074c039a7cb5fab1ee7264593c0561d9b2bc0583aa48d",
@@ -556,7 +710,7 @@
     "systems/project-system/src/codex_hook.rs": "cb9a0b02704cbdb31e979ce262adf5d0084273fd569dbb985f3ae0597d153092",
     "systems/project-system/src/codex_hook/activity.rs": "e52070248fd0d03c4ef8c5b86f84289d161ee4984f4f3d37f57ce187dddbd0bd",
     "systems/project-system/src/codex_hook/control_lock_tests.rs": "9b5dcd8840ca63cba3923f9fc3cce55f2be246d3197677ba2f3e83d9b04f7331",
-    "systems/project-system/src/codex_hook/product_effect.rs": "27abb3acf794ec1dc3794363528bd2e53c754521010efbc19bd4c7bc08a99140",
+    "systems/project-system/src/codex_hook/product_effect.rs": "2411cb94138f64b60ae663b850540906f5c8933fb7c9684b8febc51f5314e829",
     "systems/project-system/src/codex_hook/product_effect/code_writes.rs": "7b8529ce968f5dc11f662f7664421ff99a93684dfbdd5b2c4d6ee7b90f9e84c7",
     "systems/project-system/src/codex_hook/storage.rs": "1b163025b5b8e8a6f213fe2e309c9e1d0d2d2996b0595e9718263217cd24ac0c",
     "systems/project-system/src/codex_hook/workspace_scope.rs": "55f7ab8ae738979ebe320a43247d493c71176e1d205551b6c85ee723e90cef5b",
@@ -751,10 +905,10 @@
     "tools/codex-reset-report/test_report.py": "d70eea2431a48bd4e85657d15229e1fc7765ffdf8a8c51cc3bfbb88db55de1a3",
     "tools/ody-assist/mod.rs": "f16ace743b051e514a765fe2497705ac294d7218834ddaff704a9770c550032c",
     "tools/ody-assist/tests.rs": "5a0149f6bf4bd0de001235a02c068843098c1bd348a5639ad123f3489dcd5d74",
-    "시작.command": "c81edfe67d28295299ba7d70d102476d7f0172f3303351650caf0fd4b555b197"
+    "시작.command": "b7efb8f7204a6214c6760cc4d62a2332bde5d8c69f4fbfc90d5f10ce1c538562"
   },
   "source_kind": "reviewed-snapshot",
-  "source_review_sha256": "34c81b5befcda390da0bb6db70868f092b67e5228c47b8558de6edfe8e776984",
-  "source_snapshot_sha256": "801bf1730387fe7b106c1d3cdc19a5c6fd4dc9d8e1fada777b55392bcd321dac",
+  "source_review_sha256": "1b7596ae447c55e2ceb8fd9a156cc7adce811fd877522080118321de16d31c0d",
+  "source_snapshot_sha256": "e36acdc5439e64c9a15d5ed69a0aeb5bcdf7b7ebffb6d9d05761149dae8cb910",
   "version": "0.1.0"
 }

@@ -17,9 +17,13 @@ prepare_directory() {
 [ "$#" -eq 0 ] || fail '이 명령은 인자를 받지 않습니다. 설치할 폴더의 start.command를 실행해 주세요.'
 [ ! -L "${BASH_SOURCE[0]}" ] || fail '바로가기 대신 설치할 폴더의 start.command를 실행해 주세요.'
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-for marker in Cargo.toml Cargo.lock starter.md 'WORKFLOW.md' \
+for marker in Cargo.toml Cargo.lock starter.md 'JOB_CYCLE_FLOW.md' \
     apps/ody-bootstrap/Cargo.toml systems/project-system/Cargo.toml \
     skills/link.py skills/ody_skills/SKILL.md; do
+    if [ "$marker" = 'JOB_CYCLE_FLOW.md' ] && \
+        [ ! -e "$root/$marker" ] && [ ! -L "$root/$marker" ]; then
+        marker=WORKFLOW.md
+    fi
     plain_file "$root/$marker" || fail "시스템 소스 파일이 없거나 올바르지 않습니다: $marker"
 done
 for utility in git cargo rustc python3 shasum cc sed od tr; do
