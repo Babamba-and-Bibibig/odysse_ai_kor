@@ -44,6 +44,10 @@
       "kind": "shared-policy",
       "source": "ody_doc/05_read_before_path_that.md"
     },
+    "ody_doc/hook-installation.md": {
+      "kind": "shared-policy",
+      "source": "ody_doc/훅 수정시 설치법.md"
+    },
     "ody_doc/sub_agent/code/starter.md": {
       "kind": "shared-policy",
       "source": "ody_doc/sub_agent/code/starter.md"
@@ -153,7 +157,7 @@
       "source": "tools/README.md"
     }
   },
-  "engine_source_commit": "c1b6db64d1d4cd8cf76d6b8042b7111d262836b3",
+  "engine_source_commit": "d3dbbc829098cdb9b05d608a5762f0beac09c880",
   "executable_files": [
     "ody",
     "start.command"
@@ -166,7 +170,7 @@
     "Cargo.toml": "e108eb274ad53fd180ef59853dd966b18ba4dcd3c2eaba00c60e4501c56bfba7",
     "JOB_CYCLE_FLOW.md": "f58a47eac7bb557365edc2b1fd84a1ebc11b688d098611464107d186fb9fea99",
     "LICENSE": "a903d8087e6ff91d7fc58187ad276d0cbe3a15b99e473a7ff4cdcb37c6b7f641",
-    "README.md": "400f565a9c8618a2c703c8d0ca3b9e14fb119a4765657fb65c3d06a1d8ca346c",
+    "README.md": "697330cdd64ae0f1e535acb4b1020655cf9b3e06fd6a26a26be66c8aa48c9d8c",
     "THIRD_PARTY_NOTICES": "f1161afcbc8e282b70b01245ebed763e28b06215b437438213e934d95bf70917",
     "apps/ody-bootstrap/Cargo.toml": "7902e98921b68956af8a7da0185e4c31d4834e9a0b6f01e22cd8358cda56f178",
     "apps/ody-bootstrap/src/canonical_cycle_entrypoint.rs": "048cadecf08c61592cdf18dc521183ab6e2a1d042c2185bca6a4bd24edbc6827",
@@ -232,7 +236,8 @@
     "ody_doc/03_case_history.md": "b7e5c14dd69faf6df1d46d501cd0d8c1e969f7778b433bf89c50478e63c0d7cf",
     "ody_doc/03_defects_and_cases.md": "1a9dc474420617afd54b80649f38c5c9bec431c9897ca9ff1aa08c9c9e64fc11",
     "ody_doc/04_next_session_work.md": "016e9a2bb3641a9aba0c86db8cbfd6651cda41ed3930ebb71aba23de19854eb7",
-    "ody_doc/05_read_before_path_that.md": "58264acb1595c44a02334083f00c3d46cd6b159ec605c4c36bc0a2dbfbbf0fb6",
+    "ody_doc/05_read_before_path_that.md": "16bdd6a84a5fa46294ce32541bb978148d48a1c30a867e30c3d6b8e9bb260bd0",
+    "ody_doc/hook-installation.md": "132680133dab8f68e8d8aa102b229b0e314f14b172785e8b3d1fa7fda7532878",
     "ody_doc/sub_agent/code/starter.md": "19b00b1f74eefec83feeae4a71cbf81769df55141b2f472c3483a8f68af4be33",
     "ody_doc/sub_agent/correction/starter.md": "cd95be49ac4ceb5a25f5c115579f778a28d47c53c85d1bbe43a0cd0bc5172857",
     "ody_doc/sub_agent/orchestra/starter.md": "7ebf44d8c2fafbe5c933262b2fab9f83f87233290cdf012d146035a84d26c951",
@@ -829,7 +834,7 @@
     "시작.command": "b7efb8f7204a6214c6760cc4d62a2332bde5d8c69f4fbfc90d5f10ce1c538562"
   },
   "source_kind": "reviewed-snapshot",
-  "source_review_sha256": "381d4a1a57969f66e5b4a7ce639a75dae6c5504201a11e249edd482febf15926",
-  "source_snapshot_sha256": "403ba0ad0da28264e9a6300dfe311971d3e40aab1b4903cde4602cebba957d70",
+  "source_review_sha256": "22bc88509df8ca12fc2e872a622d354de3d33957e0060fd92f90af5ef8a75354",
+  "source_snapshot_sha256": "93f82de47e2d05016602953ca13054769c364d7fbd0ffb4bc757d4b58a7708b4",
   "version": "0.1.0"
 }
