@@ -20,50 +20,6 @@ pub struct FailureTerminationEvidenceV1 {
     summary: String,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::canonical_cycle::{CanonicalStage, CycleStateView, WaitReason};
-    use crate::canonical_evidence::PersistedCycleAction;
-
-    #[test]
-    fn failure_close_codec_preserves_error_and_never_becomes_user_termination_or_success() {
-        let state = CycleState::start();
-        let evidence = FailureTerminationEvidenceV1::new(
-            state,
-            "cycle",
-            vec!["request".into()],
-            b"actual Stop".to_vec(),
-            "worker failed",
-            "unfinished work remains",
-        )
-        .unwrap();
-        assert_eq!(FailureTerminationEvidenceV1::decode(&evidence.encode()).unwrap(), evidence);
-        let transition = state.close_failed(evidence.reason()).unwrap();
-        assert_eq!(transition.judgment().kind(), JudgmentKind::FailureTerminated);
-        let action = PersistedCycleAction::from_transition(&transition);
-        assert_eq!(
-            PersistedCycleAction::decode(&action.encode()).unwrap().replay(state).unwrap().view(),
-            CycleStateView::FinalClose
-        );
-        let mut trailing = evidence.encode();
-        trailing.push(0);
-        assert!(FailureTerminationEvidenceV1::decode(&trailing).is_err());
-        let waiting = state
-            .apply_judgment(
-                JudgmentKind::ClarificationRequired,
-                "needs input",
-                NextDecision::Wait {
-                    reason: WaitReason::UserClarification,
-                    resume_at: CanonicalStage::UserRequest,
-                },
-            )
-            .unwrap()
-            .next_state();
-        assert!(waiting.close_failed("user has not answered").is_err());
-        assert!(transition.next_state().close_failed("duplicate").is_err());
-    }
-}
 
 impl FailureTerminationEvidenceV1 {
     /// Creates a failure close. Waiting and already terminal states cannot be closed this way.

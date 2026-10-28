@@ -1,7 +1,5 @@
 //! Receipt-backed setup and restoration for one repository-local hook configuration.
 
-#[cfg(test)]
-mod tests;
 mod gate_upgrade;
 pub(crate) use gate_upgrade::{gate_upgrade_pending, pending_gate_candidate, resume_gate_upgrade};
 

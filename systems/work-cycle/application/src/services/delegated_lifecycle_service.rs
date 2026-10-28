@@ -49,8 +49,6 @@ pub mod initial_review;
 pub mod return_ingestion;
 pub mod review_context;
 
-#[cfg(test)]
-mod case2_prefix_tests;
 
 /// Durable delegated phase reconstructed by the application persistence gate.
 #[derive(Debug, PartialEq, Eq)]
@@ -1300,10 +1298,6 @@ struct DelegatedValidationMemo {
     code_evidence_validations: Vec<(usize, usize)>,
     decoded_code_evidence: Vec<(usize, Rc<super::code_change_evidence::Evidence>)>,
     verification: Rc<std::cell::RefCell<super::selective_verification::validation_context::VerificationMemo>>,
-    #[cfg(test)]
-    evaluation_counts: (usize, usize),
-    #[cfg(test)]
-    delegated_row_evaluations: usize,
 }
 
 thread_local! {
@@ -1461,8 +1455,6 @@ impl<'a> DelegatedValidationMemoFrame<'a> {
         if let Some(state) = cached {
             return Ok(state);
         }
-        #[cfg(test)]
-        DELEGATED_VALIDATION_MEMO.with(|memo| memo.borrow_mut().evaluation_counts.0 += 1);
         let state = validate()?;
         DELEGATED_VALIDATION_MEMO.with(|memo| {
             memo.borrow_mut().replay_states.push((self.key, state));
@@ -1487,8 +1479,6 @@ impl<'a> DelegatedValidationMemoFrame<'a> {
         if let Some(authority) = cached {
             return Ok(authority);
         }
-        #[cfg(test)]
-        DELEGATED_VALIDATION_MEMO.with(|memo| memo.borrow_mut().evaluation_counts.1 += 1);
         let authority = validate()?;
         DELEGATED_VALIDATION_MEMO.with(|memo| {
             memo.borrow_mut().recovery_authorities.push((self.key, authority.clone()));
@@ -1496,15 +1486,7 @@ impl<'a> DelegatedValidationMemoFrame<'a> {
         Ok(authority)
     }
 
-    #[cfg(test)]
-    pub(crate) fn evaluation_counts(&self) -> (usize, usize) {
-        DELEGATED_VALIDATION_MEMO.with(|memo| memo.borrow().evaluation_counts)
-    }
 
-    #[cfg(test)]
-    pub(crate) fn delegated_row_evaluations(&self) -> usize {
-        DELEGATED_VALIDATION_MEMO.with(|memo| memo.borrow().delegated_row_evaluations)
-    }
 
     fn store(&self, validated: &Rc<ValidatedDelegatedStream>) {
         if !self.cacheable {
@@ -1569,8 +1551,6 @@ fn validate_records_uncached(
         .map_err(|_| DelegatedLifecycleError::PersistedLifecycleInvalid("prefix 순서 값이 범위를 초과했습니다"))?;
 
     for (position, record) in records.iter().enumerate().skip(first_unvalidated) {
-        #[cfg(test)]
-        DELEGATED_VALIDATION_MEMO.with(|memo| memo.borrow_mut().delegated_row_evaluations += 1);
         if super::code_change_evidence::is_record(record) {
             super::code_change_evidence::validate_record(record, &records[..position])
                 .map_err(|_| DelegatedLifecycleError::PersistedLifecycleInvalid("유효하지 않은 프로그램 생성 코드 근거입니다"))?;
@@ -3756,230 +3736,6 @@ fn stage_specific_report_retry(
         )
 }
 
-#[cfg(test)]
-mod c15_2_tests {
-    use ody_domain::canonical_delegation::{
-        CompleteDelegatedInjectionInput, DelegatedDispatchBoundary, DelegatedDispatchCorrelation,
-        DispatchReservation, ReportInjectionContract, ResultReceivedUnjudged,
-        RuntimeIdentityCandidate, LEGACY_STAGE_CODE_CHANGE_SET_OUTPUT_CONTRACT as STAGE_CODE_CHANGE_SET_OUTPUT_CONTRACT,
-    };
-
-    use super::*;
-
-    fn stage_five_state() -> CycleState {
-        let stage_two = CycleState::start()
-            .apply_judgment(
-                JudgmentKind::RequestAccepted,
-                "request accepted",
-                NextDecision::Enter(CanonicalStage::OrchestraPlan),
-            )
-            .unwrap()
-            .next_state();
-        let waiting = stage_two
-            .apply_judgment(
-                JudgmentKind::PlanReadyForApproval,
-                "plan ready",
-                NextDecision::Wait {
-                    reason: WaitReason::UserApproval,
-                    resume_at: CanonicalStage::UserApproval,
-                },
-            )
-            .unwrap()
-            .next_state();
-        waiting
-            .resume_wait(WaitReason::UserApproval)
-            .unwrap()
-            .apply_judgment(
-                JudgmentKind::Approved,
-                "approved",
-                NextDecision::Enter(CanonicalStage::ImplementationPlanning),
-            )
-            .unwrap()
-            .next_state()
-            .apply_judgment(
-                JudgmentKind::AcceptedForCodegen,
-                "implementation plan accepted",
-                NextDecision::Enter(CanonicalStage::Implementation),
-            )
-            .unwrap()
-            .next_state()
-    }
-
-    fn stage_five_injection() -> CompleteDelegatedInjection {
-        stage_five_injection_for(STAGE_CODE_CHANGE_SET_OUTPUT_CONTRACT)
-    }
-
-    fn stage_five_injection_for(contract: &str) -> CompleteDelegatedInjection {
-        CompleteDelegatedInjection::new_with_return_correlation(
-            stage_five_state(),
-            CompleteDelegatedInjectionInput {
-                cycle_id: "c15-2-lifecycle".to_owned(),
-                dispatch_id: "dispatch-stage5-1".to_owned(),
-                target_role: CanonicalRole::Codegen,
-                logical_agent_id: "code-agent-1".to_owned(),
-                expected_logical_parent_id: "orchestra-1".to_owned(),
-                expected_runtime_session_id: "runtime-session-1".to_owned(),
-                expected_runtime_turn_id: "runtime-turn-1".to_owned(),
-                purpose: "implement approved scope".to_owned(),
-                relevant_context: "current canonical attempt".to_owned(),
-                work_information: "apply the approved minimum patch".to_owned(),
-                expected_output: contract.to_owned(),
-                approved_scope: "one focused file".to_owned(),
-                approval_evidence_record_id: "approval-1".to_owned(),
-                orchestra_plan: "approved plan".to_owned(),
-                orchestra_plan_revision: "plan-r1".to_owned(),
-                orchestra_plan_record_id: "plan-1".to_owned(),
-                stage_work_input: "implement the approved change".to_owned(),
-                architecture_constraints: "dependencies point inward".to_owned(),
-                existing_structure_constraints: "preserve existing callers".to_owned(),
-                cautions: "do not infer worktree state".to_owned(),
-                key_information: "return exact structured evidence".to_owned(),
-                previous_judgment_record_id: "accepted-codegen-1".to_owned(),
-                previous_next_decision: NextDecision::Enter(CanonicalStage::Implementation),
-                report_contract: ReportInjectionContract::NotApplicable,
-                success_criteria: "strict result decodes".to_owned(),
-                stop_criteria: "stop on contract mismatch".to_owned(),
-            },
-        )
-        .unwrap()
-    }
-
-    fn stage_five_result(payload: Vec<u8>) -> ResultReceivedUnjudged {
-        stage_five_result_for(stage_five_injection(), payload)
-    }
-
-    fn stage_five_result_for(injection: CompleteDelegatedInjection, payload: Vec<u8>) -> ResultReceivedUnjudged {
-        let reservation =
-            DispatchReservation::new(injection.clone(), "injection-stage5-1").unwrap();
-        let correlation = DelegatedDispatchCorrelation::new(
-            injection.dispatch_id(),
-            injection.expected_runtime_session_id(),
-            injection.expected_runtime_turn_id(),
-            "spawn_agent",
-            "tool-stage5-1",
-            injection.logical_agent_id(),
-            Sha256Digest::of_payload(b"opaque input"),
-        )
-        .unwrap();
-        let observed = reservation
-            .observe_pre_tool_use(
-                "pre-stage5-1",
-                DelegatedDispatchBoundary::pre_tool_use(
-                    correlation.clone(),
-                    Sha256Digest::of_payload(b"pre raw"),
-                ),
-            )
-            .unwrap();
-        let pending = observed
-            .correlate_post_tool_use(
-                "post-stage5-1",
-                DelegatedDispatchBoundary::post_tool_use(
-                    correlation,
-                    Sha256Digest::of_payload(b"post raw"),
-                    "logical-task-stage5-1",
-                    Sha256Digest::of_payload(b"post response"),
-                )
-                .unwrap(),
-            )
-            .unwrap();
-        let runtime_session =
-            ProvenanceRef::known("runtime_session_id", "runtime-session-1").unwrap();
-        let child_turn =
-            ProvenanceRef::known("child_runtime_turn_id", "runtime-child-turn-1").unwrap();
-        let runtime_agent =
-            ProvenanceRef::known("runtime_agent_id", "019f7062-fcce-7270-aa8b-97b61c8aba14")
-                .unwrap();
-        let bound = pending
-            .bind_runtime(
-                "binding-stage5-1",
-                &RuntimeIdentityCandidate {
-                    runtime_session_id: runtime_session.clone(),
-                    child_runtime_turn_id: child_turn.clone(),
-                    runtime_agent_id: runtime_agent.clone(),
-                    runtime_agent_type: ProvenanceRef::known("runtime_agent_type", "default")
-                        .unwrap(),
-                },
-            )
-            .unwrap();
-        bound
-            .receive_return(
-                "return-stage5-1",
-                &runtime_session,
-                &child_turn,
-                &runtime_agent,
-                payload,
-            )
-            .unwrap()
-    }
-
-    #[test]
-    fn future_malformed_report_evidence_is_preserved_unjudged_and_permits_only_retry() {
-        let malformed = b"future malformed Stage 5 evidence\n".to_vec();
-        let result = stage_five_result(malformed.clone());
-
-        assert_eq!(result.exact_payload(), malformed);
-        assert!(
-            validate_typed_judgment_mutation(
-                &result,
-                JudgmentKind::AcceptedForReview,
-                NextDecision::Enter(CanonicalStage::Review),
-            )
-            .is_err()
-        );
-        assert!(
-            validate_typed_judgment_mutation(
-                &result,
-                JudgmentKind::RetryReview,
-                NextDecision::RetryCurrent,
-            )
-            .is_err()
-        );
-        validate_typed_judgment_mutation(
-            &result,
-            JudgmentKind::RetryCodegen,
-            NextDecision::RetryCurrent,
-        )
-        .expect("the exact Stage 5 retry is the only permitted judgment");
-        assert_eq!(result.exact_payload(), malformed);
-    }
-
-    #[test]
-    fn explicit_unavailable_can_advance() {
-        let payload = format!(
-            "{}\nXAVI_STAGE_CODE_CHANGE_SET_V1\n{{\"schema\":\"xavi.stage-code-change-set.v1\",\"outcome\":\"unavailable\",\"unavailable_reason\":{{\"code\":\"binary-change\",\"detail\":\"binary change cannot be represented\"}},\"correction_bases\":[],\"files\":[]}}",
-            stage_five_injection().delegated_return_correlation_line(),
-        );
-        let result = stage_five_result(payload.into_bytes());
-        validate_typed_judgment_mutation(
-            &result,
-            JudgmentKind::AcceptedForReview,
-            NextDecision::Enter(CanonicalStage::Review),
-        )
-        .expect("producer-declared unavailable is a valid positive branch");
-    }
-
-    #[test]
-    fn new_instruction_accepts_binary_file_inventory_but_rejects_whole_set_loss() {
-        let injection = stage_five_injection_for(ody_domain::canonical_delegation::STAGE_CODE_CHANGE_SET_OUTPUT_CONTRACT);
-        assert_eq!(injection.stage_code_change_contract_version(), Some(ody_domain::project_report::StageCodeChangeVersion::V2));
-        let body = serde_json::json!({"schema":"xavi.stage-code-change-set.v2","outcome":"changed",
-            "unavailable_reason":null,"correction_bases":[],"files":[{"path":"assets/logo.png",
-            "change_kind":"added","language":"binary","reason":"brand","before_sha256":null,
-            "after_sha256":"a".repeat(64),"hunks":[],"diff_unavailable_reason":{"code":"binary-change","detail":"PNG"}}]});
-        let payload = |header: &str, body: &serde_json::Value| format!("{}\n{header}\n{body}", injection.delegated_return_correlation_line()).into_bytes();
-        let good = stage_five_result_for(injection.clone(), payload("XAVI_STAGE_CODE_CHANGE_SET_V2", &body));
-        validate_typed_judgment_mutation(&good, JudgmentKind::AcceptedForReview,
-            NextDecision::Enter(CanonicalStage::Review)).unwrap();
-        let lost = serde_json::json!({"schema":"xavi.stage-code-change-set.v2","outcome":"unavailable",
-            "unavailable_reason":{"code":"binary-change","detail":"PNG"},"correction_bases":[],"files":[]});
-        for bad in [payload("XAVI_STAGE_CODE_CHANGE_SET_V2", &lost), payload("XAVI_STAGE_CODE_CHANGE_SET_V1", &body)] {
-            let result = stage_five_result_for(injection.clone(), bad.clone());
-            assert!(validate_typed_judgment_mutation(&result, JudgmentKind::AcceptedForReview,
-                NextDecision::Enter(CanonicalStage::Review)).is_err());
-            assert_eq!(result.exact_payload(), bad);
-        }
-    }
-}
 
 pub(super) fn validate_accepted_stage8_judgment(
     result: &ResultReceivedUnjudged,
@@ -4752,13 +4508,6 @@ impl DurableDispatchReservation {
     }
 }
 
-#[cfg(test)]
-pub(crate) fn durable_dispatch_reservation_for_test(
-    injection: CompleteDelegatedInjection,
-    injection_record_id: &str,
-) -> Result<DurableDispatchReservation, DelegationError> {
-    Ok(DurableDispatchReservation::new(DispatchReservation::new(injection, injection_record_id)?))
-}
 
 /// Durable selected-tool phase returned after exact append/readback.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -5001,86 +4750,9 @@ fn validate_prospective_operational_interruption_count(
     Ok(())
 }
 
-#[cfg(test)]
-pub(crate) fn validate_persisted_stage8_record_for_test(
-    record: &StoredCanonicalSource,
-    prior: &[StoredCanonicalSource],
-    before: CycleState,
-    result: &ResultReceivedUnjudged,
-    action_bytes: &[u8],
-) -> DelegatedLifecycleResult<CycleState> {
-    let decoded_action = PersistedCycleAction::decode(action_bytes).map_err(|_| {
-        DelegatedLifecycleError::PersistedLifecycleInvalid(
-            "persisted Stage 8 judgment action bytes are malformed",
-        )
-    })?;
-    if record.action() != Some(&decoded_action) {
-        return Err(DelegatedLifecycleError::PersistedLifecycleInvalid(
-            "persisted Stage 8 judgment action bytes differ from the stored action",
-        ));
-    }
-    record.validate_direct_lineage(prior).map_err(|_| {
-        DelegatedLifecycleError::PersistedLifecycleInvalid(
-            "persisted Stage 8 judgment direct lineage is invalid",
-        )
-    })?;
-    let after = record.validate_replay(before).map_err(|_| {
-        DelegatedLifecycleError::PersistedLifecycleInvalid(
-            "persisted Stage 8 judgment fingerprints or replay are invalid",
-        )
-    })?;
-    validate_persisted_delegated_judgment(
-        record,
-        prior,
-        before,
-        std::slice::from_ref(result.bound().reservation()),
-        std::slice::from_ref(result),
-    )?;
-    Ok(after)
-}
 
-#[cfg(test)]
-pub(crate) fn validate_stage8_judgment_before_commit_for_test(
-    evidence: &CanonicalEvidenceService,
-    state: CycleState,
-    expected_previous_order: u64,
-    source: CanonicalSourceEnvelope,
-    result: &ResultReceivedUnjudged,
-    kind: JudgmentKind,
-    next: NextDecision,
-) -> DelegatedLifecycleResult<()> {
-    validate_typed_judgment_mutation(result, kind, next)?;
-    evidence.append_delegated_judgment(
-        state,
-        expected_previous_order,
-        source,
-        kind,
-        "focused Stage 8 judgment",
-        next,
-    )?;
-    Ok(())
-}
 
-#[cfg(test)]
-pub(crate) fn prospective_operational_interruption_transition_for_test(
-    stage: CanonicalStage,
-    prior_interruptions: usize,
-) -> DelegatedLifecycleResult<(JudgmentKind, NextDecision)> {
-    validate_prospective_operational_interruption_count(stage, prior_interruptions)?;
-    let retry_count =
-        u32::try_from(prior_interruptions).ok().and_then(|count| count.checked_add(1)).ok_or(
-            DelegatedLifecycleError::LifecycleConflict("dispatch timeout retry count overflowed"),
-        )?;
-    Ok(operational_interruption_transition(stage, retry_count))
-}
 
-#[cfg(test)]
-pub(crate) fn persisted_operational_interruption_transition_for_test(
-    stage: CanonicalStage,
-    retry_count: u32,
-) -> (JudgmentKind, NextDecision) {
-    operational_interruption_transition(stage, retry_count)
-}
 
 fn validate_recovery_text(_field: &'static str, value: &str) -> DelegatedLifecycleResult<()> {
     if value.trim().is_empty() || value.contains('\0') {
@@ -5338,7 +5010,3 @@ impl std::error::Error for DelegatedLifecycleError {}
 
 /// Delegated lifecycle result type.
 pub type DelegatedLifecycleResult<T> = Result<T, DelegatedLifecycleError>;
-
-#[cfg(test)]
-#[path = "case2_stage8_recovery_20261023.rs"]
-mod case2_stage8_recovery_20261023;

@@ -54,10 +54,6 @@ impl StdinBinding {
         self.maximum_byte_length
     }
 
-    #[cfg(test)]
-    pub(crate) const fn require_eof(&self) -> bool {
-        true
-    }
 
     pub(crate) const fn plan_sha256_option(&self) -> Option<&'static str> {
         self.plan_sha256_option
@@ -90,10 +86,6 @@ impl OperationIntent {
         &self.snapshot_head_hash
     }
 
-    #[cfg(test)]
-    pub(crate) fn argv_slots(&self) -> &[Option<String>] {
-        &self.command.argv
-    }
 
     pub(crate) fn stdin_binding(&self) -> Option<&StdinBinding> {
         self.stdin.as_ref()
@@ -980,5 +972,3 @@ fn slot_array(values: &[Option<String>]) -> String {
 fn json_array(values: impl IntoIterator<Item = String>) -> String {
     format!("[{}]", values.into_iter().collect::<Vec<_>>().join(","))
 }
-#[cfg(test)]
-pub(crate) mod tests;

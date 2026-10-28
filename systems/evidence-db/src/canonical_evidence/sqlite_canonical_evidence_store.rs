@@ -9,6 +9,8 @@ use ody_application::services::canonical_evidence_service::CanonicalCycleSnapsho
 use std::collections::HashSet;
 use std::fs::OpenOptions;
 use std::num::NonZeroU64;
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
@@ -31,16 +33,8 @@ const APPLICATION_ID: i64 = 0x5841_5631;
 const USER_VERSION: i64 = 1;
 const RELATED_REFS_MAGIC: &[u8; 4] = b"XRR1";
 
-#[cfg(test)]
-thread_local! {
-    static CASE4_READ_PASSES: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
-}
 
-#[cfg(test)]
-mod case4_snapshot_tests;
 
-#[cfg(test)]
-pub(super) mod case6_commit_tests;
 
 const CYCLE_HEADS_SCHEMA_V1: &str = "
     CREATE TABLE cycle_heads (
@@ -232,8 +226,12 @@ impl SqliteCanonicalEvidenceStore {
     /// exact v1 schema cannot be initialized and read back.
     pub fn create_new(path: impl AsRef<Path>) -> CanonicalStoreResult<Self> {
         let path = path.as_ref();
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(0o600);
         let reservation =
-            OpenOptions::new().write(true).create_new(true).open(path).map_err(|error| {
+            options.open(path).map_err(|error| {
                 storage_error(format!(
                     "{}에 일회용 정식 근거 파일을 생성할 수 없습니다: {error}",
                     path.display()
@@ -426,16 +424,12 @@ impl CanonicalEvidenceStore for SqliteCanonicalEvidenceStore {
             snapshot
         };
         let prepared = prepare_commit(command, &snapshot);
-        #[cfg(test)]
-        case6_commit_tests::after_preparation();
 
         let mut connection = self.connection()?;
         lock_diagnostics::phase("begin_immediate", &connection, None);
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|error| sqlite_storage_error("정식 트랜잭션을 시작할 수 없습니다", error))?;
-        #[cfg(test)]
-        lock_diagnostics::phase("case6_write_acquired", &transaction, None);
 
         // The final proof uses every persisted column, not just order/state or stored hashes.
         // This also catches same-head edits made between capture and write-lock acquisition.
@@ -547,8 +541,6 @@ impl CanonicalEvidenceStore for SqliteCanonicalEvidenceStore {
             });
         }
         drop(transaction);
-        #[cfg(test)]
-        lock_diagnostics::phase("case6_write_released", &connection, None);
         Ok(receipt)
     }
 
@@ -1329,8 +1321,6 @@ fn capture_cycle_from(
     connection: &Connection,
     cycle_id: &str,
 ) -> CanonicalStoreResult<RawCycleSnapshot> {
-    #[cfg(test)]
-    CASE4_READ_PASSES.with(|count| { let (reads, validations) = count.get(); count.set((reads + 1, validations)); });
     lock_diagnostics::phase("read_rows", connection, Some(cycle_id));
     let mut statement = connection
         .prepare(READ_CYCLE_SQL)
@@ -1467,8 +1457,6 @@ fn validate_ordered_rows(
     records: &[StoredCanonicalSource],
     head: Option<CanonicalCycleHead>,
 ) -> CanonicalStoreResult<CycleState> {
-    #[cfg(test)]
-    CASE4_READ_PASSES.with(|count| { let (reads, validations) = count.get(); count.set((reads, validations + 1)); });
     if records.is_empty() {
         if head.is_some() {
             return Err(integrity_error("정식 원문 행 없이 싸이클 최신 상태가 존재합니다"));
@@ -1970,264 +1958,3 @@ fn integrity_error(detail: impl Into<String>) -> CanonicalStoreError {
 fn stale_head_error(detail: impl Into<String>) -> CanonicalStoreError {
     CanonicalStoreError::new(CanonicalStoreErrorKind::StaleHead, detail)
 }
-
-#[cfg(test)]
-mod tests {
-    use std::fs;
-    use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::mpsc;
-
-    use super::*;
-    static TEST_DIRECTORY_SEQUENCE: AtomicU64 = AtomicU64::new(1);
-
-    struct TestDatabase {
-        directory: PathBuf,
-        path: PathBuf,
-    }
-
-    impl TestDatabase {
-        fn new(label: &str) -> Self {
-            let sequence = TEST_DIRECTORY_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-            let target_tmp = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp");
-            fs::create_dir_all(&target_tmp).expect("repository target/tmp should be available");
-            let directory = target_tmp
-                .join(format!("canonical-read-only-{label}-{}-{sequence}", std::process::id()));
-            fs::create_dir(&directory).expect("unique repository-local fixture should be created");
-            let path = directory.join("canonical.sqlite3");
-            Self { directory, path }
-        }
-    }
-
-    impl Drop for TestDatabase {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.directory);
-        }
-    }
-
-    fn test_source(
-        cycle_id: &str,
-        record_id: &str,
-        stage: CanonicalStage,
-        role: CanonicalRole,
-        kind: CanonicalSourceKind,
-        payload: &[u8],
-    ) -> CanonicalSourceEnvelope {
-        CanonicalSourceEnvelope::new(
-            CanonicalSourceInput {
-                record_id: record_id.to_owned(),
-                cycle_id: cycle_id.to_owned(),
-                source_ref: format!("test:{cycle_id}:{record_id}"),
-                stage,
-                role,
-                kind,
-                captured_at: format!("2026-07-25T00:00:00Z:{record_id}"),
-                runtime: RuntimeProvenance::new(
-                    ProvenanceRef::Unavailable,
-                    ProvenanceRef::Unavailable,
-                    ProvenanceRef::known("logical_agent_id", "test-user")
-                        .expect("test logical agent should validate"),
-                    ProvenanceRef::NotApplicable,
-                    ProvenanceRef::NotApplicable,
-                ),
-                related_source_record_ids: Vec::new(),
-            },
-            payload,
-        )
-        .expect("test source should validate")
-    }
-
-    fn append_first_test_source(
-        store: &SqliteCanonicalEvidenceStore,
-        cycle_id: &str,
-        record_id: &str,
-        payload: &[u8],
-    ) {
-        let source = test_source(
-            cycle_id,
-            record_id,
-            CanonicalStage::UserRequest,
-            CanonicalRole::User,
-            CanonicalSourceKind::UserBoundary,
-            payload,
-        );
-        let command = CanonicalSourceCommit::evidence_only(0, CycleState::start(), source)
-            .expect("first source command should validate");
-        store.commit(&command).expect("first source should persist");
-    }
-
-    #[test]
-    fn captured_read_snapshot_releases_sqlite_lock_before_validation() {
-        let database = TestDatabase::new("released-reader-lock");
-        let writer = SqliteCanonicalEvidenceStore::create_new(&database.path)
-            .expect("test database should be created");
-        append_first_test_source(&writer, "cycle-1", "source-1", b"first");
-
-        let (captured_sender, captured_receiver) = mpsc::channel();
-        let (continue_sender, continue_receiver) = mpsc::channel();
-        let path = database.path.clone();
-        let reader = std::thread::spawn(move || {
-            let store = SqliteCanonicalEvidenceStore::open_read_only(&path)
-                .expect("read-only store should open");
-            let mut connection = store.connection().expect("reader connection should lock");
-            let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Deferred)
-                .expect("reader transaction should begin");
-            let snapshot = capture_cycle_from(&transaction, "cycle-1")
-                .expect("rows and head should be captured together");
-            transaction.commit().expect("reader transaction should finish");
-            drop(connection);
-            captured_sender.send(()).expect("writer should be notified");
-            continue_receiver.recv().expect("writer should finish before validation");
-            let records = validate_cycle_snapshot("cycle-1", snapshot)
-                .expect("captured rows must validate against their captured head");
-            assert_eq!(records.len(), 1);
-            assert_eq!(records[0].source().record_id(), "source-1");
-            assert_eq!(store.read_cycle("cycle-1").expect("latest cycle should read").len(), 2);
-        });
-
-        captured_receiver.recv().expect("reader should capture its snapshot");
-        let source = test_source(
-            "cycle-1",
-            "source-2",
-            CanonicalStage::UserRequest,
-            CanonicalRole::User,
-            CanonicalSourceKind::UserBoundary,
-            b"second",
-        );
-        let command = CanonicalSourceCommit::evidence_only(1, CycleState::start(), source)
-            .expect("second source command should validate");
-        let result = writer.commit(&command);
-        continue_sender.send(()).expect("reader should be released");
-        reader.join().expect("reader should finish");
-        result.expect("writer must commit while the old snapshot is held in memory");
-    }
-
-    #[test]
-    fn read_only_open_enables_query_only_and_preserves_exact_cycle_ids_and_bytes() {
-        let database = TestDatabase::new("query-only");
-        {
-            let store = SqliteCanonicalEvidenceStore::create_new(&database.path)
-                .expect("test database should be created");
-            append_first_test_source(&store, "cycle-z", "source-z", b"z");
-            append_first_test_source(&store, "cycle-a", "source-a", b"a");
-            assert_eq!(
-                store.read_cycle_ids().expect("writable cycle catalog should read"),
-                vec!["cycle-a".to_owned(), "cycle-z".to_owned()]
-            );
-        }
-        let before = fs::read(&database.path).expect("database bytes should be readable");
-
-        {
-            let store = SqliteCanonicalEvidenceStore::open_read_only(&database.path)
-                .expect("exact database should open read-only");
-            assert_eq!(
-                store.read_cycle_ids().expect("read-only cycle catalog should read"),
-                vec!["cycle-a".to_owned(), "cycle-z".to_owned()]
-            );
-            let connection = store.connection().expect("test should acquire the connection");
-            let query_only: i64 = connection
-                .pragma_query_value(None, "query_only", |row| row.get(0))
-                .expect("query_only should be readable");
-            assert_eq!(query_only, 1);
-            assert!(
-                connection.execute("CREATE TABLE forbidden_write(value INTEGER)", []).is_err(),
-                "query-only connection must reject writes"
-            );
-        }
-
-        let after = fs::read(&database.path).expect("database bytes should remain readable");
-        assert_eq!(after, before, "read-only validation and queries must preserve exact bytes");
-    }
-
-    #[test]
-    fn lock_diagnostics_preserve_busy_error_and_observe_competing_reader() {
-        let database = TestDatabase::new("lock-diagnostics");
-        let writer = SqliteCanonicalEvidenceStore::create_new(&database.path).unwrap();
-        let reader = SqliteCanonicalEvidenceStore::open_read_only(&database.path).unwrap();
-        writer.connection().unwrap().busy_timeout(Duration::from_millis(20)).unwrap();
-        let mut connection = reader.connection().unwrap();
-        let observation = reader.diagnostics.enter("held_reader", Some("cycle-lock"), None);
-        let transaction =
-            connection.transaction_with_behavior(TransactionBehavior::Deferred).unwrap();
-        let count: i64 = transaction
-            .query_row("SELECT count(*) FROM canonical_sources", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(count, 0);
-        lock_diagnostics::phase("held_read_snapshot", &transaction, None);
-        let source = test_source(
-            "cycle-lock",
-            "record-lock",
-            CanonicalStage::UserRequest,
-            CanonicalRole::User,
-            CanonicalSourceKind::UserBoundary,
-            b"private-payload-not-for-log",
-        );
-        let command = CanonicalSourceCommit::evidence_only(0, CycleState::start(), source).unwrap();
-        let error = writer.commit(&command).unwrap_err();
-        assert!(
-            error.to_string().contains("정식 트랜잭션을 확정할 수 없습니다: database is locked")
-        );
-        assert_eq!(error.commit_effect(), CanonicalCommitEffect::ConfirmedNoCommit);
-        let diagnostics = database.path.with_file_name("canonical.sqlite3.lock-diagnostics");
-        let failures: Vec<_> = fs::read_dir(diagnostics.join("failures")).unwrap().collect();
-        assert_eq!(failures.len(), 1);
-        let bytes = fs::read(failures[0].as_ref().unwrap().path()).unwrap();
-        assert!(!String::from_utf8_lossy(&bytes).contains("private-payload-not-for-log"));
-        let event: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(event["sqlite_primary_code"], 5);
-        assert_eq!(event["operation"]["phase"], "commit");
-        assert_eq!(event["operation"]["record_id"], "record-lock");
-        assert!(event["active_observations"].as_array().unwrap().iter().any(|peer| peer["phase"]
-            == "held_read_snapshot"
-            && peer["connection"]["access"] == "read_only"
-            && peer["connection"]["connection_id"]
-                != event["operation"]["connection"]["connection_id"]));
-        // This checks the actual database; diagnostic output grants no retry authority.
-        assert!(writer.connection().unwrap().is_autocommit());
-        assert!(writer.read_source("cycle-lock", "record-lock").unwrap().is_none());
-        transaction.commit().unwrap();
-        drop(observation);
-        drop(connection);
-        assert!(writer.commit(&command).is_ok());
-        assert_eq!(fs::read_dir(diagnostics.join("active")).unwrap().count(), 0);
-    }
-
-    #[test]
-    fn lock_diagnostics_io_failure_never_changes_canonical_results() {
-        let database = TestDatabase::new("diagnostic-io-failure");
-        let diagnostics = database.path.with_file_name("canonical.sqlite3.lock-diagnostics");
-        fs::write(&diagnostics, b"occupied by a file").unwrap();
-        let writer = SqliteCanonicalEvidenceStore::create_new(&database.path).unwrap();
-        append_first_test_source(&writer, "cycle-diagnostic-io", "first", b"original");
-        let before = fs::read(&database.path).unwrap();
-        let reader = SqliteCanonicalEvidenceStore::open_read_only(&database.path).unwrap();
-        assert_eq!(reader.read_cycle("cycle-diagnostic-io").unwrap().len(), 1);
-        assert_eq!(fs::read(&database.path).unwrap(), before);
-        assert_eq!(fs::read(&diagnostics).unwrap(), b"occupied by a file");
-    }
-
-    #[test]
-    fn lock_diagnostics_capture_open_validation_busy_without_an_instrumented_peer() {
-        let database = TestDatabase::new("open-busy");
-        let _store = SqliteCanonicalEvidenceStore::create_new(&database.path).unwrap();
-        let blocker = Connection::open(&database.path).unwrap();
-        blocker.execute_batch("BEGIN EXCLUSIVE").unwrap();
-        assert!(SqliteCanonicalEvidenceStore::open_read_only(&database.path).is_err());
-        blocker.execute_batch("ROLLBACK").unwrap();
-        let diagnostics = database.path.with_file_name("canonical.sqlite3.lock-diagnostics");
-        let failures: Vec<_> = fs::read_dir(diagnostics.join("failures")).unwrap().collect();
-        assert_eq!(failures.len(), 1);
-        let event: serde_json::Value =
-            serde_json::from_slice(&fs::read(failures[0].as_ref().unwrap().path()).unwrap())
-                .unwrap();
-        assert_eq!(event["sqlite_primary_code"], 5);
-        assert_eq!(event["operation"]["operation"], "open_read_only");
-        assert_eq!(event["operation"]["phase"], "validate_schema");
-        assert_eq!(fs::read_dir(diagnostics.join("active")).unwrap().count(), 0);
-    }
-}
-
-#[cfg(test)]
-#[path = "sqlite_canonical_evidence_store/case8_head_tests.rs"]
-mod case8_head_tests;

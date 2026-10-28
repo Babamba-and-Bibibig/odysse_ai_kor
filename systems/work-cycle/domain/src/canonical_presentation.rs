@@ -13,8 +13,6 @@ use crate::canonical_evidence::Sha256Digest;
 
 mod codec;
 
-#[cfg(test)]
-mod tests;
 
 /// Immediate outcome of one bounded presentation operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

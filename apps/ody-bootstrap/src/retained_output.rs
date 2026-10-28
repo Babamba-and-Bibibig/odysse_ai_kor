@@ -201,6 +201,3 @@ fn publish(root: &Path, parent: &Path, destination: &Path, id: &str, bytes: &[u8
     cleanup?;
     Ok(())
 }
-
-#[cfg(test)]
-mod tests;

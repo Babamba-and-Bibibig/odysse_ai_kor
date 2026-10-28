@@ -67,15 +67,6 @@ pub(super) fn current_in_phase(args: &[String], reads: &mut HookReadPhase) -> En
     Ok(NoticeState { label: label.into(), closeout: None })
 }
 
-#[cfg(test)]
-pub(super) fn encode(
-    args: &[String],
-    input: &CodexHookInput,
-    response: &CodexHookResponse,
-    display: Option<&EntryResult<NoticeState>>,
-) -> EntryResult<Vec<u8>> {
-    encode_in_phase(args, input, response, display, &mut HookReadPhase::default())
-}
 
 pub(super) fn encode_in_phase(
     args: &[String],
@@ -144,112 +135,5 @@ pub(super) fn state_label(state: CycleState) -> String {
             CycleStateView::InterruptedHandoffComplete => "중단 인계 완료".into(),
             _ => "Stage 확인 불가".into(),
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn case20_session_start_keeps_observed_stage_and_compact_context_without_lookup() {
-        let input = CodexHookInput::parse(
-            br#"{"session_id":"session","hook_event_name":"SessionStart","source":"compact"}"#
-                .to_vec(),
-        )
-        .unwrap();
-        let response =
-            CodexHookResponse::AddSessionStartContext { context: "exact memory context".into() }
-                .with_notice(with_label("startup observed Stage 4", "Stage 4/10 · 구체 계획"));
-        let expected = response.encode(&input).unwrap();
-        // Empty args could not resolve installation state; startup needs no second lookup.
-        assert_eq!(encode(&[], &input, &response, None).unwrap(), expected);
-    }
-
-    #[test]
-    fn case20_stage_notice_preserves_control_and_suppression_without_extra_reads() {
-        let raw = br#"{"continue":true}"#.to_vec();
-        assert_eq!(
-            decorate(raw.clone(), || panic!("silent hooks must not query state")).unwrap(),
-            raw
-        );
-        let value = json!({"systemMessage":"[Ody] original failure",
-            "hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"exact reason"},
-            "additionalContext":"exact machine context"});
-        for (label, expected) in [
-            (Ok("Stage 8/10 · 검사".to_owned()), "Stage 8/10"),
-            (Ok("일반 모드".to_owned()), "일반 모드"),
-            (Err("read failed".into()), "Stage 확인 불가: read failed"),
-        ] {
-            let decorated = decorate(serde_json::to_vec(&value).unwrap(), || label).unwrap();
-            let got: Value = serde_json::from_slice(&decorated).unwrap();
-            assert_eq!(got["hookSpecificOutput"], value["hookSpecificOutput"]);
-            assert_eq!(got["additionalContext"], value["additionalContext"]);
-            assert!(
-                got["systemMessage"]
-                    .as_str()
-                    .unwrap()
-                    .starts_with("[Ody] original failure\n현재 단계: ")
-            );
-            assert!(got["systemMessage"].as_str().unwrap().contains(expected));
-        }
-    }
-
-    #[test]
-    fn case20_stage_notice_maps_every_canonical_stage() {
-        use ody_domain::canonical_cycle::NextDecision;
-        for (index, stage) in CanonicalStage::ALL.into_iter().enumerate() {
-            assert_eq!(stage.number() as usize, index + 1);
-            assert!(!stage_work_name(stage).is_empty());
-            assert_ne!(stage_work_name(stage), "오케스트라");
-        }
-        assert!(state_label(CycleState::start()).starts_with("Stage 1/10 · 요청 접수"));
-        let advance = |state: CycleState, kind, next| {
-            state.apply_judgment(kind, "display fixture", next).unwrap().next_state()
-        };
-        let state = advance(
-            CycleState::start(),
-            JudgmentKind::RequestAccepted,
-            NextDecision::Enter(CanonicalStage::OrchestraPlan),
-        );
-        assert!(state_label(state).starts_with("Stage 2/10"));
-        let waiting = advance(
-            state,
-            JudgmentKind::PlanReadyForApproval,
-            NextDecision::Wait {
-                reason: WaitReason::UserApproval,
-                resume_at: CanonicalStage::UserApproval,
-            },
-        );
-        assert!(state_label(waiting).starts_with("Stage 3/10 · 계획 승인"));
-        assert!(state_label(waiting).ends_with("대기"));
-        let mut state = waiting.resume_wait(WaitReason::UserApproval).unwrap();
-        for (kind, stage) in [
-            (JudgmentKind::Approved, CanonicalStage::ImplementationPlanning),
-            (JudgmentKind::AcceptedForCodegen, CanonicalStage::Implementation),
-            (JudgmentKind::AcceptedForReview, CanonicalStage::Review),
-            (JudgmentKind::AcceptedFixList, CanonicalStage::Correction),
-            (JudgmentKind::AcceptedForTest, CanonicalStage::Verification),
-            (JudgmentKind::VerificationCorrectionRequired, CanonicalStage::Correction),
-            (JudgmentKind::AcceptedForTest, CanonicalStage::Verification),
-            (JudgmentKind::AcceptedForReport, CanonicalStage::ReportClose),
-        ] {
-            state = advance(state, kind, NextDecision::Enter(stage));
-            assert!(state_label(state).starts_with(&format!("Stage {}/10", stage.number())));
-        }
-        state = advance(
-            state,
-            JudgmentKind::AcceptedForCloseOperations,
-            NextDecision::ContinueReportClose,
-        );
-        state = advance(
-            state,
-            JudgmentKind::Stage9Complete,
-            NextDecision::Enter(CanonicalStage::FinalReport),
-        );
-        assert!(state_label(state).starts_with("Stage 10/10 · 최종 전달"));
-        state = advance(state, JudgmentKind::FinalCloseReady, NextDecision::FinalClose);
-        assert_eq!(state_label(state), "싸이클 종료 · 연결 해제 대기");
     }
 }

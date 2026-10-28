@@ -11,8 +11,6 @@ use ody_domain::canonical_evidence::Sha256Digest;
 type FileResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
-#[cfg(test)]
-mod case11_read_tests;
 
 pub(crate) fn path(bootstrap_root: &Path, hash: Sha256Digest) -> PathBuf {
     bootstrap_root.join(".xavi/codex-hooks/delegated-inputs").join(format!("{hash}.txt"))

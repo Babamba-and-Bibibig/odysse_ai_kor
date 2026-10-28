@@ -366,6 +366,15 @@ def recover(root, transaction):
         finish_install(root, transaction)
         print("중단된 Ody 설치 갱신을 완료했습니다.")
         return
+    # Validate the rollback bytes before creating a lock or restoring anything.
+    # Retain these exact bytes so a later path read cannot bypass validation.
+    backup = plain(work, "index.before")
+    try:
+        index_before = backup.read_bytes()
+    except FileNotFoundError:
+        raise ValueError("복구할 Git index 백업이 없습니다. 백업과 미완료 기록을 보존하세요.") from None
+    if sha(index_before) != transaction["index_before"]:
+        raise ValueError("복구할 Git index 백업의 해시가 다릅니다. 백업을 확인하세요.")
     lock = owned_index_lock(root, transaction)
     if not lock.exists():
         with lock.open("xb") as stream:
@@ -389,7 +398,7 @@ def recover(root, transaction):
             path.unlink()
     if head != transaction["old_head"]:
         git(root, "update-ref", "refs/heads/main", transaction["old_head"], head)
-    atomic(root / ".git/index", (work / "index.before").read_bytes())
+    atomic(root / ".git/index", index_before)
     if lock.exists():
         lock.unlink()
     for name in reversed(transaction["created_directories"]):

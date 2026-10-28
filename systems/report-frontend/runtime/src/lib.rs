@@ -6,6 +6,7 @@
 pub mod content_addressed_report;
 pub mod codex_rollout_token_reader;
 mod operational_token_usage_json;
+mod private_filesystem;
 pub mod project_cycle_catalog_reader;
 pub mod project_profile;
 pub mod project_report_runtime;

@@ -3,10 +3,6 @@
 use super::*;
 use ody_application::services::control_boundary_service::root_turn_recovery as contract;
 
-#[cfg(test)]
-mod case3_tests;
-#[cfg(test)]
-mod review_20261023;
 
 pub(super) const CONNECTED: &str = "Ody 호스트 복구 턴을 기존 정식 실행권에 연결했습니다. 승인·단계·담당·저장 결과는 유지됩니다. 연결은 담당 시작·검사 재실행·작업 완료를 뜻하지 않습니다. 저장된 반환이 있으면 먼저 검토하고, 실행 효과가 불명확하면 기존 근거를 확인하세요. 최신 상태의 head와 명령을 조회한 뒤 남은 작업을 계속하세요.";
 pub(super) const WAITING: &str = "Ody 작업 중단 / 실행권 연결 대기: 기존 승인·단계·저장 결과는 유지됩니다. 현재 턴의 공식 호스트 계보를 확인할 수 없으면 실제 사용자 보충 입력으로 연결할 수 있습니다. 일반 질문도 보충 입력이 될 수 있으며 Stage3 계획 승인용 계속 표식을 요구하지 마세요. 자동 재시작 안내를 사용자 입력으로 만들거나 같은 거절 명령을 반복하지 마세요. 연결 뒤 저장된 반환과 실행 효과를 먼저 확인하세요.";

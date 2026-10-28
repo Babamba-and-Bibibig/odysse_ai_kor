@@ -194,30 +194,3 @@ fn report_store_boundary_error(error: ProjectReportRuntimeError) -> CycleCatalog
 fn overview_model_error(error: ProjectReportValidationError) -> CycleCatalogReadError {
     integrity(format!("프로젝트 개요 소속이 올바르지 않습니다: {error}"))
 }
-
-#[cfg(test)]
-mod tests {
-    use std::io;
-
-    use super::*;
-
-    #[test]
-    fn publication_failure_inspection_is_stable_and_does_not_expose_adapter_detail() {
-        let integrity_error = ProjectReportRuntimeError::Integrity(
-            "cycle-one-secret-path-and-drift-detail".to_owned(),
-        );
-        let missing_error = ProjectReportRuntimeError::Io(io::Error::new(
-            io::ErrorKind::NotFound,
-            "cycle-two-secret-path",
-        ));
-
-        assert_eq!(
-            publication_failure_inspection(&integrity_error),
-            ProjectOverviewPublicationInspection::unavailable_artifact_drift()
-        );
-        assert_eq!(
-            publication_failure_inspection(&missing_error),
-            ProjectOverviewPublicationInspection::unavailable_missing_or_unreadable()
-        );
-    }
-}

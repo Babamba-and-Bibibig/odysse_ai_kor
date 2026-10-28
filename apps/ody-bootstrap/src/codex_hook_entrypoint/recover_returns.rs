@@ -144,27 +144,7 @@ pub(super) fn codex_sessions_root() -> EntryResult<PathBuf> {
     Ok(codex_root.join("sessions"))
 }
 
-#[cfg(test)]
-pub(super) fn run_with_sessions(
-    database: &Path,
-    root: &RootContext<'_>,
-    inspect_native: bool,
-    sessions: &Path,
-) -> EntryResult<String> {
-    run_with_observer(database, root, inspect_native, sessions, None)
-}
 
-#[cfg(test)]
-pub(super) fn run_with_observer(
-    database: &Path,
-    root: &RootContext<'_>,
-    inspect_native: bool,
-    sessions: &Path,
-    observer: Option<&WorkerObserver>,
-) -> EntryResult<String> {
-    inspect_with_observer(database, root, inspect_native, sessions, observer)
-        .map(|result| result.notice)
-}
 
 pub(super) fn inspect_with_observer(
     database: &Path,

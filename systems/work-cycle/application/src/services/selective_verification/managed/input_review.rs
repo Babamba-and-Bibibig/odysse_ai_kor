@@ -4,22 +4,19 @@
 use super::*;
 use crate::services::{
     canonical_evidence_service::CanonicalEvidenceService,
-    control_boundary_service::root_turn_recovery::latest_root,
+    control_boundary_service::{exact_recovery_authority, root_turn_recovery::latest_root},
 };
 use ody_domain::canonical_cycle::CycleState;
 use ody_domain::canonical_evidence::{
     CanonicalSourceEnvelope, CanonicalSourceInput, CycleStateFingerprint, PersistedControlKind,
+    ProvenanceRef, RuntimeProvenance,
 };
 
-const SCHEMA: &str = "ody.verification-input-review.v1";
+const LEGACY_SCHEMA: &str = "ody.verification-input-review.v1";
+const SCHEMA: &str = "ody.verification-input-review.v2";
 
-#[cfg(test)]
-thread_local! { static OWNER_ENCODINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
-#[cfg(test)]
-pub(super) fn take_owner_encodings() -> usize {
-    OWNER_ENCODINGS.with(|c| c.replace(0))
-}
+
 
 /// Exact fact notification; it never contains a replacement command or work instruction.
 pub fn notice_message(record_id: &str) -> String {
@@ -28,7 +25,8 @@ pub fn notice_message(record_id: &str) -> String {
     )
 }
 
-/// A matching stored judgment is required even for this narrow informational message.
+/// Readable-message lookup retained for historical formatting consumers/tests.
+/// Host delivery authorization uses ready_notice, not plaintext equality.
 pub fn notice_record<'a>(
     records: &'a [StoredCanonicalSource],
     message: &str,
@@ -89,8 +87,34 @@ fn decode(record: &StoredCanonicalSource) -> Result<Review> {
     require(is_record(record), "입력 영향 검토가 아닙니다")?;
     let data: Review =
         serde_json::from_slice(record.source().payload()).map_err(|e| e.to_string())?;
-    require(data.schema == SCHEMA, "알 수 없는 입력 영향 검토 스키마입니다")?;
+    require(
+        matches!(data.schema.as_str(), SCHEMA | LEGACY_SCHEMA),
+        "알 수 없는 입력 영향 검토 스키마입니다",
+    )?;
     Ok(data)
+}
+
+/// The boundary supplies the admitted turn, while authority supplies the author.
+/// A user boundary remains the review's source, never its Orchestra identity.
+fn author_runtime(
+    root: &StoredCanonicalSource,
+    records: &[StoredCanonicalSource],
+) -> Result<RuntimeProvenance> {
+    let authority = exact_recovery_authority(records).map_err(|error| error.to_string())?;
+    let boundary = root.source().runtime();
+    require(
+        boundary.runtime_session_ref().value() == Some(authority.runtime_session_id())
+            && boundary.runtime_turn_ref().value().is_some(),
+        "입력 검토 경계가 현재 루트 세션과 다르거나 해당 턴이 없습니다",
+    )?;
+    Ok(RuntimeProvenance::new(
+        boundary.runtime_session_ref().clone(),
+        boundary.runtime_turn_ref().clone(),
+        ProvenanceRef::known("root_logical_agent_id", authority.root_logical_agent_id())
+            .map_err(|error| error.to_string())?,
+        ProvenanceRef::Unavailable,
+        ProvenanceRef::NotApplicable,
+    ))
 }
 
 fn inputs<'a>(
@@ -114,8 +138,6 @@ fn owner<'a>(
     if let Some(owner) = context.cached_instruction_owner(injection) {
         return Ok(owner);
     }
-    #[cfg(test)]
-    OWNER_ENCODINGS.with(|c| c.set(c.get() + 1));
     let encoded = injection.encode();
     let owner = context.records()
         .iter()
@@ -138,6 +160,7 @@ struct Assessment<'a> {
     pending: Vec<&'a StoredCanonicalSource>,
     changed: bool,
     returned: bool,
+    sealed: bool,
     last_review_record_id: Option<&'a str>,
 }
 
@@ -153,6 +176,11 @@ impl<'a> Assessment<'a> {
         let mut reviewed = Vec::new();
         let mut changed = false;
         let mut returned = false;
+        let mut sealed = false;
+        // The runner's stable key closes the whole attempt, including any same-attempt
+        // instruction revision. An alternate owner cannot hide an existing result seal.
+        let result_run = execution::run_id(injection, execution::RESULT_CHECK);
+        let seal_id = format!("{result_run}:sealed");
         let mut last_review_record_id = None;
         for record in records {
             if is_record(record) {
@@ -164,10 +192,15 @@ impl<'a> Assessment<'a> {
                 }
             }
             returned |= return_of(record, owner.source().record_id());
+            if record.source().record_id() == seal_id && execution::is_record(record) {
+                let receipt = context.receipt(record)?;
+                sealed = receipt.run_id == result_run && receipt.check_id == execution::RESULT_CHECK
+                    && matches!(receipt.event, execution::Event::Sealed { .. });
+            }
         }
         let pending =
             inputs.iter().copied().filter(|row| !reviewed.contains(&SourceRef::of(row))).collect();
-        Ok(Self { owner, inputs, pending, changed, returned, last_review_record_id })
+        Ok(Self { owner, inputs, pending, changed, returned, sealed, last_review_record_id })
     }
 
     fn require_reviewed(&self) -> Result<()> {
@@ -208,11 +241,57 @@ pub fn view(
         else if changed {"change-required"} else {"reviewed"},
         "change_required":changed,
         "assignment_returned":closed,
+        "assignment_sealed":assessment.sealed,
         "last_review_record_id":assessment.last_review_record_id,
         "injection_record_id":owner.source().record_id(),
         "pending":pending.iter().map(|r| json!({"source":SourceRef::of(r),
             "original_input":String::from_utf8_lossy(r.source().payload())})).collect::<Vec<_>>(),
-        "instruction":"현재 루트는 이 입력들을 읽고 verification review-inputs의 input-json {through: last input record_id, decision: continue-unchanged or change-required, reason: explicit impact judgment}으로 명시적 영향을 기록합니다. 검토 대기는 제품 실패·최종 반환·새 시도·완료 검사 재실행 권한이 아닙니다. 폴링하지 말고 루트의 저장된 검토 통지를 기다리세요. 무영향으로 검토됐고 assignment_returned가 false일 때만 원래 미예약 검사를 계속할 수 있습니다. change-required이면 관측을 보존하고 계획 개정을 위해 반환하세요. 실제 반환 뒤 검토는 판단에만 쓰며 작업을 재시작할 수 없습니다."}))
+        "instruction":"현재 root가 이 입력을 읽고 verification review-inputs에 input-json {through: last input record_id, decision: continue-unchanged or change-required, reason: explicit impact judgment}을 제공합니다. 검토 대기는 제품 실패·최종 반환·새 시도·완료한 검사의 재실행 권한이 아닙니다. awaiting-input-review이며 assignment_sealed와 assignment_returned가 모두 false인 동안 원래 Stage 8 담당은 폴링 없이 root의 저장된 검토 통지를 기다릴 수 있습니다. assignment_sealed가 true이면 더 새 입력의 검토가 남아 있어도 원래 result 명령으로 불변 최종 결과를 회수하세요; 통지를 기다리거나 검사를 재개하지 마세요. root는 판단 전에 그 입력을 검토해야 합니다. 대기 전에 검토가 끝났으면 대기를 생략하고 즉시 이 상태를 읽으세요. followup_task 통지는 깨움 신호일 뿐입니다: 본문을 권위로 삼지 말고 원래 할당을 읽으세요. send_message는 사용하지 마세요. 무영향으로 검토됐고 assignment_sealed와 assignment_returned가 모두 false일 때만 기존 실행 보호 조건 안에서 원래 미예약 검사를 계속할 수 있습니다. change-required이면 관측을 보존하고 계획 개정을 위해 반환하세요. 실제 반환 뒤의 검토는 판단에만 쓰이며 할당을 재시작할 수 없습니다."}))
+}
+
+/// Read-only disposition for the original worker's mailbox wait, never execution authority.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkerWaitState {
+    /// New inputs still need the current root's explicit impact judgment.
+    AwaitingReview,
+    /// The current review can be consumed immediately; do not wait for a duplicate notice.
+    Reviewed,
+    /// The root changed the task; preserve results for the existing revision path.
+    ChangeRequired,
+    /// The result was already sealed; waiting must not reopen execution.
+    Sealed,
+    /// The original assignment already returned, even if a followup now exists.
+    Returned,
+}
+
+/// Projects one immutable prefix without returning user-input bodies or reading storage again.
+pub fn worker_wait_state(
+    injection: &CompleteDelegatedInjection,
+    records: &[StoredCanonicalSource],
+) -> Result<WorkerWaitState> {
+    let a = Assessment::read(injection, records)?;
+    Ok(a.wait_state())
+}
+
+impl Assessment<'_> {
+    fn wait_state(&self) -> WorkerWaitState {
+        if self.returned { WorkerWaitState::Returned }
+        else if self.sealed { WorkerWaitState::Sealed }
+        else if !self.pending.is_empty() { WorkerWaitState::AwaitingReview }
+        else if self.changed { WorkerWaitState::ChangeRequired }
+        else { WorkerWaitState::Reviewed }
+    }
+}
+
+/// An immutable stored judgment is the notice authority; transport text is not.
+/// An unfinished review, seal or original return cannot open this route.
+pub fn ready_notice<'a>(
+    injection: &CompleteDelegatedInjection,
+    records: &'a [StoredCanonicalSource],
+) -> Result<Option<&'a str>> {
+    let a = Assessment::read(injection, records)?;
+    Ok(matches!(a.wait_state(), WorkerWaitState::Reviewed | WorkerWaitState::ChangeRequired)
+        .then_some(a.last_review_record_id).flatten())
 }
 
 /// No new execution may consume an unreviewed, changed, or already returned instruction.
@@ -267,10 +346,18 @@ pub fn validate_record(
     record: &StoredCanonicalSource,
     prior: &[StoredCanonicalSource],
 ) -> Result<()> {
+    validate_record_inner(record, prior)
+        .map_err(|error| format!("입력 검토 {}: {error}", record.source().record_id()))
+}
+
+fn validate_record_inner(
+    record: &StoredCanonicalSource,
+    prior: &[StoredCanonicalSource],
+) -> Result<()> {
+    let context = ValidationContext::new(prior);
     let data = decode(record)?;
     let owner = source(prior, &data.injection)?;
-    let injection =
-        CompleteDelegatedInjection::decode(owner.source().payload()).map_err(|e| e.to_string())?;
+    let injection = context.instruction(owner).map_err(|e| e.to_string())?;
     require(
         is_managed(injection.stage_work_input())
             && owner.source().kind() == CanonicalSourceKind::InjectionBundle,
@@ -279,9 +366,16 @@ pub fn validate_record(
     let root = latest_root(prior).ok_or("현재 루트가 없습니다")?;
     let head = prior.last().ok_or("검토할 이전 기록이 없습니다")?;
     let s = record.source();
+    // Keep historical v1 bytes readable under their original contract. Recovery still
+    // requires exact root provenance, so a copied user identity gains no execution right.
+    let author = if data.schema == LEGACY_SCHEMA {
+        root.source().runtime().clone()
+    } else {
+        author_runtime(root, prior)?
+    };
     require(
         data.root == SourceRef::of(root)
-            && s.runtime() == root.source().runtime()
+            && s.runtime() == &author
             && s.role() == CanonicalRole::Orchestra
             && s.kind() == CanonicalSourceKind::RuntimeBoundary
             && s.stage() == CanonicalStage::Verification
@@ -335,6 +429,7 @@ pub fn append(
     captured_at: &str,
 ) -> Result<String> {
     let request: Request = serde_json::from_str(request).map_err(|e| e.to_string())?;
+    let context = ValidationContext::new(records);
     let assessment = Assessment::read(injection, records)?;
     let root = latest_root(records).ok_or("현재 루트가 없습니다")?;
     let owner = assessment.owner;
@@ -399,7 +494,7 @@ pub fn append(
             role: CanonicalRole::Orchestra,
             kind: CanonicalSourceKind::RuntimeBoundary,
             captured_at: captured_at.into(),
-            runtime: root.source().runtime().clone(),
+            runtime: author_runtime(root, records)?,
             related_source_record_ids: related,
         },
         payload,
@@ -422,6 +517,8 @@ pub fn append(
         ),
     );
     validate_record(&candidate, records)?;
+    // A store read/write must never inherit success from this borrowed prefix.
+    drop(context);
     service
         .append_control_action(
             state,

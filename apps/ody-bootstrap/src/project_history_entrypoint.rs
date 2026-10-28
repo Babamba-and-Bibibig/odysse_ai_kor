@@ -39,8 +39,6 @@ pub(crate) use continuation::{
     DetectedContinuationCompositionInput, RecoveryPlanningInput, apply_recovery_plan,
     persist_detected_cross_session_continuation, plan_cross_session_recovery,
 };
-#[cfg(test)]
-pub(crate) use continuation::{RecoveryHistoryAction, RecoveryPlanFacts, classify_recovery_plan};
 mod terminal;
 pub(crate) use terminal::{
     TerminalBindingCompositionInput, TerminalCompositionDisposition,

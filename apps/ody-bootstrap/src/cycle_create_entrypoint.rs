@@ -3,9 +3,12 @@
 use std::error::Error;
 use std::fs;
 use std::io;
+#[cfg(unix)]
+use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 
 type CliResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
+
 
 pub(crate) fn prepare_empty_cycle(repository_root: &Path, cycle_id: &str) -> CliResult<PathBuf> {
     validate_cycle_id(cycle_id)?;
@@ -46,7 +49,11 @@ fn ensure_plain_directory(path: &Path) -> CliResult<()> {
         }
         Ok(_) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            fs::create_dir(path)?;
+            let mut builder = fs::DirBuilder::new();
+            builder.recursive(false);
+            #[cfg(unix)]
+            builder.mode(0o700);
+            builder.create(path)?;
             Ok(())
         }
         Err(error) => Err(error.into()),

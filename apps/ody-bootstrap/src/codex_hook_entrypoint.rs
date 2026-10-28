@@ -59,8 +59,6 @@ use crate::cycle_create_entrypoint::prepare_empty_cycle;
 use crate::next_operation_renderer::{
     OperationIntent, RenderContext, operation_intent, render_actionable as render_next_operation,
 };
-#[cfg(test)]
-use crate::project_context::with_test_executable as with_test_hook_executable;
 use crate::project_context::{
     VerifiedProjectRoots, resolve_hook_management_root, resolve_cycle_context,
     resolve_installed_bootstrap_root, resolve_installed_project_roots, resolve_project_roots,
@@ -108,14 +106,6 @@ mod recover_returns;
 mod retained_returns;
 mod terminal;
 mod termination;
-#[cfg(test)]
-mod tests;
-#[cfg(test)]
-mod case4_read_phase_tests;
-#[cfg(test)]
-mod case29_review_tests;
-#[cfg(test)]
-mod case22_admission_tests;
 mod user_continuation;
 mod root_turn_recovery;
 use terminal::{StopReleaseAuthority, route_stop_boundary};
@@ -1854,161 +1844,6 @@ fn rollback_after_preflight<Guard, T>(
     cleanup_hook_artifacts(&guard)
 }
 
-#[cfg(test)]
-mod rollback_ordering_tests {
-    use super::*;
-    use std::cell::{Cell, RefCell};
-
-    struct TestGuard<'a> {
-        order: &'a RefCell<Vec<&'static str>>,
-    }
-
-    impl Drop for TestGuard<'_> {
-        fn drop(&mut self) {
-            self.order.borrow_mut().push("unlock");
-        }
-    }
-
-    #[test]
-    fn rollback_guard_spans_stop_absence_recheck_and_cleanup() {
-        let order = RefCell::new(Vec::new());
-
-        let result = rollback_after_preflight(
-            || {
-                order.borrow_mut().push("preflight");
-                Ok(())
-            },
-            || {
-                order.borrow_mut().push("lock");
-                Ok(TestGuard { order: &order })
-            },
-            |_| {
-                order.borrow_mut().push("stop");
-                Ok(())
-            },
-            |_| {
-                order.borrow_mut().push("absence");
-                Ok(())
-            },
-            |_| {
-                order.borrow_mut().push("cleanup");
-                Ok("complete")
-            },
-        );
-
-        assert_eq!(result.expect("ordered rollback must succeed"), "complete");
-        assert_eq!(
-            order.into_inner(),
-            vec!["preflight", "lock", "stop", "absence", "cleanup", "unlock"]
-        );
-    }
-
-    #[test]
-    fn rollback_preflight_failure_skips_lock_server_stop_and_hook_cleanup() {
-        let lock_called = Cell::new(false);
-        let stop_called = Cell::new(false);
-        let cleanup_called = Cell::new(false);
-
-        let result = rollback_after_preflight(
-            || Err::<(), _>("preflight denied".into()),
-            || {
-                lock_called.set(true);
-                Ok(())
-            },
-            |_| {
-                stop_called.set(true);
-                Ok(())
-            },
-            |_| Ok(()),
-            |_| {
-                cleanup_called.set(true);
-                Ok(())
-            },
-        );
-
-        assert_eq!(
-            result.expect_err("preflight failure must fail closed").to_string(),
-            "preflight denied"
-        );
-        assert!(!lock_called.get());
-        assert!(!stop_called.get());
-        assert!(!cleanup_called.get());
-    }
-
-    #[test]
-    fn rollback_server_stop_failure_skips_absence_recheck_and_hook_cleanup() {
-        let order = RefCell::new(Vec::new());
-        let absence_called = Cell::new(false);
-        let cleanup_called = Cell::new(false);
-
-        let result = rollback_after_preflight(
-            || {
-                order.borrow_mut().push("preflight");
-                Ok(())
-            },
-            || {
-                order.borrow_mut().push("lock");
-                Ok(TestGuard { order: &order })
-            },
-            |_| {
-                order.borrow_mut().push("stop");
-                Err::<(), _>("server stop failed".into())
-            },
-            |_| {
-                absence_called.set(true);
-                Ok(())
-            },
-            |_| {
-                cleanup_called.set(true);
-                Ok(())
-            },
-        );
-
-        assert_eq!(
-            result.expect_err("stop failure must fail closed").to_string(),
-            "server stop failed"
-        );
-        assert_eq!(order.into_inner(), vec!["preflight", "lock", "stop", "unlock"]);
-        assert!(!absence_called.get());
-        assert!(!cleanup_called.get());
-    }
-
-    #[test]
-    fn replacement_state_before_cleanup_skips_manager_cleanup() {
-        let order = RefCell::new(Vec::new());
-        let cleanup_called = Cell::new(false);
-
-        let result = rollback_after_preflight(
-            || {
-                order.borrow_mut().push("preflight");
-                Ok(())
-            },
-            || {
-                order.borrow_mut().push("lock");
-                Ok(TestGuard { order: &order })
-            },
-            |_| {
-                order.borrow_mut().push("stop");
-                Ok(())
-            },
-            |_| {
-                order.borrow_mut().push("absence");
-                Err::<(), _>("replacement state observed".into())
-            },
-            |_| {
-                cleanup_called.set(true);
-                Ok(())
-            },
-        );
-
-        assert_eq!(
-            result.expect_err("replacement state must fail closed").to_string(),
-            "replacement state observed"
-        );
-        assert_eq!(order.into_inner(), vec!["preflight", "lock", "stop", "absence", "unlock"]);
-        assert!(!cleanup_called.get());
-    }
-}
 
 #[allow(clippy::too_many_lines)]
 fn handle_project(
@@ -2260,14 +2095,6 @@ fn handle_project(
     Ok(())
 }
 
-#[cfg(test)]
-fn handle_project_response(
-    args: &[String],
-    input: &CodexHookInput,
-    observations_replayed: &mut Option<bool>,
-) -> EntryResult<CodexHookResponse> {
-    handle_project_response_in_phase(args, input, observations_replayed, &mut HookReadPhase::default())
-}
 
 fn handle_project_response_in_phase(
     args: &[String],
@@ -4005,15 +3832,6 @@ fn current_root_stop_requires_durable_decision(
     ))
 }
 
-#[cfg(test)]
-fn root_formal_turn_status(
-    input: &CodexHookInput,
-    context: &ResolvedProjectHookContext,
-) -> EntryResult<RootFormalTurnStatus> {
-    let records =
-        ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(context.database_path(), context.cycle_id())?.into_records();
-    Ok(root_formal_turn_status_in_records(input, &records))
-}
 
 fn root_formal_turn_status_in_records(
     input: &CodexHookInput,

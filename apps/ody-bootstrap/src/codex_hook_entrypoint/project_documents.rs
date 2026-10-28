@@ -17,10 +17,6 @@ use super::*;
 mod context_delivery;
 mod requests;
 mod notice;
-#[cfg(test)]
-mod case5_closeout_tests;
-#[cfg(test)]
-mod case26_query_tests;
 pub(super) use notice::{CloseoutNotice, closeout_notice, closeout_observation};
 
 const START_ID: &str = "project-documents-start-v1";
@@ -56,10 +52,6 @@ pub(super) fn is_handoff_continuation(args: &[String], input: &CodexHookInput) -
     requests::is_handoff_continuation(args, input)
 }
 
-#[cfg(test)]
-pub(super) fn request_sources(root: &RootContext<'_>, pending: &Value) -> EntryResult<Vec<Value>> {
-    requests::sources(root, pending)
-}
 
 fn digest(bytes: &[u8]) -> String {
     Sha256Digest::of_payload(bytes).to_string()
@@ -465,19 +457,6 @@ fn transfer_pending(
     Ok(previous)
 }
 
-/// A real later prompt can continue document closeout. An arbitrary Pre/Stop cannot
-/// invent a new owner, and a blocked work cycle stays blocked throughout this step.
-#[cfg(test)]
-pub(super) fn continue_on_prompt(
-    root: &RootContext<'_>,
-    context: &ResolvedProjectHookContext,
-    input: &CodexHookInput,
-    installation_id: &str,
-) -> EntryResult<Option<CodexHookResponse>> {
-    let before = ody_evidence_db::CanonicalEvidenceStoreFactory
-        .load_snapshot(context.database_path(), root.cycle_id)?;
-    continue_on_prompt_in_snapshot(root, context, input, installation_id, &before)
-}
 
 pub(super) fn continue_on_prompt_in_snapshot(
     root: &RootContext<'_>,

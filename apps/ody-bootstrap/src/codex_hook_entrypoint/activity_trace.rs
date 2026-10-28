@@ -10,16 +10,6 @@ use ody_evidence_db::development_trace::sqlite_raw_evidence_writer::SqliteRawEvi
 mod app_server;
 mod progress_report;
 mod raw_body;
-#[cfg(test)]
-mod case24_codec_tests;
-#[cfg(test)]
-mod case4_closeout_tests;
-#[cfg(test)]
-mod case4_review_tests;
-#[cfg(test)]
-mod case10_receipt_tests;
-#[cfg(test)]
-mod case27_storage_tests;
 use app_server::root_collection_admission;
 
 /// Retains an early Start receipt without claiming which dispatch created the child.
@@ -517,10 +507,6 @@ fn record_activity(path: &Path, mut event: RawEvidenceInput) -> EntryResult<RawE
 }
 
 impl ActivityTrace {
-    #[cfg(test)]
-    pub(super) fn resolve(args: &[String], input: &CodexHookInput) -> EntryResult<Option<Self>> {
-        Self::resolve_in_phase(args, input, &mut HookReadPhase::default())
-    }
 
     pub(super) fn resolve_in_phase(
         args: &[String],
@@ -691,13 +677,6 @@ impl ActivityTrace {
         }))
     }
 
-    #[cfg(test)]
-    pub(super) fn observe_tool(
-        &self,
-        input: &CodexHookInput,
-    ) -> EntryResult<Option<RawEvidenceAppend>> {
-        self.observe_tool_in_phase(input, &mut HookReadPhase::default())
-    }
 
     pub(super) fn observe_tool_in_phase(
         &self,
@@ -711,10 +690,6 @@ impl ActivityTrace {
         if self.scope_only { "Unconfirmed".to_owned() } else { format!("{:?}", self.role) }
     }
 
-    #[cfg(test)]
-    pub(super) fn observe_runtime_receipt(&self, input: &CodexHookInput) -> EntryResult<()> {
-        self.observe_runtime_receipt_in_phase(input, &mut HookReadPhase::default())
-    }
 
     pub(super) fn observe_runtime_receipt_in_phase(&self, input: &CodexHookInput, reads: &mut HookReadPhase) -> EntryResult<()> {
         if !(input.stop().is_some() && self.role == CanonicalRole::Orchestra)

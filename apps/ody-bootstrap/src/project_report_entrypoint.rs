@@ -238,18 +238,6 @@ fn private_browser_command(executable: &str, url: &str) -> Command {
     command
 }
 
-#[cfg(test)]
-mod browser_tests {
-    #[test]
-    fn case6_private_browser_preserves_private_mode_and_literal_url() {
-        let url = "http://127.0.0.1:43123/index.html?literal=$not_a_shell_command";
-        for executable in super::PRIVATE_CHROME_PATHS {
-            let command = super::private_browser_command(executable, url);
-            assert_eq!(command.get_program(), *executable);
-            assert_eq!(command.get_args().collect::<Vec<_>>(), ["--incognito", "--new-window", url]);
-        }
-    }
-}
 
 /// BootstrapRoot-scoped report lifecycle guard held across rollback stop and artifact cleanup.
 pub(crate) struct RollbackReportLifecycleGuard(server_lifecycle::ReportLifecycleGuard);

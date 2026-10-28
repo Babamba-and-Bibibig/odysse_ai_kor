@@ -1,4 +1,6 @@
 use std::fs::OpenOptions;
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -12,7 +14,11 @@ use super::schema_definition::{
 use super::{integrity_error, storage_error};
 
 pub(super) fn reserve_new_file(path: &Path) -> ProjectHistoryStoreResult<()> {
-    OpenOptions::new().write(true).create_new(true).open(path).map(|_| ()).map_err(|error| {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    options.open(path).map(|_| ()).map_err(|error| {
         storage_error(format!(
             "{}에 프로젝트 이력 파일을 생성할 수 없습니다: {error}",
             path.display()

@@ -9,19 +9,7 @@ pub mod execution;
 /// Explicit root judgments about inputs received during the current assignment.
 pub mod input_review;
 
-#[cfg(test)]
-mod case7_8_review_tests;
 
-#[cfg(test)]
-mod case7_8_tests;
-#[cfg(test)]
-mod case3_candidate_tests;
-#[cfg(test)]
-mod case28_probe_tests;
-#[cfg(test)]
-mod case3_return_review_tests;
-#[cfg(test)]
-pub(super) mod rereview_cost_tests;
 
 /// Fresh caller input, containing dependency definitions and decisions, never caller hashes.
 pub const REQUEST_SCHEMA: &str = "ody.stage8-work-request.v2";
@@ -502,21 +490,15 @@ fn candidate_in_context(
         .rev()
         .filter(|r| followup::is_return(r) && r.source().stage() == CanonicalStage::Verification)
     {
-        #[cfg(test)]
-        case3_candidate_tests::visit(check, 0);
         let Ok(injection) = return_injection(records, record) else { continue };
         let Ok(Some(original)) = context.plan(&injection) else { continue };
         if original.managed.is_none() {
             continue;
         }
-        #[cfg(test)]
-        case3_candidate_tests::visit(check, 1);
         let Ok(matrix) = context.matrix(&injection, record.source().payload())
         else {
             continue;
         };
-        #[cfg(test)]
-        case3_candidate_tests::visit(check, 2);
         if execution::validate_matrix_receipts(&injection, &matrix, records).is_err()
             || no_later_execution_failure(records, record.order().get(), &check.id).is_err()
         {

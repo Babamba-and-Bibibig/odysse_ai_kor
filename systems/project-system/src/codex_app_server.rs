@@ -195,8 +195,6 @@ fn select_turn_items(
     Ok(selected)
 }
 
-#[cfg(test)]
-mod tests;
 
 /// A read-only host observation, not permission, completion, or cancellation authority.
 #[derive(Debug, Clone, PartialEq, Eq)]

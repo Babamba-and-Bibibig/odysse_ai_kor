@@ -30,6 +30,11 @@ pub(super) fn root_case_or_dialogue(
     }
     let database = bootstrap_root.join(".xavi/cycles").join(cycle_id).join("canonical.sqlite3");
     let snapshot = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(&database, cycle_id)?;
+    if input.observed_runtime_agent_id().is_some()
+        && input.tool_activity().is_some_and(|tool| tool.delegated_wait_outcome().is_some())
+    {
+        return verification_review_wait(input, snapshot.records(), snapshot.state()).map(Some);
+    }
     let authority = ControlBoundaryService::recovery_authority_from_snapshot(snapshot.records())?;
     let allowed = input.observed_runtime_agent_id().is_none()
         && authority.runtime_session_id() == input.runtime_session_id()
@@ -45,6 +50,37 @@ pub(super) fn root_case_or_dialogue(
     } else {
         CodexHookResponse::DenyPreTool { reason: "Ody Case 기록과 사용자 대화에는 영속 상태의 현재 root가 필요합니다; 프로젝트 실행 권한은 부여하지 않습니다".to_owned() }
     }))
+}
+
+/// A worker waits for the root's input judgment, not for another delegated result.
+/// Keep this in the early dialogue route so root-only checks cannot reject the valid worker.
+pub(super) fn verification_review_wait(
+    input: &CodexHookInput,
+    records: &[StoredCanonicalSource],
+    state: CycleState,
+) -> EntryResult<CodexHookResponse> {
+    use ody_application::services::selective_verification::managed::{self, input_review};
+    let denied = |reason: &str| CodexHookResponse::DenyPreTool { reason: reason.into() };
+    if !state.attempt().is_some_and(|a| a.stage() == CanonicalStage::Verification) {
+        return Ok(denied("Ody 입력 검토 대기는 현재 Stage 8의 원래 검증 담당에게만 허용됩니다"));
+    }
+    let Some(view) = current_child(input, records, state)? else {
+        return Ok(denied("Ody 입력 검토 대기: 현재 주입의 원래 session/turn/담당을 확인할 수 없습니다"));
+    };
+    let Some(injection) = view.injection().filter(|i| managed::is_managed(i.stage_work_input())) else {
+        return Ok(denied("Ody 입력 검토 대기는 검사별 실행 기록을 사용하는 현재 Stage 8 지시가 필요합니다"));
+    };
+    Ok(match input_review::worker_wait_state(injection, records)? {
+        input_review::WorkerWaitState::AwaitingReview => CodexHookResponse::Continue,
+        input_review::WorkerWaitState::Reviewed => denied(
+            "Ody 입력 검토가 이미 끝났습니다. 통지를 다시 기다리지 말고 원래 주입의 verification review-inputs를 읽으세요. 기존 예약·완료 결과는 유지하며 미예약 검사만 기존 실행권 안에서 계속할 수 있습니다"),
+        input_review::WorkerWaitState::ChangeRequired => denied(
+            "Ody 입력 검토가 change-required로 끝났습니다. 대기나 추가 실행 대신 원래 주입의 review-inputs를 읽고 실제 결과를 보존해 계획 개정 경로로 반환하세요"),
+        input_review::WorkerWaitState::Sealed => denied(
+            "Ody 검사 결과가 이미 봉인됐습니다. 입력 검토 대기로 실행을 재개하지 말고 기존 결과를 조회해 반환하세요"),
+        input_review::WorkerWaitState::Returned => denied(
+            "Ody 원래 검증 지시는 이미 반환됐습니다. 입력 검토 통지나 대기는 실행 재개 권한이 아닙니다"),
+    })
 }
 
 pub(super) fn managed_execution_gate(input: &CodexHookInput, snapshot: &CanonicalCycleSnapshot, bootstrap_root: &Path) -> EntryResult<Option<CodexHookResponse>> {

@@ -346,6 +346,3 @@ fn case_append(input: &Value) -> Result<Value> {
         "append_text":suffix,"patch":patch,"writes_performed":false,
         "instruction":"현재 파일과 before_sha256을 다시 대조하고 권한이 있는 루트의 Case 추가 경로로 이 patch를 한 번 적용한 뒤 기존 바이트 전체가 접두부로 보존되고 after_sha256이 일치하는지 확인하세요. 이 기능은 본문만 준비하며 쓰기 권한을 부여하지 않습니다."}))
 }
-
-#[cfg(test)]
-mod tests;

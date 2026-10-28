@@ -9,8 +9,6 @@ use std::fs;
 use std::io::Read;
 use std::path::{Component, Path};
 
-#[cfg(test)]
-mod case25_capture_tests;
 
 /// Intent applies to a file's first capture, never to a replacement of retained evidence.
 #[derive(Debug, Deserialize)]

@@ -1,10 +1,11 @@
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{self, Read, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ody_domain::canonical_evidence::Sha256Digest;
 
+use crate::private_filesystem::{create_directory, create_file};
 use crate::project_report_runtime::{ProjectReportRuntimeError, ProjectReportRuntimeResult};
 
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
@@ -86,7 +87,7 @@ pub(super) fn read_plain(
 }
 
 pub(super) fn write_new(path: &Path, bytes: &[u8]) -> ProjectReportRuntimeResult<()> {
-    let mut file = OpenOptions::new().create_new(true).write(true).open(path)?;
+    let mut file = create_file(path)?;
     file.write_all(bytes)?;
     file.sync_all()?;
     Ok(())
@@ -100,7 +101,7 @@ pub(super) fn ensure_directory(
     match fs::symlink_metadata(path) {
         Ok(_) => require_directory(path, label),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            fs::create_dir(path)?;
+            create_directory(path)?;
             require_directory(path, label)?;
             sync_directory(parent)
         }
@@ -163,7 +164,7 @@ impl OwnedStage {
         for _ in 0..64 {
             let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
             let path = parent.join(format!(".stage-{}-{sequence}", std::process::id()));
-            match fs::create_dir(&path) {
+            match create_directory(&path) {
                 Ok(()) => return Ok(Self { path, armed: true }),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(error) => return Err(error.into()),
@@ -212,7 +213,7 @@ impl OwnedFile {
         for _ in 0..64 {
             let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
             let path = parent.join(format!("{prefix}-{}-{sequence}", std::process::id()));
-            match OpenOptions::new().create_new(true).write(true).open(&path) {
+            match create_file(&path) {
                 Ok(mut file) => {
                     let guard = Self { path, armed: true };
                     file.write_all(bytes)?;

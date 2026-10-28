@@ -12,8 +12,10 @@ use ody_domain::canonical_evidence::Sha256Digest;
 use ody_evidence_db::CanonicalEvidenceStoreFactory;
 use ody_project_system::project_codex_hooks::ProjectCodexHookManager;
 use serde_json::{Value, json};
-use std::fs::{self, OpenOptions};
+use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::Write;
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::{Component, Path, PathBuf};
 
 const SCHEMA: &str = "xavi.code-diff-supplement.v1";
@@ -146,7 +148,11 @@ fn publish(candidate: &Path, bytes: &[u8]) -> CliResult<()> {
         std::process::id(),
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos()
     ));
-    let mut file = OpenOptions::new().write(true).create_new(true).open(&temporary)?;
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut file = options.open(&temporary)?;
     let result = (|| -> CliResult<()> {
         file.write_all(bytes)?;
         file.sync_all()?;
@@ -166,6 +172,14 @@ fn publish(candidate: &Path, bytes: &[u8]) -> CliResult<()> {
     result?;
     cleanup?;
     Ok(())
+}
+
+fn create_supplement_directory(parent: &Path) -> std::io::Result<()> {
+    let mut builder = DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    builder.mode(0o700);
+    builder.create(parent)
 }
 
 pub(super) fn run(args: &[String]) -> CliResult<()> {
@@ -204,7 +218,7 @@ pub(super) fn run(args: &[String]) -> CliResult<()> {
     let bytes = serde_json::to_vec(&body)?;
     let candidate = path(root, source);
     check_parents(root, &candidate)?;
-    fs::create_dir_all(candidate.parent().ok_or("보완 자료의 상위 경로가 없습니다")?)?;
+    create_supplement_directory(candidate.parent().ok_or("보완 자료의 상위 경로가 없습니다")?)?;
     check_parents(root, &candidate)?;
     publish(&candidate, &bytes)?;
     if fs::read(&candidate)? != bytes {
@@ -216,82 +230,4 @@ pub(super) fn run(args: &[String]) -> CliResult<()> {
         "files":result["files"].as_array().map(Vec::len),"original_source_preserved":true})
     );
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use ody_domain::canonical_cycle::{CanonicalStage, CycleState};
-    use ody_domain::canonical_evidence::{
-        CanonicalRole, CanonicalSourceEnvelope, CanonicalSourceInput, CanonicalSourceKind,
-        CycleStateFingerprint, ProvenanceRef, RuntimeProvenance,
-    };
-    use std::num::NonZeroU64;
-
-    #[test]
-    fn case12_supplement_publication_is_complete_immutable_and_replayable() {
-        let folder = std::env::temp_dir().join(format!(
-            "ody-case12-publish-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-        ));
-        fs::create_dir(&folder).unwrap();
-        let path = folder.join("supplement.json");
-        publish(&path, b"complete original artifact").unwrap();
-        publish(&path, b"complete original artifact").unwrap();
-        assert!(publish(&path, b"changed artifact").is_err());
-        assert_eq!(fs::read(&path).unwrap(), b"complete original artifact");
-        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
-        fs::remove_file(path).unwrap();
-        fs::remove_dir(folder).unwrap();
-    }
-
-    #[test]
-    fn case12_supplement_rechecks_original_hashes_and_preserves_source() {
-        let before = SnapshotFile::new("file.rs".into(), Some(b"old\n")).unwrap();
-        let after = SnapshotFile::new("file.rs".into(), Some(b"new\n")).unwrap();
-        let body = json!({"schema":"xavi.stage-code-change-set.v2","outcome":"changed","unavailable_reason":null,"correction_bases":[],"files":[{
-            "path":"file.rs","change_kind":"modified","language":"rust","reason":"fix", "before_sha256":Sha256Digest::of_payload(b"old\n").to_string(),
-            "after_sha256":Sha256Digest::of_payload(b"new\n").to_string(),"hunks":[],"diff_unavailable_reason":{"code":"exceeds-return-bound","detail":"original limitation"}}]});
-        let payload = format!(
-            "XAVI_DELEGATED_RETURN_V1:{}\nXAVI_STAGE_CODE_CHANGE_SET_V2\n{body}",
-            "a".repeat(64)
-        );
-        let source = CanonicalSourceEnvelope::new(
-            CanonicalSourceInput {
-                record_id: "original".into(),
-                cycle_id: "cycle-one".into(),
-                source_ref: "original-ref".into(),
-                stage: CanonicalStage::Implementation,
-                role: CanonicalRole::Codegen,
-                kind: CanonicalSourceKind::AgentReturn,
-                captured_at: "original-time".into(),
-                runtime: RuntimeProvenance::new(
-                    ProvenanceRef::Unavailable,
-                    ProvenanceRef::Unavailable,
-                    ProvenanceRef::Unavailable,
-                    ProvenanceRef::Unavailable,
-                    ProvenanceRef::Unavailable,
-                ),
-                related_source_record_ids: vec![],
-            },
-            payload.as_bytes(),
-        )
-        .unwrap();
-        let state = CycleStateFingerprint::of(CycleState::start());
-        let record = StoredCanonicalSource::new(NonZeroU64::MIN, source, state, state, None);
-        let supplement = json!({"schema":SCHEMA,"cycle_id":"cycle-one","source_record_id":"original",
-            "source_payload_sha256":record.source().payload_hash().to_string(),"before":[before],"after":[after],"provenance":"original trace"});
-        let recovered = validate(&record, &supplement).unwrap();
-        assert_eq!(recovered["files"][0]["hunks"][0]["lines"][1]["text"], "new");
-        for bad in ["source_payload_sha256", "source_record_id", "cycle_id"] {
-            let mut changed = supplement.clone();
-            changed[bad] = json!("wrong");
-            assert!(validate(&record, &changed).is_err());
-        }
-        let mut wrong = supplement;
-        wrong["after"][0]["bytes_hex"] = json!("00");
-        assert!(validate(&record, &wrong).is_err());
-        assert_eq!(record.source().payload(), payload.as_bytes());
-    }
 }

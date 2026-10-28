@@ -51,15 +51,19 @@ root는 `current_task`에 준비 산출물·준비 담당 역할/단계·실제 
 
 새 대화 원문은 계속 정식 UserBoundary로 저장한다. 현재 root는 `verification review-inputs --repo-root <BootstrapRoot> --injection-record-id <현재 주입>`으로 아직 검토하지 않은 원문과 정확한 참조를 읽는다. 같은 명령에 `--input-json '{"through":"<마지막 입력 record_id>","decision":"continue-unchanged","reason":"<범위·수용 조건·입력에 미치는 실제 영향 판단>"}'`를 넣으면 해당 입력까지 빠짐없이 검토를 저장한다. 실제 변경이면 `change-required`를 쓴다. 문구·키워드로 의미를 자동 판정하지 않는다. Test 담당은 읽기만 가능하다.
 
-검토는 별도 canonical control `VerificationInputReview`(wire16, `ody.verification-input-review.v1`)이며 현재 root·원래 주입·정확한 입력 원문 참조에 묶인다. 기존 지시·채택 검토·승인·attempt를 수정하지 않는다. 미검토 상태에서는 신규 예약과 최종 결과 제공을 기다리고, 무영향 검토 뒤 같은 시도의 미예약 검사만 계속한다. 이미 실행한 PASS/FAIL·효과 불명 예약을 재실행할 권한이 아니다. source/envelope/binary·수용 조건·선행 FAIL 검사는 그대로 적용한다.
+새 검토는 별도 canonical control `VerificationInputReview`(wire16, `ody.verification-input-review.v2`)이며 현재 root·원래 주입·정확한 입력 원문 참조에 묶인다. 작성자 신원은 정식 `RecoveryAuthority`와 현재 root 경계의 실제 session/turn으로 구성하고, `root`·`inputs`에는 원래 사용자 출처의 정확한 참조를 보존한다. 기존 지시·채택 검토·승인·attempt를 수정하지 않는다. 미검토 상태에서는 신규 예약과 최초 결과 봉인을 기다리고, 무영향 검토 뒤 같은 시도의 미예약 검사만 계속한다. 이미 봉인된 결과는 새 입력 검토가 남아 있어도 원래 result 명령으로 읽기 전용 조립·반환한다. root는 새 입력을 검토하기 전에는 그 반환을 판단할 수 없다. 이미 실행한 PASS/FAIL·효과 불명 예약을 재실행할 권한이 아니다. source/envelope/binary·수용 조건·선행 FAIL 검사는 그대로 적용한다.
 
-저장 응답의 `notify_current_worker`가 있으면 root는 그 정확한 `followup_task` 대상·본문으로 아직 반환하지 않은 원래 담당에게 검토 사실을 전달한다. Pre는 현재 root/turn·같은 실행 중 담당·저장된 본문을 확인하고 Post는 실제 전달 관측만 처리한다. 임의 지시나 일반 반환 후 followup 권한을 허용하지 않는다. 담당은 native 이벤트 대기 후 검토 상태를 읽으며 반복 조회하지 않는다. 실제 호스트에서의 통지 전달 인수는 소스 검사와 별도다.
+과거 `ody.verification-input-review.v1`은 당시의 runtime 복사·참조 계약으로 읽는다. 사용자 신원을 작성자로 복사한 v1을 올바른 root 신원으로 보정하지 않으며, 공통 복구는 계속 `Ambiguous`로 판정한다. 정상 root 신원을 갖춘 v1은 `Exact`를 유지한다. 기존 기록 바이트·해시·종료 상태는 변경하지 않는다.
+
+저장/조회 응답의 `notify_current_worker`가 있으면 root는 그 대상·본문을 기존 `followup_task`로 전달한다. Pre는 현재 root/session/turn·같은 Stage8의 원래 담당·저장된 검토·미봉인/미반환 상태를 확인한다. 호스트의 암호화된 본문은 문장 일치나 지시 권한의 증거로 사용하지 않는다. 담당은 메시지를 깨움 신호로만 받고 같은 주입의 저장된 검토를 다시 읽는다. `send_message`는 금지한다. 저장 후 응답은 새 snapshot을 읽어 더 새 미검토 입력이나 봉인이 생겼으면 통지를 제공하지 않으며, Pre에서도 당시 상태를 재검사한다.
+
+미검토 상태이며 미봉인/미반환인 현재 담당만 native 이벤트를 기다린다. 이미 봉인됐으면 통지를 기다리지 않고 기존 결과를 반환한다. 검토가 대기보다 먼저 끝났으면 훅이 대기 호출을 실행하지 않고 원래 `review-inputs`를 바로 읽도록 안내한다. `assignment_sealed:false`, `assignment_returned:false`이며 무영향 검토일 때만 기존 실행권 안에서 미예약 검사를 계속한다. 대기 거절 안내는 FAIL·봉인·최종 반환을 만들라는 뜻이 아니다. 중복 통지는 읽기만 반복할 수 있고 예약·실행권을 만들지 않는다. 늦은 통지 Post는 과거 검토/담당과 연결된 raw 관측만 남기며 전달 성공이나 재개를 증명하지 않는다. 실제 일반 followup의 Pre가 있는 Post는 그 원래 계약으로 처리한다. 실제 호스트에서의 전달·깨움 확인은 코드 검사와 별도다.
 
 검사 중·seal 직전·seal 뒤/최종 판단 전 입력을 모두 검토한다. 실제 반환 뒤에도 root가 입력을 검토할 수 있으나 원래 담당을 재시작하지 않는다. `change-required`이면 남은 실행을 멈추고 원래 검사표를 보존하여 `verification-plan-revision-required → Stage2 → Stage3 새 승인`으로 연결한다. 기존 요구가 모두 PASS여도 새 의미 변경 근거가 있으면 같은 경로로 개정하며 FAIL을 만들지 않는다. 새 입력이 추가되면 앞선 변경 판단을 보존한 채 그 입력도 검토한다.
 
 새 실행 영수증은 `ody.verification-run.v2`로 실행/봉인 시 검토 경계를 적용한다. 현재 managed 작업의 새 판단은 영수증 v1/v2 모두 미검토 입력을 먼저 검토한다. 기존 `ody.verification-run.v1`의 원문·해시·당시 재생 규칙과 이미 수락된 판단은 유지한다. Stage9의 과거 PASS 소비는 정확한 Stage8 판단 직전 prefix에서만 검증하므로 이후 단계의 질문이 그 수락을 소급 취소하지 않는다. 이미 저장된 동일 관측의 재전달은 원래 영수증을 조회하고 실행권을 주지 않는다.
 
-검토 저장 응답이 유실되면 정확히 같은 root/주입/입력 끝/판단/이유의 요청만 기존 검토 기록으로 응답한다. 다른 판단·이유로 덮어쓰지 않으며 이후 새 입력은 계속 미검토다. 읽기 응답의 `last_review_record_id`와 `notify_current_worker`로 저장된 사실을 다시 확인·전달할 수 있다. 새 정식 root도 그 사실을 전달할 수 있으나 이전 작성자의 권위를 빌리지 않고 현재 root/turn과 원래 실행 중 담당을 검사한다. 이미 반환했으면 통지 대상으로 제공하지 않는다.
+검토 저장 응답이 유실되면 정확히 같은 root/주입/입력 끝/판단/이유의 요청만 기존 검토 기록으로 응답한다. 다른 판단·이유로 덮어쓰지 않으며 이후 새 입력은 계속 미검토다. 읽기 응답의 `last_review_record_id`와 `notify_current_worker`로 저장된 사실을 다시 확인·전달할 수 있다. 새 정식 root도 그 사실을 전달할 수 있으나 이전 작성자의 권위를 빌리지 않고 현재 root/turn과 원래 실행 중 담당을 검사한다. 미검토 입력이 남거나 이미 봉인/반환했으면 통지 대상으로 제공하지 않는다.
 
 저장 오류는 typed `StaleHead + ConfirmedNoCommit`일 때만 최신 전체 검증 snapshot을 읽고 동일 관측의 append를 한 번 더 검토한다. 매번 현재 역할·주입·시도·입력·앞선 결과가 유효해야 한다. 같은 예약이 먼저 저장됐다면 새 실행 없이 그 결과를 조회한다. 새 사용자 입력이 있으면 검토 대기이며 새 attempt가 필요하지 않다. 두 번째 충돌은 `reservation-not-committed`와 현재 상태를 반환하고 무한 재시도하지 않는다. Unknown·다른 Storage 오류·실제 시작 뒤 관측 실패는 제품 재실행 근거가 아니다. 예약 commit의 새 단일 승자만 spawn하며 관측 append 재처리는 spawn을 호출하지 않는다.
 

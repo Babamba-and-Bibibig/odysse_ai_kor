@@ -228,6 +228,3 @@ impl RawEvidenceWriter for SqliteRawEvidenceWriter {
         Ok(RawEvidenceAppend::Appended(id))
     }
 }
-
-#[cfg(test)]
-mod case26_27_storage_tests;

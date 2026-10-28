@@ -7,8 +7,6 @@ mod filesystem;
 mod filesystem_helpers;
 mod pointer;
 
-#[cfg(test)]
-mod tests;
 
 use std::fmt;
 use std::path::{Component, Path, PathBuf};

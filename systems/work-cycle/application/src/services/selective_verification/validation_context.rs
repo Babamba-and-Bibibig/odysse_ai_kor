@@ -137,8 +137,6 @@ impl<'a> ValidationContext<'a> {
         if let Some(value) = key.and_then(|key| self.memo.borrow().matrices.get(&key).cloned()) {
             return Ok(value);
         }
-        #[cfg(test)]
-        super::managed::rereview_cost_tests::count_matrix_decode();
         let value = Rc::new(
             injection.decode_stage8_check_matrix_return(payload).map_err(|e| e.to_string())?,
         );

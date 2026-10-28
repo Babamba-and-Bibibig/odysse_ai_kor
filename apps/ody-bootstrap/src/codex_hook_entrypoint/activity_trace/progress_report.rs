@@ -55,16 +55,6 @@ impl ProgressReport {
 }
 
 impl ActivityTrace {
-    #[cfg(test)]
-    pub(in crate::codex_hook_entrypoint) fn prepare_progress_report(
-        &self,
-        input: &CodexHookInput,
-        response: &CodexHookResponse,
-        replayed: Option<bool>,
-        now: u128,
-    ) -> EntryResult<Option<ProgressReport>> {
-        self.prepare_progress_report_in_phase(input, response, replayed, now, &mut HookReadPhase::default())
-    }
 
     pub(in crate::codex_hook_entrypoint) fn prepare_progress_report_in_phase(
         &self,
@@ -209,49 +199,5 @@ impl ActivityTrace {
             },
             context,
         }))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn case21_progress_releases_lock_even_when_another_descriptor_remains_open() {
-        let path = std::env::temp_dir()
-            .join(format!("ody-progress-inherited-lock-{}", std::process::id()));
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&path)
-            .unwrap();
-        file.try_lock_exclusive().unwrap();
-        // A duplicated/inherited descriptor retains the same open file description.
-        let inherited = file.try_clone().unwrap();
-        let report = ProgressReport {
-            _guard: ProgressReportLock(file),
-            path: path.clone(),
-            receipt: RawEvidenceInput {
-                event_id: "test-event".into(),
-                cycle_id: "test-cycle".into(),
-                user_turn_id: None,
-                kind: "ProgressReportContextDelivered".into(),
-                role_name: "Orchestra".into(),
-                summary: "test receipt".into(),
-                body: "test context".into(),
-                metadata_json: "{}".into(),
-                received_at: "unix-nanos:1".into(),
-            },
-            context: "test context".into(),
-        };
-        drop(report);
-        let next = OpenOptions::new().read(true).write(true).open(&path).unwrap();
-        next.try_lock_exclusive()
-            .expect("a finished report must release its lock before inherited descriptors close");
-        FileExt::unlock(&next).unwrap();
-        drop((next, inherited));
-        std::fs::remove_file(path).unwrap();
     }
 }

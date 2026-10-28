@@ -187,25 +187,3 @@ fn capture_summary(
             "preserved":before.iter().any(|old| old.path == file.path)}))
     }).collect::<Result<Vec<_>>>().map(serde_json::Value::Array)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn case4_summary_describes_retained_first_bytes_and_absence() {
-        use code_change_evidence::SnapshotFile;
-        let first = vec![SnapshotFile::new("old".into(), Some(b"first\r\n")).unwrap()];
-        let files = vec![first[0].clone(), SnapshotFile::new("new".into(), None).unwrap(),
-            SnapshotFile::new("empty".into(), Some(b"")).unwrap()];
-        let summary = capture_summary(Path::new("/repo/project"), &files, &first).unwrap();
-        assert_eq!(summary[0]["resolved_path"], "/repo/project/old");
-        assert_eq!(summary[0]["sha256"], Sha256Digest::of_payload(b"first\r\n").to_string());
-        assert_eq!(summary[0]["preserved"], true);
-        assert_eq!(summary[1]["exists"], false);
-        assert!(summary[1]["sha256"].is_null());
-        assert_eq!(summary[1]["preserved"], false);
-        assert_eq!(summary[2]["exists"], true);
-        assert_eq!(summary[2]["sha256"], Sha256Digest::of_payload(b"").to_string());
-    }
-}

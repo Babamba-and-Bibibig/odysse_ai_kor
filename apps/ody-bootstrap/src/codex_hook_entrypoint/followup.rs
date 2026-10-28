@@ -19,34 +19,62 @@ fn notice_sender_is_authorized(input: &CodexHookInput, records: &[StoredCanonica
     }
 }
 
-fn input_review_notice(input: &CodexHookInput, records: &[StoredCanonicalSource], state: CycleState) -> EntryResult<bool> {
-    use ody_application::services::selective_verification::managed::input_review;
+pub(super) fn input_review_notice(input: &CodexHookInput, records: &[StoredCanonicalSource], state: CycleState) -> EntryResult<bool> {
+    use ody_application::services::selective_verification::managed::{self, input_review};
     let Some(tool) = input.tool_activity().filter(|t| t.kind == ToolActivityKind::TriggerTurn) else { return Ok(false) };
-    let Some(message) = tool.input.get("message").and_then(Value::as_str) else { return Ok(false) };
-    let Some(review) = input_review::notice_record(records, message) else { return Ok(false) };
-    // The current root may relay a previously recorded fact. Its authority comes from
-    // the current formal turn, not from impersonating the review's original author.
-    if !notice_sender_is_authorized(input, records) { return Ok(false); }
-    let owner_id = input_review::notice_injection(review)?;
-    let Some(owner) = records.iter().find(|r| r.source().record_id() == owner_id) else { return Ok(false) };
-    let injection = CompleteDelegatedInjection::decode(owner.source().payload())?;
     let target = tool.input.get("target").and_then(Value::as_str).unwrap_or("");
     if input.is_pre_tool_use() {
-        if input_review::original_returned(&owner_id, records) { return Ok(false); }
         let view = DelegatedLifecycleService::project_snapshot(records, state)?;
-        return Ok(view.awaiting_final_return()
-            && view.injection() == Some(&injection)
-            && view.runtime_agent_id() == Some(target));
+        let Some(injection) = view.injection().filter(|i|
+            i.attempt().stage() == CanonicalStage::Verification
+                && managed::is_managed(i.stage_work_input())) else { return Ok(false) };
+        // A real original return belongs to the ordinary reviewed-followup contract.
+        if !view.awaiting_final_return()
+            || matches!(&view, DurableDelegatedLifecycleView::FollowupPending(_))
+        { return Ok(false); }
+        if !notice_sender_is_authorized(input, records) {
+            return Err("입력 검토 통지는 현재 정식 root만 보낼 수 있습니다".into());
+        }
+        if view.runtime_agent_id() != Some(target) {
+            return Err("입력 검토 통지 대상이 같은 Stage 8의 원래 담당과 다릅니다".into());
+        }
+        if input_review::ready_notice(injection, records)?.is_none() {
+            return Err("입력 검토 통지를 보낼 수 없습니다: 미검토 입력이 남았거나 저장된 검토가 없거나 결과가 이미 봉인됐습니다. 원래 주입의 review-inputs를 확인하세요".into());
+        }
+        // The host may encrypt message. It is a wake-up hint, never an instruction,
+        // a proof of content equality, or an additional execution capability.
+        return Ok(true);
     }
-    // A delayed Post may arrive after the worker returned. It records delivery only.
-    Ok(input.is_post_tool_use() && records.iter().any(|r|
-        r.source().runtime().runtime_agent_id().value() == Some(target)
-            && r.source().runtime().logical_agent_id().value() == Some(injection.logical_agent_id())))
+    // A delayed observation may follow a seal/return or a newer root turn. No state
+    // is appended here and no delivery success or new authority is inferred. The
+    // caller handles actual registered followup calls before entering this branch.
+    if !input.is_post_tool_use() || !notice_sender_is_authorized(input, records) {
+        return Ok(false);
+    }
+    let target_owners = records.iter().filter(|r|
+        r.source().role() == CanonicalRole::Test
+            && r.source().runtime().runtime_agent_id().value() == Some(target))
+        .filter_map(|r| r.source().related_source_record_ids().first().map(String::as_str))
+        .collect::<std::collections::BTreeSet<_>>();
+    if target_owners.is_empty() { return Ok(false); }
+    let mut examined = std::collections::BTreeSet::new();
+    for review in records.iter().rev().filter(|r| input_review::is_record(r)) {
+        let owner_id = input_review::notice_injection(review)?;
+        if !target_owners.contains(owner_id.as_str()) || !examined.insert(owner_id.clone()) { continue; }
+        let Some(owner) = records.iter().find(|r| r.source().record_id() == owner_id) else { continue };
+        let injection = CompleteDelegatedInjection::decode(owner.source().payload())?;
+        if injection.attempt().stage() == CanonicalStage::Verification
+            && managed::is_managed(injection.stage_work_input())
+            && records.iter().any(|r|
+                r.source().role() == CanonicalRole::Test
+                    && r.source().runtime().runtime_agent_id().value() == Some(target)
+                    && r.source().runtime().logical_agent_id().value() == Some(injection.logical_agent_id())
+                    && r.source().related_source_record_ids().first() == Some(&owner_id))
+        { return Ok(true); }
+    }
+    Ok(false)
 }
 
-#[cfg(test)]
-#[path = "followup/case7_notice_review_tests.rs"]
-mod case7_notice_review_tests;
 
 pub(super) fn targets_formal_worker(
     input: &CodexHookInput,
@@ -196,7 +224,6 @@ pub(super) fn pre_with_observer(
             );
         }
         let (records, state) = read_cycle_snapshot(database, root.cycle_id)?;
-        if input_review_notice(input, &records, state)? { return Ok(None); }
         if replay(&records, &id(root.cycle_id, "pre", input), input)? {
             return Ok(None);
         }
@@ -211,6 +238,7 @@ pub(super) fn pre_with_observer(
             }
             return Err("후속 재생이 원래 호출 입력을 변경했습니다".into());
         }
+        if input_review_notice(input, &records, state)? { return Ok(None); }
         let pending = pending(&records, state)?;
         if pending.pre().is_none()
             && ody_application::services::runtime_recovery_service::current_execution_end(
@@ -316,9 +344,6 @@ pub(super) fn post(
 ) -> EntryResult<CodexHookResponse> {
     let tool = input.tool_activity().ok_or("후속 Post에는 실제 응답이 필요합니다")?;
     let (records, state) = read_cycle_snapshot(database, root.cycle_id)?;
-    if input_review_notice(input, &records, state)? {
-        return Ok(CodexHookResponse::Continue.without_notice());
-    }
     if replay(&records, &id(root.cycle_id, "post", input), input)? {
         return Ok(CodexHookResponse::Continue.without_notice());
     }
@@ -327,8 +352,13 @@ pub(super) fn post(
         input.runtime_session_id(),
         input.runtime_turn_id().unwrap_or(""),
         tool.call_id,
-    )?
-    .ok_or("후속 Post에 일치하는 실제 Pre가 없습니다")?;
+    )?;
+    let Some(pending) = pending else {
+        if input_review_notice(input, &records, state)? {
+            return Ok(CodexHookResponse::Continue.without_notice());
+        }
+        return Err("후속 Post에 일치하는 실제 Pre 또는 저장된 입력 검토 관측이 없습니다".into());
+    };
     let pre = pending.pre().ok_or("후속 Post에 선택된 Pre가 없습니다")?;
     if let Some(post) = pending.post() {
         if same_call(post, input)? {

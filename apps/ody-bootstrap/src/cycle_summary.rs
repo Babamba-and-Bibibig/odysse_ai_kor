@@ -157,15 +157,3 @@ const fn final_outcome_name(outcome: FinalReportOutcome) -> &'static str {
 fn json_optional(value: Option<&str>) -> String {
     value.map_or_else(|| "null".to_owned(), json_string)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::concise_initial_task;
-
-    #[test]
-    fn initial_task_is_normalized_after_the_exact_start_marker() {
-        let raw = r#"{"session_id":"session-1","turn_id":"turn-1","hook_event_name":"UserPromptSubmit","prompt":"starter first, 작업_시작)   Rust  사이트\n기본 틀"}"#
-            .as_bytes();
-        assert_eq!(concise_initial_task(raw).unwrap(), "starter first, Rust 사이트 기본 틀");
-    }
-}

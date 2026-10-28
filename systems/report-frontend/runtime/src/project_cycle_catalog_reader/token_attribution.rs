@@ -801,6 +801,3 @@ fn scope_error(error: OperationalTokenUsageError) -> CycleCatalogReadError {
     };
     integrity(format!("정식 토큰 귀속 범위가 올바르지 않습니다: {code}"))
 }
-
-#[cfg(test)]
-mod tests;

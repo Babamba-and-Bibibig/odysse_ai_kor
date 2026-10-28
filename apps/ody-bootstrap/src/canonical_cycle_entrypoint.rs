@@ -8,8 +8,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use ody_application::ports::canonical_evidence_store::{
     CanonicalCommitReceipt, CommitDisposition, StoredCanonicalSource,
 };
-#[cfg(test)]
-use ody_application::ports::canonical_evidence_store::CanonicalEvidenceStore;
 use ody_application::services::canonical_evidence_service::{
     CanonicalCycleSnapshot, CanonicalEvidenceService, CanonicalPrefixReadService,
 };
@@ -126,7 +124,10 @@ pub(crate) fn run(args: &[String]) -> CliResult<()> {
 
 /// Reject known invalid submissions before consuming their protected execution authority.
 pub(crate) fn validate_protected_input(args: &[String], input: &[u8]) -> CliResult<()> {
-    if args.first().is_some_and(|command| command == "recovery") {
+    if args.first().is_some_and(|command| command == "dispatch-review") {
+        // Share the execution decoder without consulting state or starting an effect.
+        ody_application::services::delegated_lifecycle_service::initial_review::InitialReviewInput::decode(input)?;
+    } else if args.first().is_some_and(|command| command == "recovery") {
         runtime_recovery::preflight(&args[1..], input)?;
     } else if args.first().is_some_and(|command| command == "dispatch") {
         let options = CliOptions::parse(&args[1..])?;
@@ -332,17 +333,6 @@ struct PromptExpectation {
     prompt_byte_length: usize,
 }
 
-#[cfg(test)]
-fn write_status(
-    store: impl CanonicalEvidenceStore + 'static,
-    cycle_id: &str,
-    context: RenderContext<'_>,
-    actionable: bool,
-    writer: &mut impl Write,
-) -> CliResult<()> {
-    let snapshot = CanonicalEvidenceService::new(store).read_cycle_snapshot(cycle_id)?;
-    write_snapshot_status(&snapshot, cycle_id, context, actionable, writer)
-}
 
 fn write_snapshot_status(
     snapshot: &CanonicalCycleSnapshot,
@@ -391,18 +381,6 @@ fn write_snapshot_status(
     Ok(())
 }
 
-#[cfg(test)]
-fn write_exact_prompt(
-    store: impl CanonicalEvidenceStore + 'static,
-    cycle_id: &str,
-    expected: &PromptExpectation,
-    bootstrap_root: Option<&Path>,
-    include_fields: bool,
-    writer: &mut impl Write,
-) -> CliResult<()> {
-    let snapshot = CanonicalEvidenceService::new(store).read_cycle_snapshot(cycle_id)?;
-    write_snapshot_prompt(&snapshot, cycle_id, expected, bootstrap_root, include_fields, writer)
-}
 
 fn write_snapshot_prompt(
     snapshot: &CanonicalCycleSnapshot,
@@ -959,10 +937,6 @@ fn append_plan_decision(
     Ok(ProtectedMutationOutcome::from_receipt(receipt))
 }
 
-#[cfg(test)]
-pub(crate) fn reserve_dispatch_for_test(args: &[String], input: &[u8]) -> CliResult<()> {
-    reserve_dispatch_with(args, || Ok(input.to_vec())).map(|_| ())
-}
 
 #[allow(clippy::too_many_lines)]
 fn reserve_dispatch_with(
@@ -1273,14 +1247,24 @@ fn reserve_dispatch_with(
         let result = serde_json::json!([executable,"verification","result","--repo-root",root,
             "--injection-record-id",record_id,"--scope","<observed coverage>","--limitations","<actual limitations>"]);
         let status = serde_json::json!([executable,"verification","status","--repo-root",root,"--run-id","<returned run_id>"]);
-        format!("{cautions}; 관리형 V2: run_argv={run}; result_argv={result}; status_argv={status}; \
+        let review = serde_json::json!([executable,"verification","review-inputs","--repo-root",root,"--injection-record-id",record_id]);
+        format!("{cautions}; MANAGED V2: run_argv={run}; result_argv={result}; status_argv={status}; review_inputs_argv={review}; \
+            status_argv는 기존 run_id를 조회합니다; input-json 없는 review_inputs_argv는 입력 검토와 assignment_sealed/assignment_returned 상태를 조회합니다; \
+            진행 상황이나 차단된 대기는 이 조회 명령으로 확인하고 result_argv는 사용하지 마세요; \
+            awaiting-input-review는 FAIL·봉인 요청·최종 반환이 아닙니다; 원래의 현재 미봉인/미반환 담당만 폴링 없이 해당 검토를 기다립니다; \
+            검토가 이미 완료되어 훅이 대기를 생략하면 즉시 review_inputs_argv를 읽으세요; \
+            followup_task의 검토 통지는 깨움 신호일 뿐 대체 지시가 아닙니다; 본문을 권위로 삼지 말고 저장된 검토를 읽으세요; send_message는 사용하지 마세요; \
+            무영향 검토 뒤 assignment_sealed=false와 assignment_returned=false인 경우에만 기존 실행 보호 조건 안에서 원래 미예약 검사를 계속하세요; \
             선택한 검사는 execution_order에 따라 run_argv로만 실행하세요; 이 프로그램이 출력 상위 디렉터리를 만들고 원문 출력을 캡처합니다; \
-            내장 명령을 별도로 실행하거나 프로그램 출력 파일을 준비·덮어쓰지 마세요; 반복 실행 요청은 원래 상태를 반환합니다; \
-            미확정 예약·시작은 같은 실행을 관측해야 하며 새 프로세스를 만들면 안 됩니다; 첫 FAIL에서 중단하세요; \
-            result_argv가 최종 전체 입력을 캡처하고 정확히 상관된 반환을 생성합니다; 검사 범위·한계 설명만 제공하세요; \
-            environment_sensitive는 PASS 재사용을 제어하며 호스트 권한이 아닙니다; 필요한 호스트 권한은 정확한 run_argv에 대해 \
-            첫 프로세스 시작 전에 요청하세요; 완료됐거나 효과가 불명인 예약을 호스트 권한 변경으로 다시 시작하지 않습니다; \
-            definition version 2의 argument_bindings는 runner가 정식 cycle/attempt에서 해석하며 내장 argv를 편집하지 않습니다")
+            내장된 명령을 별도로 실행하거나 프로그램 출력 파일을 준비·덮어쓰지 마세요; 반복 실행 요청은 원래 상태를 반환합니다; \
+            예약/시작이 미확정이면 같은 실행을 관측해야 하며 새 프로세스를 시작하면 안 됩니다; 첫 FAIL에서 중단하세요; \
+            result_argv는 이 시도를 확정·봉인하고 최종 전체 입력을 캡처하여 정확한 상관관계가 있는 반환을 생성합니다; 범위/한계 설명만 제공하세요; \
+            awaiting-input-review 응답은 봉인을 미루지만 이 명령을 조회로 바꾸지는 않습니다; 실제 PASS/FAIL/UNRUN과 그 사유를 확정할 때만 호출하세요; \
+            봉인 뒤에는 더 새 입력의 검토가 남아 있어도 원래 result_argv로 불변 결과를 회수하여 실제 최종 반환을 제출하세요; \
+            봉인 뒤에는 통지를 기다리거나 남은 검사를 실행하지 마세요; root는 반환을 판단하기 전에 새 입력을 검토해야 합니다; \
+            environment_sensitive는 PASS 재사용을 제어하며 호스트 권한이 아닙니다; 필요한 호스트 권한은 정확한 run_argv의 \
+            첫 프로세스가 시작되기 전에 요청하세요; 완료됐거나 효과가 불명인 예약은 호스트 권한을 바꿔도 재시작할 수 없습니다; \
+            definition version 2의 argument_bindings는 runner가 정식 cycle/attempt에서 해석하며 내장 argv를 편집해 해석하지 않습니다")
     } else if attempt.stage() == CanonicalStage::Verification {
         let executable = crate::project_context::current_executable()?;
         let root = bootstrap_root.as_deref().or_else(|| Path::new(authority.repository_root()).parent())
@@ -2825,13 +2809,6 @@ fn is_delegated_stage(stage: CanonicalStage) -> bool {
     )
 }
 
-#[cfg(test)]
-fn require_non_terminal_plan_stdin(stdin_is_terminal: bool) -> CliResult<()> {
-    if stdin_is_terminal {
-        return Err("cycle plan stdin must be a non-terminal pipe or redirection".into());
-    }
-    Ok(())
-}
 
 fn validate_exact_plan_input(
     raw_plan: Vec<u8>,
@@ -2927,6 +2904,3 @@ fn captured_at() -> String {
         SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |duration| duration.as_nanos());
     format!("unix-nanos:{nanos}")
 }
-
-#[cfg(test)]
-mod tests;

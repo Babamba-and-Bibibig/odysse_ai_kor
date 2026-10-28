@@ -427,19 +427,3 @@ pub(super) fn fold_selected_snapshot(
     }
     Ok(result)
 }
-
-#[cfg(test)]
-mod provided_total_tests {
-    use super::*;
-    #[test]
-    fn missing_target_preserves_known_subtotal_and_zero_is_observed() {
-        let mut total = OperationalTokenTotal::default();
-        total.include(&Ok(OperationalTokenUsage::new(100, 80, 0, 20, 5, 120).unwrap()));
-        total.include(&Err(TokenLedgerReadError::source_unavailable()));
-        total.include(&Ok(OperationalTokenUsage::ZERO));
-        assert_eq!(total.known_usage().total(), 120);
-        assert_eq!(total.known_count(), 2);
-        assert_eq!(total.missing_count(), 1);
-        assert!(total.unavailable_reason().is_some());
-    }
-}

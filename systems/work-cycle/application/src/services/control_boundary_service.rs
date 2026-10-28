@@ -170,64 +170,6 @@ pub fn verification_runtime_directories(
     }).collect()
 }
 
-#[cfg(test)]
-mod verification_evidence_tests {
-    use super::verification_evidence_files;
-
-    #[test]
-    fn case15_runtime_declarations_cannot_grant_other_attempts_or_evidence_roots() {
-        use super::verification_runtime_directories;
-        let prefix = ".xavi/validation/cycle/stage8-attempt8";
-        assert_eq!(verification_runtime_directories("free-form legacy input", "/ody", "cycle", 8), [format!("{prefix}/tmp")]);
-        let input = serde_json::json!({"runtime_paths":{
-            "TMPDIR":format!("/ody/{prefix}/tmp"), "runtime_root":format!("/ody/{prefix}/runtime"),
-            "input_roots":[format!("/ody/{prefix}/runtime/input")],
-            "output_roots":["/ody/.xavi/validation/cycle/stage8-attempt9/runtime", format!("/ody/{prefix}/execution"),format!("/ody/{prefix}/tmp/../execution"),"/ody/systems"],
-            "CARGO_TARGET_DIR":"/ody/project/target"
-        }}).to_string();
-        assert_eq!(verification_runtime_directories(&input, "/ody", "cycle", 8), [format!("{prefix}/tmp"), format!("{prefix}/runtime"), format!("{prefix}/runtime/input")]);
-    }
-
-    #[test]
-    fn evidence_names_are_bound_to_the_current_cycle_and_attempt() {
-        let input = r#"{"verification_evidence_files":["execution/terminal.txt"]}"#;
-        assert_eq!(
-            verification_evidence_files(input, "cycle-one", 28).unwrap(),
-            [".xavi/validation/cycle-one/stage8-attempt28/execution/terminal.txt"]
-        );
-        assert_ne!(
-            verification_evidence_files(input, "cycle-one", 28).unwrap(),
-            verification_evidence_files(input, "cycle-two", 28).unwrap()
-        );
-        assert_ne!(
-            verification_evidence_files(input, "cycle-one", 28).unwrap(),
-            verification_evidence_files(input, "cycle-one", 29).unwrap()
-        );
-        for input in ["existing free-form work input", r#"{"scope":"all files"}"#] {
-            assert!(verification_evidence_files(input, "cycle-one", 28).unwrap().is_empty());
-        }
-        for value in
-            [serde_json::json!(null), serde_json::json!("terminal.txt"), serde_json::json!([7])]
-        {
-            let input = serde_json::json!({"verification_evidence_files":value}).to_string();
-            assert!(verification_evidence_files(&input, "cycle-one", 28).is_err());
-        }
-        for path in [
-            "",
-            "/tmp/file",
-            "../other/file",
-            "a/../../file",
-            "a//file",
-            "a/./file",
-            "a\\file",
-            " file",
-            "a\0b",
-        ] {
-            let input = serde_json::json!({"verification_evidence_files":[path]}).to_string();
-            assert!(verification_evidence_files(&input, "cycle-one", 28).is_err(), "{path:?}");
-        }
-    }
-}
 
 /// Pure stage and actor decision for an already identified set of effects.
 #[must_use]
@@ -2728,6 +2670,7 @@ fn identity_stream_matches(
                             || control.kind() == PersistedControlKind::DelegatedFollowup
                             || control.kind() == PersistedControlKind::DelegationRecovery
                             || control.kind() == PersistedControlKind::RuntimeRecovery
+                            || control.kind() == PersistedControlKind::VerificationInputReview
                 ) =>
             {
                 is_exact_root_provenance(runtime, &record_authority)

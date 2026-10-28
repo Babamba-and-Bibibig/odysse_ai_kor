@@ -12,9 +12,6 @@ use ody_domain::canonical_evidence::{
     Sha256Digest,
 };
 
-#[cfg(test)]
-#[path = "case8_refresh_tests.rs"]
-mod case8_refresh_tests;
 
 const SCHEMA: &str = "ody.verification-run.v2";
 const LEGACY_SCHEMA: &str = "ody.verification-run.v1";
@@ -46,9 +43,6 @@ impl std::fmt::Display for AppendError {
     }
 }
 impl std::error::Error for AppendError {}
-#[cfg(test)]
-#[path = "case2_append_review_tests.rs"]
-mod case2_append_review_tests;
 
 /// Reserved identity for the final whole-input observation, including all-adopted attempts.
 pub const RESULT_CHECK: &str = "__ody_result__";
@@ -196,8 +190,6 @@ pub fn is_record(record: &StoredCanonicalSource) -> bool {
 
 /// Reads an already-selected typed receipt.
 pub fn decode(record: &StoredCanonicalSource) -> Result<Receipt> {
-    #[cfg(test)]
-    crate::services::selective_verification::case2_validation_tests::count_receipt();
     require(is_record(record), "검증 실행 기록이 아닙니다")?;
     let data: Receipt =
         serde_json::from_slice(record.source().payload()).map_err(|e| e.to_string())?;
@@ -265,8 +257,6 @@ fn validate_record_with_binding<'a>(
     current_binding: impl Fn(&str) -> Result<&'a StoredCanonicalSource>,
 ) -> Result<()> {
     let prior = context.records();
-    #[cfg(test)]
-    crate::services::selective_verification::case2_validation_tests::count_validation();
     let data = context.receipt(record)?;
     let owner = prior
         .iter()

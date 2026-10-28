@@ -18,35 +18,11 @@ const BOOTSTRAP_MARKER_PATHS: [&str; 6] = [
     "systems/project-system/Cargo.toml",
 ];
 
-#[cfg(test)]
-thread_local! {
-    static TEST_EXECUTABLE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
-}
 
 pub(crate) fn current_executable() -> std::io::Result<PathBuf> {
-    #[cfg(test)]
-    if let Some(executable) = TEST_EXECUTABLE.with(|stored| stored.borrow().clone()) {
-        return Ok(executable);
-    }
     std::env::current_exe()
 }
 
-#[cfg(test)]
-pub(crate) fn with_test_executable<T>(executable: &Path, action: impl FnOnce() -> T) -> T {
-    struct Guard;
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            TEST_EXECUTABLE.with(|stored| {
-                stored.borrow_mut().take();
-            });
-        }
-    }
-    TEST_EXECUTABLE.with(|stored| {
-        assert!(stored.borrow_mut().replace(executable.to_path_buf()).is_none());
-    });
-    let _guard = Guard;
-    action()
-}
 
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) struct VerifiedBootstrapRoot {
@@ -122,13 +98,6 @@ pub(crate) fn resolve_hook_management_root(input: &str) -> ContextResult<Verifie
     Ok(root)
 }
 
-#[cfg(test)]
-pub(crate) fn resolve_bootstrap_root_with_executable(
-    input: &str,
-    executable: &Path,
-) -> ContextResult<VerifiedBootstrapRoot> {
-    resolve_bootstrap_root_for_executable(input, executable)
-}
 
 fn resolve_bootstrap_root_for_executable(
     input: &str,
@@ -175,13 +144,6 @@ pub(crate) fn resolve_project_roots(input: &str) -> ContextResult<VerifiedProjec
     resolve_project_roots_from_bootstrap(resolve_bootstrap_root(input)?)
 }
 
-#[cfg(test)]
-pub(crate) fn resolve_project_roots_with_executable(
-    input: &str,
-    executable: &Path,
-) -> ContextResult<VerifiedProjectRoots> {
-    resolve_project_roots_from_bootstrap(resolve_bootstrap_root_with_executable(input, executable)?)
-}
 
 fn resolve_project_roots_from_bootstrap(
     bootstrap_root: VerifiedBootstrapRoot,

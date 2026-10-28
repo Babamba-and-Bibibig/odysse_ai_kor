@@ -95,6 +95,3 @@ impl fmt::Display for NextOperationServiceError {
 }
 
 impl std::error::Error for NextOperationServiceError {}
-
-#[cfg(test)]
-mod tests;

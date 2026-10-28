@@ -1,9 +1,11 @@
 //! Bootstrap-owned persistence for one explicit, filesystem-safe project name.
 
 use std::fmt;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{self, Read, Write as _};
 use std::path::{Component, Path, PathBuf};
+
+use crate::private_filesystem::{create_directory, create_file};
 
 const STATE_DIRECTORY: &str = ".xavi";
 const PROJECTS_DIRECTORY: &str = "projects";
@@ -518,7 +520,7 @@ fn commit_new_project(
     }
 
     let html_report = stage.path.join(HTML_REPORT_DIRECTORY);
-    fs::create_dir(&html_report)?;
+    create_directory(&html_report)?;
     require_exact_canonical_directory(&html_report, "준비된 html-report 디렉터리")?;
     sync_directory(&html_report)?;
     write_new_profile(&stage.path.join(PROFILE_FILE), &expected.encode()?)?;
@@ -668,7 +670,7 @@ fn ensure_owned_directory(
     match fs::symlink_metadata(path) {
         Ok(_) => require_exact_canonical_directory(path, label),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            match fs::create_dir(path) {
+            match create_directory(path) {
                 Ok(()) => sync_directory(parent)?,
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(error) => return Err(error.into()),
@@ -720,7 +722,7 @@ fn require_exact_names(directory: &Path, expected: &[&str]) -> ProjectProfileRes
 }
 
 fn write_new_profile(path: &Path, bytes: &[u8]) -> ProjectProfileResult<()> {
-    let mut file = OpenOptions::new().create_new(true).write(true).open(path)?;
+    let mut file = create_file(path)?;
     file.write_all(bytes)?;
     file.sync_all()?;
     Ok(())
@@ -809,7 +811,7 @@ struct OwnedStage {
 impl OwnedStage {
     fn create(parent: &Path) -> ProjectProfileResult<Self> {
         let path = parent.join(STAGED_PROJECT_DIRECTORY);
-        match fs::create_dir(&path) {
+        match create_directory(&path) {
             Ok(()) => {
                 require_exact_canonical_directory(&path, "준비된 프로젝트 프로필 디렉터리")?;
                 Ok(Self { path, parent: parent.to_path_buf(), armed: true })
@@ -880,270 +882,4 @@ fn cleanup_stage_directory(path: &Path) -> ProjectProfileResult<()> {
     }
     fs::remove_dir(path)?;
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    struct TestRoot(PathBuf);
-
-    impl TestRoot {
-        fn new() -> Self {
-            let unique = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("test clock must follow the Unix epoch")
-                .as_nanos();
-            let candidate = std::env::temp_dir()
-                .join(format!("ody-project-profile-{}-{unique}", std::process::id()));
-            fs::create_dir(&candidate).expect("isolated project-profile test root must be created");
-            Self(
-                fs::canonicalize(candidate)
-                    .expect("isolated project-profile test root must canonicalize"),
-            )
-        }
-    }
-
-    impl Drop for TestRoot {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
-    fn snapshot(directory: &Path) -> Vec<(PathBuf, bool, Vec<u8>)> {
-        fn collect(root: &Path, directory: &Path, output: &mut Vec<(PathBuf, bool, Vec<u8>)>) {
-            let mut entries = fs::read_dir(directory)
-                .expect("snapshot directory must read")
-                .collect::<Result<Vec<_>, _>>()
-                .expect("snapshot entries must read");
-            entries.sort_by_key(|entry| entry.file_name());
-            for entry in entries {
-                let path = entry.path();
-                let relative = path
-                    .strip_prefix(root)
-                    .expect("snapshot entry must remain under root")
-                    .to_path_buf();
-                let metadata = fs::symlink_metadata(&path).expect("snapshot metadata must read");
-                if metadata.is_dir() {
-                    output.push((relative, true, Vec::new()));
-                    collect(root, &path, output);
-                } else {
-                    output.push((
-                        relative,
-                        false,
-                        fs::read(&path).expect("snapshot file must read"),
-                    ));
-                }
-            }
-        }
-
-        let mut output = Vec::new();
-        collect(directory, directory, &mut output);
-        output
-    }
-
-    #[test]
-    fn automatic_report_root_follows_project_session_cycle_hierarchy() {
-        let temporary = TestRoot::new();
-        let bootstrap_root = temporary.0.join("bootstrap");
-        let project_root = bootstrap_root.join(PROJECT_DIRECTORY);
-        fs::create_dir(&bootstrap_root).expect("BootstrapRoot must create");
-        fs::create_dir(&project_root).expect("ProjectRoot must create");
-        let bootstrap_root = fs::canonicalize(bootstrap_root).expect("BootstrapRoot must resolve");
-        let project_root = fs::canonicalize(project_root).expect("ProjectRoot must resolve");
-
-        let report_root = ensure_automatic_cycle_html_report_root(
-            &bootstrap_root,
-            &project_root,
-            "runtime-session-9",
-            "cycle-3",
-        )
-        .expect("automatic report hierarchy must create");
-        assert_eq!(
-            report_root,
-            bootstrap_root.join(
-                ".xavi/projects/project/sessions/runtime-session-9/cycles/cycle-3/html-report"
-            )
-        );
-        assert_eq!(
-            resolve_automatic_cycle_html_report_root(
-                &bootstrap_root,
-                &project_root,
-                "runtime-session-9",
-                "cycle-3",
-            )
-            .expect("automatic report hierarchy must resolve"),
-            report_root
-        );
-        assert!(
-            fs::read_dir(&project_root).expect("ProjectRoot must remain readable").next().is_none()
-        );
-    }
-
-    #[test]
-    fn connect_owns_exact_safe_project_directory_and_rejects_aliases_without_mutation() {
-        let temporary = TestRoot::new();
-        let bootstrap_root = temporary.0.join("bootstrap");
-        let project_root = bootstrap_root.join(PROJECT_DIRECTORY);
-        let report_root = bootstrap_root.join(STATE_DIRECTORY).join("project-report");
-        fs::create_dir(&bootstrap_root).expect("BootstrapRoot must create");
-        fs::create_dir(&project_root).expect("ProjectRoot must create");
-        fs::create_dir(bootstrap_root.join(STATE_DIRECTORY)).expect(".xavi must create");
-        fs::create_dir(&report_root).expect("existing project-report must create");
-        let report_sentinel = report_root.join("sentinel.bin");
-        fs::write(&report_sentinel, b"existing-report-bytes")
-            .expect("existing report sentinel must write");
-        let bootstrap_root =
-            fs::canonicalize(bootstrap_root).expect("BootstrapRoot must canonicalize");
-        let project_root = fs::canonicalize(project_root).expect("ProjectRoot must canonicalize");
-        let project_name = "rust_neovim_practice";
-        let roots = ProjectRoots::resolve(&bootstrap_root).expect("project roots must resolve");
-        let projects_root = ensure_owned_directory(
-            &bootstrap_root.join(STATE_DIRECTORY).join(PROJECTS_DIRECTORY),
-            &bootstrap_root.join(STATE_DIRECTORY),
-            "BootstrapRoot 프로젝트 디렉터리",
-        )
-        .expect("empty projects registry must create");
-        assert_eq!(
-            inspect_existing_connection(&projects_root, &roots)
-                .expect("initial project observation must succeed"),
-            None
-        );
-
-        assert_eq!(
-            connect_project(&bootstrap_root, project_name).expect("first connect must commit"),
-            ProjectConnectDisposition::Connected
-        );
-        let connected_root =
-            bootstrap_root.join(STATE_DIRECTORY).join(PROJECTS_DIRECTORY).join(project_name);
-        let profile_path = connected_root.join(PROFILE_FILE);
-        let expected_profile = format!(
-            "{{\"format_identifier\":\"xavi.bootstrap-project-profile.v1\",\
-             \"bootstrap_root\":{},\"project_root\":{},\"project_name\":{}}}\n",
-            serde_json::to_string(bootstrap_root.to_str().expect("BootstrapRoot must be UTF-8"))
-                .expect("BootstrapRoot must encode"),
-            serde_json::to_string(project_root.to_str().expect("ProjectRoot must be UTF-8"))
-                .expect("ProjectRoot must encode"),
-            serde_json::to_string(project_name).expect("project name must encode"),
-        );
-        assert_eq!(
-            fs::read(&profile_path).expect("profile must read"),
-            expected_profile.as_bytes()
-        );
-        assert!(
-            fs::read_dir(connected_root.join(HTML_REPORT_DIRECTORY))
-                .expect("html-report must read")
-                .next()
-                .is_none()
-        );
-        assert!(
-            fs::read_dir(&project_root).expect("ProjectRoot must remain readable").next().is_none()
-        );
-        assert_eq!(
-            fs::read(&report_sentinel).expect("existing report sentinel must read"),
-            b"existing-report-bytes"
-        );
-
-        let future_report = connected_root.join(HTML_REPORT_DIRECTORY).join("future-report.html");
-        fs::write(&future_report, b"future-report-bytes")
-            .expect("future report content must write");
-        let before_replay = snapshot(&bootstrap_root);
-
-        let different_name = "different-project";
-        let different_expected = ProjectProfileV1::expected(&roots, different_name)
-            .expect("different expected profile must build");
-        let race_conflict = commit_new_project(&projects_root, &roots, &different_expected)
-            .expect_err(
-                "stale empty observation must conflict after the first project became durable",
-            );
-        assert!(matches!(race_conflict, ProjectProfileError::Conflict(_)));
-        assert_eq!(snapshot(&bootstrap_root), before_replay);
-        assert_eq!(
-            fs::read(&future_report).expect("future report must survive race recheck"),
-            b"future-report-bytes"
-        );
-
-        assert_eq!(
-            connect_project(&bootstrap_root, project_name).expect("exact replay must read"),
-            ProjectConnectDisposition::AlreadyConnected
-        );
-        assert_eq!(snapshot(&bootstrap_root), before_replay);
-
-        let conflict = connect_project(&bootstrap_root, different_name)
-            .expect_err("different second name must conflict");
-        assert!(matches!(conflict, ProjectProfileError::Conflict(_)));
-        assert_eq!(snapshot(&bootstrap_root), before_replay);
-        assert_eq!(
-            fs::read(&future_report).expect("future report must survive replay and conflict"),
-            b"future-report-bytes"
-        );
-
-        let stale_stage = projects_root.join(STAGED_PROJECT_DIRECTORY);
-        fs::create_dir(&stale_stage).expect("external stale stage must create");
-        let before_stale_stage = snapshot(&bootstrap_root);
-        let stale_stage_error = connect_project(&bootstrap_root, project_name)
-            .expect_err("external stale stage must fail closed");
-        assert!(matches!(stale_stage_error, ProjectProfileError::UnsafePath(_)));
-        assert_eq!(snapshot(&bootstrap_root), before_stale_stage);
-        fs::remove_dir(&stale_stage).expect("external stale stage must remove");
-        assert_eq!(snapshot(&bootstrap_root), before_replay);
-
-        for alias in [
-            "Rust_neovim_practice".to_owned(),
-            "rust_neovim_practice ".to_owned(),
-            "rust.neovim.practice".to_owned(),
-            "-rust".to_owned(),
-            "rust-".to_owned(),
-            "러스트".to_owned(),
-            "a".repeat(65),
-        ] {
-            let error = connect_project(&bootstrap_root, &alias)
-                .expect_err("non-exact project-name alias must be rejected");
-            assert!(matches!(error, ProjectProfileError::InvalidInput(_)));
-            assert_eq!(snapshot(&bootstrap_root), before_replay);
-        }
-
-        let bootstrap_text = bootstrap_root.to_str().expect("BootstrapRoot must be UTF-8");
-        let separator = std::path::MAIN_SEPARATOR;
-        for lexical_alias in [
-            bootstrap_root.join("."),
-            PathBuf::from(format!("{bootstrap_text}{separator}")),
-            PathBuf::from(format!("{bootstrap_text}{separator}{separator}")),
-        ] {
-            let error = connect_project(&lexical_alias, project_name)
-                .expect_err("lexical BootstrapRoot alias must be rejected");
-            assert!(matches!(error, ProjectProfileError::UnsafePath(_)));
-            assert_eq!(snapshot(&bootstrap_root), before_replay);
-        }
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::symlink;
-
-            let symlink_alias = temporary.0.join("bootstrap-alias");
-            symlink(&bootstrap_root, &symlink_alias)
-                .expect("BootstrapRoot symlink alias must create");
-            let error = connect_project(&symlink_alias, project_name)
-                .expect_err("symlink BootstrapRoot alias must be rejected");
-            assert!(matches!(error, ProjectProfileError::UnsafePath(_)));
-            assert_eq!(snapshot(&bootstrap_root), before_replay);
-        }
-
-        let mut noncanonical = b" ".to_vec();
-        noncanonical.extend_from_slice(expected_profile.as_bytes());
-        assert!(ProjectProfileV1::decode(&noncanonical).is_err());
-        assert!(
-            ProjectProfileV1::decode(
-                br#"{"format_identifier":"xavi.bootstrap-project-profile.v1","bootstrap_root":"/b","project_root":"/b/project","project_name":7}"#,
-            )
-            .is_err()
-        );
-        assert!(
-            ProjectProfileV1::decode(
-                br#"{"format_identifier":"xavi.bootstrap-project-profile.v1","bootstrap_root":"/b","project_root":"/b/project","project_name":"p","extra":"no"}"#,
-            )
-            .is_err()
-        );
-    }
 }

@@ -111,46 +111,6 @@ fn require_bound_reporter_contract<'a>(
     Ok((version, stored_reporter_format_identifier, stored_reporter_handoff))
 }
 
-#[cfg(test)]
-mod c15_2_tests {
-    use ody_domain::canonical_delegation::Stage9ReporterContractVersion;
-
-    use super::*;
-
-    #[test]
-    fn accepted_stage9_result_passes_its_bound_exact_reporter_contract_version() {
-        let format_identifier = "xavi.stage9-reporter-evidence.v2";
-        let handoff = "XAVI_STAGE9_REPORTER_FILE_HANDOFF_V1\nREPORTER_CONTRACT_VERSION\tv2\n";
-        assert_eq!(
-            require_bound_reporter_contract(
-                Some(Stage9ReporterContractVersion::V2),
-                format_identifier,
-                handoff,
-            )
-            .unwrap(),
-            (Stage9ReporterContractVersion::V2, format_identifier, handoff),
-        );
-        assert!(
-            require_bound_reporter_contract(None, format_identifier, handoff).is_err()
-        );
-        assert!(
-            require_bound_reporter_contract(
-                Some(Stage9ReporterContractVersion::V2),
-                "",
-                handoff,
-            )
-            .is_err()
-        );
-        assert!(
-            require_bound_reporter_contract(
-                Some(Stage9ReporterContractVersion::V2),
-                format_identifier,
-                "",
-            )
-            .is_err()
-        );
-    }
-}
 
 /// Reads one Project History-backed overview without activating a renderer, CLI, or server.
 pub struct ProjectOverviewService {

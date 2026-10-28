@@ -5,8 +5,6 @@ mod inputs;
 pub(super) use inputs::for_operation as inputs_for_operation;
 
 use ody_domain::canonical_cycle::{CanonicalStage, CycleState, CycleStateView, WaitReason};
-#[cfg(test)]
-use ody_domain::canonical_delegation::ResultReceivedUnjudged;
 use ody_domain::canonical_evidence::{
     CanonicalRole, CanonicalSourceKind, CycleStateFingerprint, Sha256Digest,
 };
@@ -45,16 +43,6 @@ impl<'a> Projection<'a> {
         }
     }
 
-    #[cfg(test)]
-    fn for_test(state: CycleState) -> Self {
-        Self {
-            cycle_id: "resolver-test",
-            records: &[],
-            state,
-            head_order: 0,
-            head_hash: Sha256Digest::of_payload(&[]),
-        }
-    }
 
     fn contract(
         &self,
@@ -434,20 +422,4 @@ fn unsupported(projection: &Projection<'_>, reason: &'static str) -> NextOperati
         None,
         Some(reason),
     )
-}
-
-#[cfg(test)]
-pub(super) fn alternatives_for_test(
-    state: CycleState,
-    result: &ResultReceivedUnjudged,
-) -> Vec<DecisionAlternative> {
-    alternatives::for_state(state, Some(result))
-}
-
-#[cfg(test)]
-pub(super) fn delegated_view_for_test(
-    state: CycleState,
-    view: DurableDelegatedLifecycleView,
-) -> NextOperationContract {
-    project_delegated_view(&Projection::for_test(state), view)
 }

@@ -4,10 +4,6 @@ use super::*;
 use ody_application::services::canonical_evidence_service::CanonicalCycleSnapshot;
 use std::sync::Arc;
 
-#[cfg(test)]
-thread_local! {
-    pub(super) static CASE4_LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
 
 #[derive(Default)]
 pub(super) struct HookReadPhase {
@@ -41,8 +37,6 @@ impl HookReadPhase {
         }
         // A failed fresh selection must not leave an older authority available for reuse.
         self.clear();
-        #[cfg(test)]
-        CASE4_LOADS.with(|loads| loads.set(loads.get() + 1));
         let context =
             ProjectCodexHookManager::new(bootstrap)?.resolve_installed_context(installation)?;
         if context.cycle_id() != expected_cycle {
@@ -57,21 +51,6 @@ impl HookReadPhase {
         Ok(context)
     }
 
-    #[cfg(test)]
-    pub(super) fn context(
-        &mut self,
-        bootstrap: &Path,
-        installation: &str,
-    ) -> EntryResult<ResolvedProjectHookContext> {
-        let cycle = match ProjectCodexHookManager::new(bootstrap)?
-            .resolve_installed_association(installation)?
-        {
-            ProjectHookAssociation::Bound(cycle)
-            | ProjectHookAssociation::TerminalPending { active_cycle_id: cycle, .. } => cycle,
-            _ => return Err("훅에 활성 싸이클 관측이 없습니다".into()),
-        };
-        self.context_for_cycle(bootstrap, installation, &cycle)
-    }
 
     pub(super) fn snapshot(
         &mut self,
@@ -109,8 +88,6 @@ impl HookReadPhase {
                     .shared_snapshot());
             }
         }
-        #[cfg(test)]
-        CASE4_LOADS.with(|loads| loads.set(loads.get() + 1));
         let snapshot = Arc::new(
             ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(database, cycle)?,
         );

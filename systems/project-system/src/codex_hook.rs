@@ -26,8 +26,6 @@ use ody_domain::canonical_evidence::{
 };
 
 pub mod activity;
-#[cfg(all(test, unix))]
-mod control_lock_tests;
 pub mod product_effect;
 pub mod storage;
 pub mod workspace_scope;

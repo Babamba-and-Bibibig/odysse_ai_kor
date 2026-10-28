@@ -26,6 +26,9 @@ use std::{
 
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
+// Deterministic input-arrival probes for the finalization boundary. They are
+// absent from production builds and never observe storage by polling.
+
 pub(crate) fn is_command(args: &[String]) -> bool {
     args.get(1).is_some_and(|s| s == "verification")
         && matches!(args.get(2).map(String::as_str), Some("prepare" | "run" | "status" | "result" | "review-inputs"))
@@ -40,6 +43,30 @@ pub(crate) fn matches_scope(args: &[String], root: &Path, injection: Option<&str
 
 fn timestamp() -> Result<String> {
     Ok(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos().to_string())
+}
+
+/// One read-only reply for both query and completed review. No notice is offered
+/// for a partial review, a sealed result, or a different/currently returned worker.
+pub(crate) fn input_review_reply(
+    injection: &ody_domain::canonical_delegation::CompleteDelegatedInjection,
+    records: &[ody_application::ports::canonical_evidence_store::StoredCanonicalSource],
+    state: ody_domain::canonical_cycle::CycleState,
+) -> Result<serde_json::Value> {
+    let mut review = managed::input_review::view(injection, records)?;
+    let mut notice = None;
+    if review["assignment_returned"] == false && review["assignment_sealed"] == false
+        && review["state"] != "awaiting-input-review"
+        && let Some(id) = review["last_review_record_id"].as_str()
+    {
+        let view = DelegatedLifecycleService::project_snapshot(records, state)?;
+        if view.awaiting_final_return() && view.injection() == Some(injection) {
+            notice = view.runtime_agent_id().map(|target| json!({"tool":"followup_task",
+                "target":target,"message":managed::input_review::notice_message(id)}));
+        }
+    }
+    review["execution_authorized"] = json!(false);
+    review["notify_current_worker"] = json!(notice);
+    Ok(review)
 }
 
 /// Creates only a new exact output; neither an old output nor a symlink is overwritten.
@@ -143,29 +170,20 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
     let definition = managed::definition(&injection)?.ok_or("지시가 v2를 선택하지 않았습니다")?;
     if action == "review-inputs" {
         options.ensure_only(&["repo-root", "injection-record-id", "input-json"])?;
-        let notification = |id: &str| -> Result<Option<serde_json::Value>> {
-            if managed::input_review::original_returned(injection_id, records) { return Ok(None); }
-            let view = DelegatedLifecycleService::project_snapshot(records, snapshot.state())?;
-            Ok(if view.awaiting_final_return() && view.injection() == Some(&injection) {
-                view.runtime_agent_id().map(|target| json!({"tool":"followup_task","target":target,
-                    "message":managed::input_review::notice_message(id)}))
-            } else { None })
-        };
         if let Some(request) = options.value("input-json") {
             let writer = CanonicalEvidenceService::new(
                 CanonicalEvidenceStoreFactory::new().open_existing(&database)?,
             );
             let id = managed::input_review::append(&writer, records, snapshot.state(), &injection,
                 request, &timestamp()?)?;
-            let notice = notification(&id)?;
-            println!("{}", json!({"review_record_id":id,"execution_authorized":false,"notify_current_worker":notice}));
-        } else {
-            let mut review = managed::input_review::view(&injection, records)?;
-            let notice = if review["assignment_returned"] == false {
-                review["last_review_record_id"].as_str().map(notification).transpose()?.flatten()
-            } else { None };
-            review["notify_current_worker"] = json!(notice);
+            // Consume the committed prefix, including this review. A concurrent new
+            // input or closure must suppress a stale wake-up recommendation.
+            let fresh = CanonicalEvidenceStoreFactory.load_snapshot(&database, injection.cycle_id())?;
+            let mut review = input_review_reply(&injection, fresh.records(), fresh.state())?;
+            review["review_record_id"] = json!(id);
             println!("{review}");
+        } else {
+            println!("{}", input_review_reply(&injection, records, snapshot.state())?);
         }
         return Ok(());
     }
@@ -174,7 +192,10 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         let scope = options.required_non_blank("scope")?;
         let limitations = options.required_non_blank("limitations")?;
         let review = managed::input_review::view(&injection, records)?;
-        if review["state"] == "awaiting-input-review" {
+        // An unsealed attempt must await review before finalization. A stored
+        // seal closes execution, not delivery of its immutable result. The root
+        // still must review new inputs before judging that returned result.
+        if review["state"] == "awaiting-input-review" && review["assignment_sealed"] != true {
             println!("{}", json!({"input_review":review,"result_sealed":false}));
             return Ok(());
         }
@@ -218,7 +239,11 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
                 let review = managed::input_review::view(&injection, latest.records())?;
                 if (error.confirmed_head_conflict() || matches!(error, execution::AppendError::Validation(_)))
                     && review["state"] == "awaiting-input-review" {
-                    println!("{}", json!({"input_review":review,"result_sealed":false}));
+                    if review["assignment_sealed"] == true {
+                        println!("{}", managed::result(&injection, latest.records(), scope, limitations)?);
+                    } else {
+                        println!("{}", json!({"input_review":review,"result_sealed":false}));
+                    }
                     return Ok(());
                 }
                 return Err(error.into());
@@ -226,8 +251,8 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         }
         let latest = CanonicalEvidenceStoreFactory::new().load_snapshot(&database, cycle)?;
         let review = managed::input_review::view(&injection, latest.records())?;
-        if review["state"] == "awaiting-input-review" {
-            println!("{}", json!({"input_review":review,"result_available":false}));
+        if review["state"] == "awaiting-input-review" && review["assignment_sealed"] != true {
+            println!("{}", json!({"input_review":review,"result_available":false,"result_sealed":false}));
             return Ok(());
         }
         println!(

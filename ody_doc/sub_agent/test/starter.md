@@ -88,13 +88,15 @@ Stage 8에서 승인된 검사로 요구 동작을 확인하고 실행 사실을
 
 ## 진행 중 새 사용자 입력의 검토 대기
 
-- `awaiting-input-review`는 제품 FAIL·최종 반환·새 시도가 아니다. 현재 주입과 이미 받은 실행 결과를 보존한다. root가 원문을 읽고 `verification review-inputs --input-json`으로 의미 검토를 저장할 때까지 독립 작업이 없으면 `collaboration.wait_agent`로 이벤트를 기다린다. 분 단위 대기를 사용하며 timeout만으로 조회·재실행·진행 보고를 반복하지 않는다.
-- root는 저장 또는 같은 주입 조회 응답의 `notify_current_worker`에 있는 정확한 대상·본문을 `followup_task`로 전달할 수 있다. 이것은 이미 저장된 검토 사실을 원래 작업에 알리는 좁은 경로다. 새로운 작업 지시·범위·실행권을 받는 일반 followup이 아니다. 통지가 오면 같은 주입의 `verification review-inputs --repo-root ... --injection-record-id ...`와 필요한 기존 실행 상태를 확인한다. 담당은 입력 의미를 대신 승인하거나 `--input-json`으로 검토를 쓰지 않는다.
-- `reviewed`이고 `assignment_returned:false`일 때만 원래 미예약 검사를 계속한다. `change-required`이면 추가 실행을 멈추고 실제 PASS/FAIL/UNRUN을 보존하여 원래 `result_argv`로 반환한다. 더 새 입력이 있으면 다시 검토 대기다. 실제 반환 후 검토는 root의 판단 근거일 뿐 담당 재시작이 아니다.
+- 조회에는 기존 `run_id`의 `verification status`와 `--input-json` 없는 같은 주입의 `verification review-inputs`를 사용한다. `assignment_sealed`는 결과 봉인 여부, `assignment_returned`는 실제 최종 반환 여부다. `assignment_returned:false`만으로 검사 재개를 판단하지 않는다. 미봉인 상태에서 통지·대기가 막히거나 반환 가능 여부가 궁금해도 `result_argv`를 대체 진행 조회로 사용하지 않는다.
+- `awaiting-input-review`는 제품 FAIL·최종 반환·새 시도가 아니다. 현재 주입과 이미 받은 실행 결과를 보존한다. `assignment_sealed:false`와 `assignment_returned:false`인 담당은 root가 원문을 읽고 `verification review-inputs --input-json`으로 의미 검토를 저장할 때까지 독립 작업이 없으면 `collaboration.wait_agent`로 이벤트를 기다린다. 현재 Stage8의 원래 session/turn/담당에게만 이 대기가 허용된다. 분 단위 대기를 사용하며 timeout만으로 조회·재실행·진행 보고를 반복하지 않는다.
+- root는 저장 또는 같은 주입 조회 응답의 `notify_current_worker`에 있는 대상·본문을 기존 `followup_task`로 전달한다. 훅은 현재 root·저장된 검토·같은 미봉인/미반환 담당을 검사한다. 호스트가 본문을 암호화하므로 본문 일치를 증명하지 않으며, 본문은 지시·범위·실행권의 근거가 아니다. 담당은 통지를 깨움 신호로만 받고 같은 주입의 `verification review-inputs --repo-root ... --injection-record-id ...`와 필요한 기존 실행 상태를 읽는다. 담당은 입력 의미를 대신 승인하거나 `--input-json`으로 검토를 쓰지 않는다. `send_message`는 계속 금지한다.
+- 검토가 대기보다 먼저 끝나면 훅은 대기 호출을 실행하지 않고 저장된 검토를 바로 읽도록 안내한다. 이것은 제품 실패나 결과 봉인 지시가 아니다. `reviewed`이고 `assignment_sealed:false`, `assignment_returned:false`일 때만 기존 실행권 안에서 원래 미예약 검사를 계속한다. `change-required`이면 추가 실행을 멈추고 실제 PASS/FAIL/UNRUN을 보존하여 원래 `result_argv`로 반환한다. 더 새 입력이 있으면 미봉인/미반환 담당은 다시 검토 대기다. 이미 봉인됐으면 새 입력 검토가 남아 있어도 원래 `result_argv`로 기존 결과를 조회·반환한다. 통지를 기다리거나 검사를 재개하지 않고 root가 새 입력을 검토한 뒤 다음 판단을 한다. 실제 반환 후 검토는 root의 판단 근거일 뿐 담당 재시작이 아니다.
 - `reservation-not-committed`는 이번 저장이 확정 미커밋인 경우에만 나온다. 현재 검토·권한을 확인하고 같은 시도의 미예약 검사만 다시 요청한다. 기존 예약·시작/종료 미확인·효과 불명은 조회만 한다. 결과 seal의 검토 대기에서도 검사 자체를 다시 실행하지 않는다.
 
 ## 반환과 중단
 
+- 관리형 v2의 `result_argv`는 결과를 확정하는 봉인 명령이며, 봉인 뒤에는 그 시도에서 추가 검사를 실행할 수 없다. 입력 검토 대기 중 `result_sealed:false`를 반환해도 검토가 끝나면 봉인하므로 조회 명령으로 취급하지 않는다. 실제 FAIL·준비 불가·과제 변경·진행 불가로 남은 검사를 수행할 수 없으면 원래 PASS/FAIL/UNRUN과 사유를 보존해 정당한 불완전 결과를 반환한다. 전부 PASS일 때만 봉인할 수 있다는 뜻이 아니다. 봉인 후 같은 `result_argv`는 기존 결과를 읽기 전용으로 조립하며 새 입력 검토 대기가 이 반환을 막지 않는다. 봉인된 결과와 실제 최종 반환, 그 뒤의 새 입력까지 root가 검토한 뒤 다음 조치를 판단한다. 기존 자유형·선택 v1의 `verification result --input-json`은 읽기 전용 결과 조립으로, v2 봉인과 효과가 다르다.
 - 하위 담당은 작업싸이클에서만 사용한다. 일반 유지보수에서는 사용하지 않는다. 작업싸이클의 추가 통신은
   정식 권한을 확인한 `followup_task`를 사용하며 `send_message`는 사용하지 않는다.
   V2의 non-root 대상 계약을 지킨다. 위의 저장된 입력 검토 통지를 제외한 부모 질문·설명은 실제 반환으로 전달하고,
