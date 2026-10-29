@@ -28,7 +28,7 @@ const PLAN_SCHEMA: &str = "ody.stage8-work-plan.v1";
 const RESULT_SCHEMA: &str = "ody.stage8-execution.v1";
 
 /// Current root input guidance, shared by dispatch and next-operation.
-pub const INPUT_GUIDANCE: &str = "프로그램이 입력을 캡처하고 검사별 실행을 강제하려면 현재 과제와 전체 필수 검사 목록에서 새로운 ody.stage8-work-request.v2 정의와 선택을 구성하세요; ody_doc/verification-reuse.md를 참조하세요. 해시를 제공하거나 저장된 계획을 복사하지 마세요. PASS 후보·정의 고정 근거·dispatch_preflight에는 verification prepare를 사용하세요; 실행권이나 호스트 권한을 부여하지 않으며 dispatch가 입력을 다시 캡처합니다. 위임 전에 current_task에 준비 산출물·담당 역할/단계·실제 완료 근거·알려진 호스트 요구사항을 명시하세요. 준비가 없으면 정확한 원인과 함께 UNRUN을 반환합니다; root는 FAIL을 만들지 않고 verification-correction-required로 Stage 7을 선택할 수 있습니다. 실제 정의 변경은 verification-plan-revision-required로 Stage 2에 돌아가고 Stage 3에서 새 승인을 받습니다. Definition version 2는 정식 시도 ID/runtime 디렉터리의 불변 정형 argument_bindings를 지원하며 임의 명령 편집은 지원하지 않습니다. 의존성·호출자·외부 상태를 검토하세요; environment_sensitive는 재사용 조건이며 호스트 권한이 아닙니다. 필요한 호스트 권한을 받아 주입된 verification run argv만 실행하세요. 관리형 v2에서 verification status는 기존 run_id를 조회하고 --input-json 없는 review-inputs는 입력 검토·assignment_sealed·assignment_returned 상태를 조회합니다. result_argv는 영수증에 근거한 사실로 시도를 확정·봉인하고 이후 검사를 닫습니다; awaiting-input-review 응답으로 봉인이 미뤄졌거나 통지/대기가 막혔어도 진행 상황이나 반환 준비 여부의 조회로 사용하지 마세요. 미완료 작업을 확정할 때 실제 FAIL/UNRUN과 그 사유를 보존하세요; 봉인에 전부 PASS가 필요한 것은 아닙니다. 봉인 뒤에는 더 새 입력의 검토가 남아 있어도 원래 result_argv로 불변 최종 반환을 회수·제출하세요; 통지를 기다리거나 검사를 재개하지 마세요. root는 그 반환을 판단하기 전에 새 입력을 검토해야 합니다. 기존 v1/자유형의 --input-json을 사용하는 result는 읽기 전용 조립이며 v2 봉인이 아닙니다. 미확정 또는 완료된 실행은 조회하고 같은 예약을 재시작하지 마세요. 할당 중이나 판단 전에 새 사용자 입력이 오면 현재 root가 정확한 주입의 verification review-inputs를 읽고 --input-json {through, decision: continue-unchanged or change-required, reason}으로 명시적인 영향을 기록합니다. 키워드에서 의미를 추정하거나 동결된 지시를 바꾸지 마세요. 입력 검토 대기는 최종 반환·실패·새 시도가 아닙니다. 생성된 notify_current_worker의 대상과 사실 통지를 기존 followup_task로 전달하고 send_message는 사용하지 마세요. 훅은 현재 root·저장된 검토·원래 미봉인/미반환 담당을 확인합니다; 암호화된 메시지 본문은 깨움 신호일 뿐 지시나 실행권이 아닙니다. 원래 미봉인/미반환 Stage 8 담당의 미검토 입력이 있을 때만 폴링 없는 대기가 허용됩니다. 대기 전에 검토가 끝났으면 대기를 생략하고 즉시 review-inputs를 읽으세요; 이는 FAIL·봉인·최종 반환이 아닙니다. 원래 할당을 다시 확인하고 무영향 검토 뒤 assignment_sealed=false와 assignment_returned=false일 때만 미예약 검사를 계속하세요. 과제가 바뀌면 원래 결과를 보존하고 옛 과제가 이미 통과했어도 Stage 2 개정과 Stage 3 새 승인을 거칩니다. 실제 반환 뒤의 검토는 판단에만 쓰이며 담당을 재시작하지 않습니다. 저장 append는 정형 StaleHead와 ConfirmedNoCommit 및 최신 전체 검증 뒤에만 재검토하세요; 효과 불명과 시작된 예약은 조회만 합니다. 기존 v1/자유형은 v2를 선택하지 않은 싸이클에서만 계속 지원합니다; 선택한 싸이클은 이전 버전으로 낮출 수 없습니다.";
+pub const INPUT_GUIDANCE: &str = "현재 과제와 전체 필수 검사 목록으로 새 ody.stage8-work-request.v2를 작성하세요; caller 해시나 복사한 저장 계획을 제출하지 마세요. current_task에 선행 산출물·담당 역할/단계·완료 근거·호스트 요구사항을 명시하세요. verification prepare는 입력을 캡처하고 dispatch_preflight/definition_locked_by를 보고하지만 실행 권한이나 호스트 권한을 부여하지 않으며 dispatch는 입력을 다시 캡처합니다. 준비 누락은 루트 검토와 Stage 7 교정을 위한 UNRUN이며 FAIL을 만들어내지 마세요. v2가 선택되면 legacy/자유형 입력으로 대체할 수 없습니다; 담당의 Pre는 검사 실행 전에도 정의를 고정할 수 있습니다. 준비 교정에서는 그 정의를 보존하세요; 실제 변경에는 Stage 2로 가는 허용 가능한 verification-plan-revision-required 판단과 새 Stage 3 승인이 필요합니다. 예약을 재시작하지 말고 원래 미해결 실행을 조회하세요. 실제 반환을 판단하기 전에 원래 할당의 verification review-inputs로 새 입력을 검토하세요. 요청 스키마는 ody_doc/verification-reuse.md를 따르며 실행·입력 검토 대기·최종 봉인 규칙은 담당의 Test starter와 주입된 argv를 따르세요.";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -791,6 +791,12 @@ pub fn current_view(records: &[StoredCanonicalSource]) -> Result<Option<Value>> 
     Ok(Some(
         json!({"schema":"ody.current-verification.v1","instruction_record_id":owner.source().record_id(),
         "return_record_id":latest_return.map(|r| r.source().record_id()),"checks":checks,
-        "validation_error":validation_error,"input_guidance":INPUT_GUIDANCE,"input_review":input_review}),
+        "validation_error":validation_error,"input_guidance":if latest_return.is_some() {
+            "판단 전에 정확한 실제 반환 결과와 현재 입력 검토 상태를 확인하세요. FAIL/UNRUN과 원래 수신 식별 정보를 보존하세요; 반환됐거나 봉인된 할당을 재시작하지 마세요."
+        } else if work.managed.is_some() {
+            "verification status로 기존 실행을 조회하고 review-inputs로 원래 할당을 확인하세요. result는 결과를 확정·봉인하며 진행 조회가 아닙니다. 미결 입력은 input_review를 따르고 미해결 예약을 보존하세요."
+        } else {
+            "원래 legacy 할당과 실제 반환을 검토하세요; 이 보기에서는 실행을 허가하지 않습니다. 새 요청은 현재 동작의 stage_work_input 제약을 따릅니다."
+        },"input_review":input_review}),
     ))
 }

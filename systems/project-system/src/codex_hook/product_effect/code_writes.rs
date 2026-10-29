@@ -2,6 +2,7 @@
 
 use super::{CodexHookInput, Token, Word, assignment, patch_targets, tokenize};
 use crate::codex_hook::workspace_scope::resolve;
+use crate::codex_hook::shell_directory::{ShellDirectory, validate_cd_flow};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -23,9 +24,10 @@ pub fn explicit_code_write_paths(
             add(&mut paths, project_root, cwd, path)?;
         }
     } else if let Some(bash) = input.bash_pre_tool() {
+        let directory = input.shell_working_directory()?.as_deref().map(ShellDirectory::new);
         shell(
             bash.command(),
-            Some(input.shell_working_directory().unwrap_or(cwd)),
+            directory.as_ref(),
             project_root,
             &mut paths,
         )?;
@@ -74,16 +76,18 @@ fn literal(word: &Word) -> Result<&str, String> {
 
 fn shell(
     command: &str,
-    cwd: Option<&Path>,
+    cwd: Option<&ShellDirectory>,
     root: &Path,
     paths: &mut BTreeSet<String>,
 ) -> Result<(), String> {
-    let mut cwd = cwd.map(Path::to_path_buf);
+    let mut cwd = cwd.cloned();
     let mut words = Vec::new();
-    for token in tokenize(command) {
+    let tokens = tokenize(command);
+    validate_cd_flow(&tokens)?;
+    for token in tokens {
         match token {
             Token::Word(word) => words.push(word),
-            Token::Separator => {
+            Token::Separator(_) => {
                 command_targets(&words, &mut cwd, root, paths)?;
                 words.clear();
             }
@@ -94,7 +98,7 @@ fn shell(
     command_targets(&words, &mut cwd, root, paths)
 }
 
-fn write_cwd<'a>(cwd: &'a Option<PathBuf>, target: &str) -> Result<&'a Path, String> {
+fn write_cwd<'a>(cwd: &'a Option<ShellDirectory>, target: &str) -> Result<&'a Path, String> {
     if Path::new(target).is_absolute() {
         return Ok(Path::new("/"));
     }
@@ -103,7 +107,7 @@ fn write_cwd<'a>(cwd: &'a Option<PathBuf>, target: &str) -> Result<&'a Path, Str
 
 fn command_targets(
     words: &[Word],
-    cwd: &mut Option<PathBuf>,
+    cwd: &mut Option<ShellDirectory>,
     root: &Path,
     paths: &mut BTreeSet<String>,
 ) -> Result<(), String> {
@@ -139,18 +143,17 @@ fn command_targets(
     if !executable.literal {
         return Ok(());
     }
+    let builtin_cd = executable.value == "cd" && args[..position].iter()
+        .all(|word| word.literal && (assignment(&word.value) || word.value == "command"));
     let args = &args[position + 1..];
     let name =
         Path::new(&executable.value).file_name().and_then(|name| name.to_str()).unwrap_or("");
-    if name == "cd" {
-        // An unresolved directory alone is not a file write. Require a resolvable
-        // cwd only if a later explicit relative write actually needs it.
-        *cwd = args
-            .iter()
-            .find(|word| !matches!(word.value.as_str(), "--" | "-L" | "-P"))
-            .and_then(|word| literal(word).ok())
-            .filter(|path| *path != "-")
-            .and_then(|path| resolve(write_cwd(cwd, path).ok()?, path).ok());
+    if builtin_cd {
+        let words = args.iter().map(|word| (*word).clone()).collect::<Vec<_>>();
+        let unknown_directory = ShellDirectory::new(Path::new(""));
+        // This collector binds explicit writes; it does not authorize shell execution.
+        // Unknown cd matters only if a later relative write needs that directory.
+        *cwd = cwd.as_ref().unwrap_or(&unknown_directory).change(&words).ok();
         return Ok(());
     }
     if matches!(name, "sh" | "bash" | "zsh")
@@ -158,7 +161,7 @@ fn command_targets(
         && matches!(args[0].value.as_str(), "-c" | "-lc")
         && args[1].literal
     {
-        return shell(&args[1].value, cwd.as_deref(), root, paths);
+        return shell(&args[1].value, cwd.as_ref(), root, paths);
     }
     if !matches!(name, "tee" | "rm" | "cp" | "mv") {
         return Ok(());

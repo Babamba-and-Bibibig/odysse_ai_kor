@@ -239,22 +239,20 @@ fn has_work(root: &RootContext<'_>, records: &[StoredCanonicalSource]) -> EntryR
             continue;
         }
         let Ok(input) = CodexHookInput::parse(row.body.as_bytes()) else { continue };
-        let Some(tool) = input.tool_activity() else { continue };
-        if tool.failure_notice().is_some() {
-            continue;
-        }
-        let text = tool.input.to_string();
-        if text.contains(root.project_root)
-            || text.contains("project/")
-            || input
-                .shell_working_directory()
-                .or_else(|| input.working_directory())
-                .is_some_and(|cwd| cwd.starts_with(root.project_root))
-        {
-            return Ok(true);
-        }
+        if observed_project_tool_work(&input, root.project_root) { return Ok(true); }
     }
     Ok(false)
+}
+
+pub(super) fn observed_project_tool_work(input: &CodexHookInput, project_root: &str) -> bool {
+    let Some(tool) = input.tool_activity() else { return false };
+    if tool.failure_notice().is_some() { return false; }
+    let text = tool.input.to_string();
+    text.contains(project_root) || text.contains("project/")
+        || input.received_shell_working_directory().ok().flatten()
+            .is_some_and(|cwd| cwd.starts_with(project_root))
+        || input.shell_working_directory().ok().flatten()
+            .is_some_and(|cwd| cwd.starts_with(project_root))
 }
 
 fn pending_id(

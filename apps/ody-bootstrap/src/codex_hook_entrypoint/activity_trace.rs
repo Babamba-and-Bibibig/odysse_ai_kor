@@ -320,7 +320,9 @@ pub(super) fn tool_notice_with_closeout(
             }
         }
     }
-    if let Some(cwd) = input.shell_working_directory().or_else(|| input.working_directory()) {
+    if tool.tool_name == "Bash" {
+        notice.push_str(&format!("\n작업 폴더 관측: {}", input.shell_working_directory_notice()));
+    } else if let Some(cwd) = input.working_directory() {
         notice.push_str(&format!("\n수신 작업 폴더: {}", cwd.display()));
     }
     if let Some(reason) = denied {

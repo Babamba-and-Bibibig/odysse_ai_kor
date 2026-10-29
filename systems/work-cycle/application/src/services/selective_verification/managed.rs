@@ -8,6 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 pub mod execution;
 /// Explicit root judgments about inputs received during the current assignment.
 pub mod input_review;
+/// Read-only preparation diagnostics over the caller's verified snapshot.
+pub mod diagnostics;
 
 
 
@@ -59,7 +61,8 @@ pub enum InputSource {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Command {
-    /// Absolute tool path or ProjectRoot-relative program path; no PATH lookup.
+    /// Absolute or ProjectRoot-relative tool path. A bare name uses the explicit environment's
+    /// PATH when supplied; without PATH it retains the legacy ProjectRoot-relative meaning.
     pub program: String,
     /// Literal argv, preserving empty arguments and boundaries.
     pub args: Vec<String>,
@@ -294,30 +297,42 @@ pub fn validate_definition(definition: &Definition) -> Result<()> {
         require(!dependencies.is_empty(), "입력 정의는 비어 있으면 안 됩니다")?;
         let mut ids = BTreeSet::new();
         for dependency in dependencies {
-            require(
-                nonblank(&dependency.id) && ids.insert(&dependency.id),
-                "의존성 ID가 중복됐거나 비어 있습니다",
-            )?;
-            let path = match &dependency.source {
-                InputSource::File { path, .. } | InputSource::Tree { path, .. } => path,
-                InputSource::Section { path, begin, end } => {
-                    require(
-                        nonblank(begin)
-                            && nonblank(end)
-                            && begin != end
-                            && !begin.contains(['\r', '\n'])
-                            && !end.contains(['\r', '\n']),
-                        "구간 구분선은 서로 다른 정확한 줄이어야 합니다",
-                    )?;
-                    path
-                }
+            let mut validate = || -> Result<()> {
+                require(
+                    nonblank(&dependency.id) && ids.insert(&dependency.id),
+                    "의존성 ID가 중복됐거나 비어 있습니다",
+                )?;
+                let path = match &dependency.source {
+                    InputSource::File { path, .. } | InputSource::Tree { path, .. } => path,
+                    InputSource::Section { path, begin, end } => {
+                        require(
+                            nonblank(begin)
+                                && nonblank(end)
+                                && begin != end
+                                && !begin.contains(['\r', '\n'])
+                                && !end.contains(['\r', '\n']),
+                            "구간 구분선은 서로 다른 정확한 줄이어야 합니다",
+                        )?;
+                        path
+                    }
+                };
+                require(nonblank(path), "의존성 경로가 비어 있습니다")?;
+                Ok(())
             };
-            require(nonblank(path), "의존성 경로가 비어 있습니다")?;
+            validate().map_err(|error| {
+                let (kind, path) = match &dependency.source {
+                    InputSource::File { path, .. } => ("file", path),
+                    InputSource::Section { path, .. } => ("section", path),
+                    InputSource::Tree { path, .. } => ("tree", path),
+                };
+                format!("의존성 {:?} {kind}.path {path:?}: {error}", dependency.id)
+            })?;
         }
         Ok(())
     };
-    for dependencies in definition.frozen.values() {
-        validate_dependencies(dependencies)?;
+    for (group, dependencies) in &definition.frozen {
+        validate_dependencies(dependencies)
+            .map_err(|error| format!("검증 frozen {group:?}: {error}"))?;
     }
     require(
         definition.frozen["source"]
@@ -327,36 +342,55 @@ pub fn validate_definition(definition: &Definition) -> Result<()> {
     )?;
     let mut ids = BTreeSet::new();
     for check in &definition.checks {
-        require(definition.version == 2 || check.command.argument_bindings.is_empty(),
-            "시도 argv 결속에는 definition version 2가 필요합니다")?;
-        for (&position, binding) in &check.command.argument_bindings {
-            require(check.command.args.get(position).is_some_and(String::is_empty),
-                "시도 결속에는 명시적으로 비어 있는 전체 argv 슬롯이 필요합니다")?;
-            if let AttemptArgument::RuntimeDirectory { path } = binding {
-                require(plain_runtime_suffix(path), "시도 runtime의 상대 하위 경로가 유효하지 않습니다")?;
+        let mut validate = || -> Result<()> {
+            require(
+                definition.version == 2 || check.command.argument_bindings.is_empty(),
+                "시도 argv 결속에는 definition version 2가 필요합니다",
+            )?;
+            for (&position, binding) in &check.command.argument_bindings {
+                require(
+                    check.command.args.get(position).is_some_and(String::is_empty),
+                    "시도 결속에는 명시적으로 비어 있는 전체 argv 슬롯이 필요합니다",
+                )
+                .map_err(|error| format!("command.argument_bindings[{position}]: {error}"))?;
+                if let AttemptArgument::RuntimeDirectory { path } = binding {
+                    require(plain_runtime_suffix(path), "시도 runtime의 상대 하위 경로가 유효하지 않습니다").map_err(
+                        |error| {
+                            format!("command.argument_bindings[{position}].path {path:?}: {error}")
+                        },
+                    )?;
+                }
             }
-        }
-        require(
-            check.id != execution::RESULT_CHECK
-                && nonblank(&check.id)
-                && check.id.trim() == check.id
-                && !check.id.chars().any(char::is_control)
-                && ids.insert(&check.id)
-                && nonblank(&check.acceptance),
-            "필수 검사 ID 또는 수용 조건이 잘못됐습니다",
-        )?;
-        validate_dependencies(&check.dependencies)?;
-        require(
-            nonblank(&check.command.program)
-                && nonblank(&check.command.cwd)
-                && check.command.args.iter().all(|a| !a.contains('\0'))
-                && check
+            require(
+                check.id != execution::RESULT_CHECK
+                    && nonblank(&check.id)
+                    && check.id.trim() == check.id
+                    && !check.id.chars().any(char::is_control)
+                    && ids.insert(&check.id)
+                    && nonblank(&check.acceptance),
+                "필수 검사 ID 또는 수용 조건이 잘못됐습니다",
+            )?;
+            validate_dependencies(&check.dependencies)?;
+            require(nonblank(&check.command.program), "리터럴 명령/환경이 잘못됐습니다")
+                .map_err(|error| format!("command.program {:?}: {error}", check.command.program))?;
+            require(nonblank(&check.command.cwd), "리터럴 명령/환경이 잘못됐습니다")
+                .map_err(|error| format!("command.cwd {:?}: {error}", check.command.cwd))?;
+            for (position, arg) in check.command.args.iter().enumerate() {
+                require(!arg.contains('\0'), "리터럴 명령/환경이 잘못됐습니다")
+                    .map_err(|error| format!("command.args[{position}]: {error}"))?;
+            }
+            require(
+                check
                     .command
                     .environment
                     .iter()
                     .all(|(k, v)| nonblank(k) && !k.contains('=') && !v.contains('\0')),
-            "리터럴 명령/환경이 잘못됐습니다",
-        )?;
+                "리터럴 명령/환경이 잘못됐습니다",
+            )
+            .map_err(|error| format!("command.environment: {error}"))?;
+            Ok(())
+        };
+        validate().map_err(|error| format!("검증 검사 {:?}: {error}", check.id))?;
     }
     Ok(())
 }

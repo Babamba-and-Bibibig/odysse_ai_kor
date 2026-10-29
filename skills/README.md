@@ -20,7 +20,17 @@ python3 skills/link.py
 필요하면 Codex의 스킬 목록을 새로 고치거나 새 세션을 연다. `$ody-job-cycle`처럼
 선언된 이름으로 스킬을 사용한다. Codex가 설명을 보고 관련 스킬을 선택할 수도 있다.
 
-Ody는 두 스킬을 별도로 제공한다. `ody_skills/`의 `$ody-job-cycle`은 10단계 작업싸이클 운영을, `ody-maintenance-docs/`의 `$ody-maintenance-docs`는 Ody Case 정리·이관·계획 통합·참조 정비를 맡는다. 필수 시작·마감은 `starter.md`·`ender.md`에 직접 두며 문서 관리 스킬은 제품 문서나 작업싸이클 운영을 맡지 않는다. 다른 스킬 폴더는 로컬에 남고 공개 배포에서 제외된다. 연결 도구는 `SKILL.md`가 있는 폴더만 등록하며 스크립트를
+Ody의 소스 정책에는 다음 스킬이 포함된다.
+
+- `ody_skills/`은 승인된 작업싸이클 운영을 위한 `$ody-job-cycle`을 선언한다.
+- `$ody-maintenance-docs`는 Ody Case 기록과 이관을 관리한다.
+- `$ody-edit-guidelines`는 결함 조사와 승인 범위의 수정을 안내한다.
+- `$ody-orchestration`은 승인된 싸이클에서 근거에 따른 문제 해결을 안내한다.
+- `$ody-shell-environment`는 현재 절대 경로와 zsh/bash 호출 방식을 확인한다.
+
+필수 세션 시작·마감 절차는 `starter.md`와 `ender.md`에 둔다. 이 스킬들은 기존 유지보수·제품·싸이클의 권한 경계를 유지한다.
+
+ 다른 스킬 폴더는 로컬에 남고 공개 배포에서 제외된다. 연결 도구는 `SKILL.md`가 있는 폴더만 등록하며 스크립트를
 실행하거나 별도 스킬 로더를 추가하지 않는다. `.agents`나 `.agents/skills`가 이미
 다른 디렉터리에 연결돼 있으면 그 구성을 보존하고 설정된 디렉터리에 빠진 링크만 추가한다.
 

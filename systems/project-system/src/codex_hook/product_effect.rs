@@ -1,11 +1,13 @@
-//! Bounded recognition of explicit Cargo, project executable, and direct patch effects.
+//! Bounded recognition of command execution, known direct writes, and direct patch effects.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 use ody_application::services::control_boundary_service::ProductEffect;
 
 use super::CodexHookInput;
+use super::shell_directory::{ShellDirectory, validate_cd_flow};
 
 mod code_writes;
 pub use code_writes::explicit_code_write_paths;
@@ -32,7 +34,8 @@ pub(super) struct Word {
 #[derive(Debug, Clone)]
 pub(super) enum Token {
     Word(Word),
-    Separator,
+    // '&' is &&, '!' is ||, '|' is a pipeline, '+' is background execution.
+    Separator(char),
     Unknown,
 }
 
@@ -55,9 +58,9 @@ pub fn classify(
     let Some(bash) = input.bash_pre_tool() else {
         return ProductEffectObservation::NoKnownProductEffect;
     };
-    let workdir = input.shell_working_directory().and_then(|path| {
-        path.is_absolute().then(|| std::fs::canonicalize(path).ok()).flatten()
-    });
+    let Ok(workdir) = input.shell_working_directory() else {
+        return ProductEffectObservation::Unclassified;
+    };
     classify_shell(bash.command(), workdir.as_deref(), project_root, true)
 }
 
@@ -70,6 +73,27 @@ pub fn classify_literal_command(
     workdir: &Path,
     project_root: &Path,
 ) -> ProductEffectObservation {
+    classify_literal_with_path(program, args, workdir, project_root, None)
+}
+
+/// Managed children receive env_clear(); their nested commands must not borrow the hook PATH.
+pub fn classify_literal_command_with_environment(
+    program: &str, args: &[String], workdir: &Path, project_root: &Path,
+    environment: &BTreeMap<String, String>,
+) -> ProductEffectObservation {
+    let observation = classify_literal_with_path(program, args, workdir, project_root,
+        Some(OsStr::new(environment.get("PATH").map(String::as_str).unwrap_or(""))));
+    if workdir.starts_with(project_root) && environment.keys().any(|key| execution_environment(key)) {
+        let mut effects = match observation { ProductEffectObservation::Known(effects) => effects, _ => BTreeSet::new() };
+        effects.insert(ProductEffect::BuildOrRun);
+        ProductEffectObservation::Known(effects)
+    } else { observation }
+}
+
+fn classify_literal_with_path(
+    program: &str, args: &[String], workdir: &Path, project_root: &Path,
+    inherited_path: Option<&OsStr>,
+) -> ProductEffectObservation {
     let words = std::iter::once(program.to_owned())
         .chain(args.iter().cloned())
         .map(|value| Word { value, literal: true, quoted: true, redirection: false })
@@ -78,12 +102,16 @@ pub fn classify_literal_command(
     let mut unknown = false;
     classify_command(
         &words,
-        &mut Some(workdir.to_path_buf()),
+        &mut Some(ShellDirectory::new(workdir)),
         project_root,
         true,
         &mut effects,
         &mut unknown,
+        inherited_path,
     );
+    if unknown && workdir.starts_with(project_root) {
+        effects.insert(ProductEffect::BuildOrRun);
+    }
     if !effects.is_empty() {
         ProductEffectObservation::Known(effects)
     } else if unknown {
@@ -400,15 +428,25 @@ fn classify_shell(
     project_root: &Path,
     allow_nested_shell: bool,
 ) -> ProductEffectObservation {
+    let cwd = workdir.map(ShellDirectory::new);
+    classify_shell_with_path(command, cwd.as_ref(), project_root, allow_nested_shell, None)
+}
+
+fn classify_shell_with_path(
+    command: &str, workdir: Option<&ShellDirectory>, project_root: &Path,
+    allow_nested_shell: bool, inherited_path: Option<&OsStr>,
+) -> ProductEffectObservation {
     let tokens = tokenize(command);
+    if validate_cd_flow(&tokens).is_err() { return ProductEffectObservation::Unclassified; }
     let mut effects = BTreeSet::new();
     let mut unknown = false;
     let mut words = Vec::new();
-    let mut cwd = workdir.map(Path::to_path_buf);
+    let mut cwd = workdir.cloned();
+    let mut search_path = inherited_path.map(OsString::from);
     for token in tokens {
         match token {
             Token::Word(word) => words.push(word),
-            Token::Separator => {
+            Token::Separator(_) => {
                 classify_command(
                     &words,
                     &mut cwd,
@@ -416,7 +454,9 @@ fn classify_shell(
                     allow_nested_shell,
                     &mut effects,
                     &mut unknown,
+                    search_path.as_deref(),
                 );
+                update_shell_path(&words, &mut search_path);
                 words.clear();
             }
             Token::Unknown => {
@@ -427,6 +467,7 @@ fn classify_shell(
                     allow_nested_shell,
                     &mut effects,
                     &mut unknown,
+                    search_path.as_deref(),
                 );
                 unknown = true;
                 words.clear();
@@ -441,7 +482,11 @@ fn classify_shell(
         allow_nested_shell,
         &mut effects,
         &mut unknown,
+        search_path.as_deref(),
     );
+    if unknown && cwd.as_ref().is_some_and(|path| path.starts_with(project_root)) {
+        effects.insert(ProductEffect::BuildOrRun);
+    }
     if !effects.is_empty() {
         ProductEffectObservation::Known(effects)
     } else if unknown {
@@ -453,11 +498,12 @@ fn classify_shell(
 
 fn classify_command(
     words: &[Word],
-    cwd: &mut Option<PathBuf>,
+    cwd: &mut Option<ShellDirectory>,
     project_root: &Path,
     allow_nested_shell: bool,
     effects: &mut BTreeSet<ProductEffect>,
     unknown: &mut bool,
+    inherited_path: Option<&OsStr>,
 ) {
     // Shell operators are not executable arguments (notably for nested sh -c and Cargo).
     let mut arguments = Vec::new();
@@ -470,25 +516,12 @@ fn classify_command(
         }
     }
     let words = arguments.as_slice();
-    let mut position = 0;
-    while words.get(position).is_some_and(|word| word.literal && assignment(&word.value)) {
-        position += 1;
-    }
-    let Some(first) = words.get(position) else { return };
-    if !first.literal {
-        *unknown = true;
-        return;
-    }
-    if first.value == "env" {
-        position += 1;
-        while words.get(position).is_some_and(|word| word.literal && assignment(&word.value)) {
-            position += 1;
-        }
-    } else if first.value == "command" {
-        position += 1;
-    }
+    let position = command_start(words, cwd.as_deref(), project_root, inherited_path);
+    if words.is_empty() { return; }
+    if cwd.as_ref().is_some_and(|path| path.starts_with(project_root))
+        && words[..position].iter().any(|word| word.value.split_once('=').is_some_and(|(key,_)| execution_environment(key)))
+    { effects.insert(ProductEffect::BuildOrRun); }
     let Some(executable) = words.get(position) else {
-        *unknown = true;
         return;
     };
     if !executable.literal {
@@ -496,32 +529,30 @@ fn classify_command(
         return;
     }
     let args = &words[position + 1..];
-    if executable.value == "cd" {
-        if let Some(path) = args.iter()
-            .find(|word| !matches!(word.value.as_str(), "-L" | "-P" | "--"))
-            .filter(|word| word.literal) {
-            let candidate = Path::new(&path.value);
-            let path = if candidate.is_absolute() {
-                candidate.to_path_buf()
-            } else if let Some(base) = cwd.as_ref() {
-                base.join(candidate)
-            } else {
-                *unknown = true;
-                return;
-            };
-            *cwd = std::fs::canonicalize(path).ok();
-        } else {
-            *unknown = true
+    if super::shell_directory::builtin_cd(words, position) {
+        let unknown_directory = ShellDirectory::new(Path::new(""));
+        match cwd.as_ref().unwrap_or(&unknown_directory).change(args) {
+            Ok(next) => *cwd = Some(next),
+            Err(_) => { *unknown = true; *cwd = None; }
         }
         return;
     }
     let basename = Path::new(&executable.value).file_name().and_then(|name| name.to_str());
     match basename {
-        Some("cargo") => classify_cargo(args, effects, unknown),
+        Some("cargo") => {
+            let mut cargo_effects = BTreeSet::new();
+            classify_cargo(args, &mut cargo_effects, unknown);
+            if cargo_effects.is_empty()
+                && cwd.as_ref().is_some_and(|path| path.starts_with(project_root))
+                && !known_tool(executable, &words[..position], cwd.as_deref(), project_root, inherited_path)
+            { cargo_effects.insert(ProductEffect::BuildOrRun); }
+            effects.extend(cargo_effects);
+        }
         Some("rustc") => {
             if !(args.len() == 1
                 && args[0].literal
-                && matches!(args[0].value.as_str(), "--version" | "-V" | "--help" | "-h"))
+                && matches!(args[0].value.as_str(), "--version" | "-V" | "--help" | "-h")
+                && known_tool(executable, &words[..position], cwd.as_deref(), project_root, inherited_path))
             {
                 effects.insert(ProductEffect::BuildOrRun);
             }
@@ -529,10 +560,11 @@ fn classify_command(
         Some("sh" | "bash" | "zsh")
             if args.first().is_some_and(|word| {
                 word.literal && matches!(word.value.as_str(), "-c" | "-lc")
-            }) =>
+            }) && known_tool(executable, &words[..position], cwd.as_deref(), project_root, inherited_path) =>
         {
             if allow_nested_shell && args.len() == 2 && args[1].literal {
-                match classify_shell(&args[1].value, cwd.as_deref(), project_root, false) {
+                let path = execution_path(&words[..position], inherited_path);
+                match classify_shell_with_path(&args[1].value, cwd.as_ref(), project_root, false, path.as_deref()) {
                     ProductEffectObservation::Known(found) => effects.extend(found),
                     ProductEffectObservation::Unclassified => *unknown = true,
                     ProductEffectObservation::NoKnownProductEffect => {}
@@ -554,6 +586,9 @@ fn classify_command(
             } else {
                 *unknown = true
             }
+            if cwd.as_ref().is_some_and(|path| path.starts_with(project_root)) {
+                effects.insert(ProductEffect::BuildOrRun);
+            }
         }
         Some("function" | "eval") => *unknown = true,
         _ => {
@@ -568,12 +603,76 @@ fn classify_command(
                     effects,
                     unknown,
                 );
+                // Unlisted languages and external tools still execute product work.
+                if cwd.as_ref().is_some_and(|path| path.starts_with(project_root))
+                    && !read_only_command(executable, args, &words[..position], cwd.as_deref(), project_root, inherited_path)
+                {
+                    effects.insert(ProductEffect::BuildOrRun);
+                }
             }
         }
     }
+    if *unknown && cwd.as_ref().is_some_and(|path| path.starts_with(project_root)) {
+        effects.insert(ProductEffect::BuildOrRun);
+    }
 }
 
-fn assignment(value: &str) -> bool {
+pub(super) fn execution_path(prefix: &[Word], inherited: Option<&OsStr>) -> Option<OsString> {
+    prefix.iter().filter_map(|word|
+        word.literal.then(|| word.value.strip_prefix("PATH=")).flatten()).last()
+        .map(OsString::from).or_else(|| inherited.map(OsString::from))
+        .or_else(|| std::env::var_os("PATH"))
+}
+
+// Literal standalone assignments persist into later commands in the same shell.
+pub(super) fn update_shell_path(words: &[Word], path: &mut Option<OsString>) {
+    if !words.is_empty() && words.iter().all(|word| word.literal && !word.redirection && assignment(&word.value)) {
+        *path = execution_path(words, path.as_deref());
+    }
+}
+
+fn execution_environment(name: &str) -> bool {
+    matches!(name, "BASH_ENV" | "ENV" | "ZDOTDIR" | "LD_PRELOAD" | "LD_LIBRARY_PATH")
+        || name.starts_with("DYLD_")
+}
+
+/// Only shell builtins or the actual host env executable may unwrap a command prefix.
+pub(super) fn command_start(words: &[Word], cwd: Option<&Path>, project_root: &Path, inherited_path: Option<&OsStr>) -> usize {
+    let mut position = 0;
+    loop {
+        while words.get(position).is_some_and(|word| word.literal && assignment(&word.value)) {
+            position += 1;
+        }
+        if words.get(position).is_some_and(|word| word.literal && (word.value == "command"
+            || Path::new(&word.value).file_name().is_some_and(|name| name == "env")
+                && known_tool(word, &words[..position], cwd, project_root, inherited_path)))
+        { position += 1; } else { return position; }
+    }
+}
+
+pub(super) fn known_tool(program: &Word, prefix: &[Word], cwd: Option<&Path>, project_root: &Path, inherited_path: Option<&OsStr>) -> bool {
+    if !program.literal { return false; }
+    let Some(cwd) = cwd else { return false };
+    let Some(name) = Path::new(&program.value).file_name().and_then(|name| name.to_str()) else { return false };
+    let path = execution_path(prefix, inherited_path);
+    let Ok(actual) = crate::execution_tools::resolve(cwd, &program.value, path.as_deref()) else { return false };
+    !actual.invocation.starts_with(project_root) && !actual.target.starts_with(project_root)
+        && crate::execution_tools::matches_path_tool(&actual, cwd, name, std::env::var_os("PATH").as_deref())
+}
+
+fn read_only_command(program: &Word, args: &[Word], prefix: &[Word], cwd: Option<&Path>, project_root: &Path, inherited_path: Option<&OsStr>) -> bool {
+    let name = Path::new(&program.value).file_name().and_then(|part| part.to_str()).unwrap_or("");
+    if matches!(name, "echo" | "printf" | "pwd" | "true" | "false" | "test" | "[" | "type" | "command")
+        && !program.value.contains('/')
+    { return true; }
+    let supported = matches!(name, "cat" | "head" | "tail" | "wc" | "nl" | "rg" | "grep" | "sed" | "ls" | "stat" | "shasum" | "ps" | "pgrep" | "sleep" | "which" | "git" | "echo" | "printf" | "pwd" | "true" | "false" | "test")
+        && super::workspace_scope::read_only_reader(name, args)
+        || name == "sqlite3" && super::workspace_scope::readonly_sqlite_database(args).is_some();
+    if !supported { return false; }
+    known_tool(program, prefix, cwd, project_root, inherited_path)
+}
+
+pub(super) fn assignment(value: &str) -> bool {
     let Some((name, _)) = value.split_once('=') else { return false };
     !name.is_empty()
         && name.bytes().enumerate().all(|(index, byte)| {
@@ -641,7 +740,7 @@ fn classify_cargo(args: &[Word], effects: &mut BTreeSet<ProductEffect>, unknown:
             Some(ProductEffect::Verification)
         }
         "fmt" | "fix" | "clean" | "install" | "update" => Some(ProductEffect::DirectWrite),
-        _ => None,
+        _ => Some(ProductEffect::BuildOrRun),
     };
     if let Some(effect) = effect {
         effects.insert(effect);
@@ -774,10 +873,11 @@ pub(super) fn tokenize(command: &str) -> Vec<Token> {
             }
             '\n' | ';' | '|' | '&' => {
                 flush(&mut tokens, &mut word, &mut literal, &mut was_quoted);
-                tokens.push(Token::Separator);
-                if matches!(character, '|' | '&') && chars.peek() == Some(&character) {
+                let separator = if matches!(character, '|' | '&') && chars.peek() == Some(&character) {
                     chars.next();
-                }
+                    if character == '&' { '&' } else { '!' }
+                } else if character == '&' { '+' } else { character };
+                tokens.push(Token::Separator(separator));
             }
             '<' if chars.peek() == Some(&'<') => {
                 flush(&mut tokens, &mut word, &mut literal, &mut was_quoted);

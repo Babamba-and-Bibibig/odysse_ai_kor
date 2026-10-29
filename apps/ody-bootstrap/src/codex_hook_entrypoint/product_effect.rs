@@ -226,9 +226,12 @@ pub(super) fn pre(
         ProductEffect::Verification => "프로젝트 검사",
         ProductEffect::DirectWrite => "파일 수정",
     }).collect::<Vec<_>>().join(", ");
-    let notice = format!(
+    let mut notice = format!(
         "[Ody · 작업싸이클 모드] 실행 거부: {explanation}. 현재 단계: {stage}, 요청 주체: {actor_name}, 작업: {work}. 진단: {reason}. 현재 허용 작업 조회에서 정식 담당과 다음 행동을 확인하세요."
     );
+    if input.bash_pre_tool().is_some() {
+        notice.push_str(&format!(" {}.", input.shell_working_directory_notice()));
+    }
     Ok(Some(CodexHookResponse::DenyPreTool { reason: notice.clone() }.with_notice(notice)))
 }
 

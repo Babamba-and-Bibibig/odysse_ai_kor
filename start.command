@@ -46,7 +46,60 @@ if [ -e "$binary" ] || [ -L "$binary" ]; then
     plain_file "$binary" || fail "일반 파일이 아닌 경로입니다: $binary"
 fi
 printf '이 PC에서 Ody 소스를 빌드합니다. 첫 실행은 의존성 다운로드가 필요할 수 있습니다.\n'
-cargo build --release --locked --manifest-path "$root/Cargo.toml" --target-dir "$root/target" || \
+binary=$(python3 - "$root" <<'PY'
+import json
+import os
+from pathlib import Path
+import stat
+import subprocess
+import sys
+import tempfile
+
+root = Path(sys.argv[1])
+target = root / "target"
+try:
+    with tempfile.TemporaryFile(mode="w+t", encoding="utf-8") as output:
+        result = subprocess.run([
+            "cargo", "build", "--release", "--locked", "-p", "ody-bootstrap", "--bin", "ody",
+            "--message-format=json-render-diagnostics", "--manifest-path", str(root / "Cargo.toml"),
+            "--target-dir", str(target),
+        ], cwd=root, stdout=output)
+        if result.returncode:
+            sys.exit(result.returncode)
+        output.seek(0)
+        outputs = set()
+        for line in output:
+            try:
+                message = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(message, dict) or message.get("reason") != "compiler-artifact":
+                continue
+            metadata = message.get("target", {})
+            if (not isinstance(metadata, dict) or metadata.get("name") != "ody"
+                    or metadata.get("kind") != ["bin"] or not message.get("executable")):
+                continue
+            path = Path(message["executable"])
+            if not path.is_absolute() or not path.is_relative_to(target) or ".." in path.parts:
+                raise ValueError("Cargo 실행파일이 현재 빌드 폴더 밖에 있습니다.")
+            current = target
+            for part in path.relative_to(target).parts:
+                current = current / part
+                info = current.lstat()
+                if ((current == path and not stat.S_ISREG(info.st_mode))
+                        or (current != path and not stat.S_ISDIR(info.st_mode))):
+                    raise ValueError("빌드한 실행파일 경로가 올바르지 않습니다.")
+            if not path.is_file() or not os.access(path, os.X_OK):
+                raise ValueError("빌드한 실행파일을 확인할 수 없습니다.")
+            outputs.add(path)
+        if len(outputs) != 1:
+            raise ValueError("Cargo의 실제 실행파일 출력을 하나로 확인할 수 없습니다.")
+        print(outputs.pop())
+except (OSError, ValueError, TypeError) as error:
+    print(str(error), file=sys.stderr)
+    sys.exit(1)
+PY
+) || \
     fail '빌드에 실패했습니다. Rust 1.88 이상과 C 컴파일러 설치를 확인해 주세요. 기존 설치 설정은 변경하지 않았습니다.'
 plain_file "$binary" && [ -x "$binary" ] || fail '빌드한 실행파일을 확인할 수 없습니다.'
 

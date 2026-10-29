@@ -4,6 +4,7 @@ use std::path::{Component, Path, PathBuf};
 
 use super::product_effect::{Token, Word, patch_targets, tokenize};
 use super::{CodexHookInput, CodexHookResponse};
+use super::shell_directory::{ShellDirectory, validate_cd_flow};
 
 
 const PATH_KEYS: &[&str] = &[
@@ -24,26 +25,49 @@ pub fn verification_command(
     command: &ody_application::services::selective_verification::managed::Command,
     evidence_files: &[String], runtime_directories: &[String],
 ) -> Result<(), String> {
+    let executable = crate::verification_inputs::command_executable(project_root, command)
+        .map_err(|error| format!("경로 정책으로 검증 명령이 거절됐습니다: {error}; 실행파일: {}; cwd: {}", command.program, command.cwd))?;
+    verification_command_resolved(bootstrap_root, project_root, command, &executable, evidence_files, runtime_directories)
+}
+
+/// Checks the exact invocation captured for the runner, without performing another PATH lookup.
+pub fn verification_command_resolved(
+    bootstrap_root: &Path, project_root: &Path,
+    command: &ody_application::services::selective_verification::managed::Command,
+    executable: &crate::execution_tools::Executable,
+    evidence_files: &[String], runtime_directories: &[String],
+) -> Result<(), String> {
     let (skill_roots, plugin_cache) = skill_locations(bootstrap_root);
     let scope = Scope { bootstrap_root, project_root, mode: WorkspaceMode::WorkCycle,
         evidence_files, evidence_read_files: evidence_files, runtime_directories,
-        is_verification_delegate: true, skill_roots, plugin_cache, cargo: installed_cargo_path() };
-    let mut cwd = crate::verification_inputs::project_path(project_root, &command.cwd).map_err(|e| e.to_string())?;
-    let program = if Path::new(&command.program).is_absolute() { command.program.clone() }
-        else { crate::verification_inputs::project_path(project_root, &command.program).map_err(|e| e.to_string())?.to_string_lossy().into_owned() };
+        is_verification_delegate: true, skill_roots, plugin_cache };
+    let mut cwd = ShellDirectory::new(&crate::verification_inputs::project_path(project_root, &command.cwd).map_err(|e| e.to_string())?);
+    let program = executable.invocation.to_str().ok_or("실행파일 경로가 잘못됐습니다")?.to_owned();
     let words = command.environment.iter().map(|(k,v)| format!("{k}={v}"))
         .chain(std::iter::once(program)).chain(command.args.iter().cloned())
         .map(|value| Word { value, literal: true, quoted: true, redirection: false }).collect::<Vec<_>>();
-    scope.command(&words, &mut cwd, true).map_err(|reason| format!(
+    scope.command(&words, &mut cwd, true,
+        Some(std::ffi::OsStr::new(command.environment.get("PATH").map(String::as_str).unwrap_or(""))))
+        .map_err(|reason| format!(
         "경로 정책으로 검증 명령이 거절됐습니다: {reason}; 실행파일: {}; cwd: {}",
         command.program, cwd.display(),
     ))
 }
 
-/// Only the existing registered Cargo entry can authorize Rustup's fixed metadata queries.
-#[must_use]
-pub fn registered_cargo(program: &Path) -> bool {
-    installed_cargo_path().as_deref() == Some(program)
+/// External execution tools are not product-file write targets. Ody-owned paths remain
+/// protected, including a symlink into or out of BootstrapRoot's non-product area.
+pub fn verification_executable(
+    bootstrap_root: &Path, project_root: &Path, executable: &crate::execution_tools::Executable,
+) -> Result<(), String> {
+    for path in [&executable.invocation, &executable.target] {
+        if path.starts_with(bootstrap_root) && !path.starts_with(project_root)
+            || path.strip_prefix(project_root).is_ok_and(|relative|
+                relative.components().any(|part| matches!(part, Component::Normal(name) if name == ".git" || name == ".xavi")))
+        {
+            return Err(format!("실행 도구는 Ody 또는 프로젝트 시스템 저장소를 사용할 수 없습니다: {}", path.display()));
+        }
+    }
+    Ok(())
 }
 
 /// Narrow reads allowed outside the managed runner. Unknown shell bodies never authorize execution.
@@ -54,12 +78,14 @@ pub fn managed_read_only(input: &CodexHookInput, bootstrap_root: &Path) -> bool 
             "Read" | "read_file" | "view_image" | "Grep" | "Glob" | "write_stdin"));
     };
     let mut words = Vec::new();
-    let mut cwd = input.shell_working_directory().unwrap_or(bootstrap_root).to_path_buf();
-    let safe = |words: &[Word], cwd: &mut PathBuf| {
+    let Ok(directory) = input.shell_working_directory() else { return false };
+    let mut cwd = ShellDirectory::new(directory.as_deref().unwrap_or(Path::new("")));
+    let safe = |words: &[Word], cwd: &mut ShellDirectory| {
         let Some(first) = words.first() else { return true };
         let name = Path::new(&first.value).file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if first.value.contains('/') && first.value != format!("/bin/{name}")
-            && first.value != format!("/usr/bin/{name}") && first.value != format!("/opt/homebrew/bin/{name}") {
+        if !matches!(first.value.as_str(), "cd" | "pwd")
+            && !super::product_effect::known_tool(first, &[], Some(cwd), &bootstrap_root.join("project"), None)
+        {
             return false;
         }
         // Reuse the same exact-purpose readers as Scope::command. The later scope and
@@ -68,23 +94,20 @@ pub fn managed_read_only(input: &CodexHookInput, bootstrap_root: &Path) -> bool 
             || name == "sqlite3" && readonly_sqlite_database(&words[1..]).is_some() {
             return true;
         }
-        if name == "cd" {
-            let targets = words[1..].iter().filter(|word| !matches!(word.value.as_str(), "-L" | "-P" | "--")).collect::<Vec<_>>();
-            if targets.len() != 1 { return false; }
-            let target = Path::new(&targets[0].value);
-            let target = if target.is_absolute() { target.to_path_buf() } else { cwd.join(target) };
-            let Ok(target) = target.canonicalize() else { return false; };
-            if !target.is_dir() { return false; }
+        if first.value == "cd" {
+            let Ok(target) = cwd.change(&words[1..]) else { return false; };
             *cwd = target;
             return true;
         }
         matches!(name, "cat" | "head" | "tail" | "wc" | "nl" | "rg" | "grep" | "sed" | "ls" | "stat" | "shasum" | "pwd" | "ps" | "pgrep")
             && read_only_reader(name, &words[1..]) && !reader_follows_links(name, &words[1..])
     };
-    for token in tokenize(bash.command()) {
+    let tokens = tokenize(bash.command());
+    if validate_cd_flow(&tokens).is_err() { return false; }
+    for token in tokens {
         match token {
             Token::Word(word) if word.literal && !word.redirection => words.push(word),
-            Token::Separator => { if !safe(&words, &mut cwd) { return false; } words.clear(); },
+            Token::Separator(_) => { if !safe(&words, &mut cwd) { return false; } words.clear(); },
             _ => return false,
         }
     }
@@ -127,8 +150,8 @@ impl WorkspaceMode {
 /// Validates every declared target before the caller applies the existing role/stage gates.
 /// Readable evidence comes from verified instructions in the same cycle. New files must
 /// come from the current Stage 8 instruction after proving the current root or delegate.
-/// Only that delegate may create evidence, use verification runtime, or
-/// invoke the supported external verification browsers; ordinary callers pass no files.
+/// Only that delegate may create evidence or use verification runtime. Executable
+/// locations grant no actor/stage authority; ordinary callers pass no evidence files.
 #[must_use]
 pub fn pre(
     input: &CodexHookInput,
@@ -165,8 +188,7 @@ pub fn pre(
         );
     }
     let (skill_roots, plugin_cache) = skill_locations(bootstrap_root);
-    let cargo = installed_cargo_path();
-    let scope = Scope { bootstrap_root, project_root, mode, evidence_files, evidence_read_files, runtime_directories, is_verification_delegate, skill_roots, plugin_cache, cargo };
+    let scope = Scope { bootstrap_root, project_root, mode, evidence_files, evidence_read_files, runtime_directories, is_verification_delegate, skill_roots, plugin_cache };
     let cwd = input.working_directory().unwrap_or(bootstrap_root);
     let result = if tool.tool_name == "apply_patch" {
         patch_targets(tool.input)
@@ -175,8 +197,8 @@ pub fn pre(
                 targets.iter().try_for_each(|(_, path)| scope.check(cwd, path, false).map(|_| ()))
             })
     } else if let Some(bash) = input.bash_pre_tool() {
-        let cwd = input.shell_working_directory().unwrap_or(cwd);
-        scope.shell(bash.command(), cwd)
+        input.shell_working_directory().and_then(|cwd|
+            scope.shell(bash.command(), cwd.as_deref().unwrap_or(Path::new(""))))
     } else {
         let read = matches!(tool.tool_name, "Read" | "read_file" | "view_image" | "Grep" | "Glob");
         let mut result = Ok(());
@@ -198,10 +220,10 @@ pub fn pre(
             "[Ody · {}] 경로 접근 거부: {reason}. 허용 범위: {allowed}. 모드를 자동 전환하지 않습니다.",
             mode.name(),
         );
-        if mode == WorkspaceMode::WorkCycle && input.bash_pre_tool().is_some() {
+        if input.bash_pre_tool().is_some() {
             notice.push_str(&format!(
-                " 수신된 셸 작업 디렉터리: {}. 위 명령별 적용 작업 디렉터리·대상과 현재 담당의 정식 읽기/쓰기 범위를 확인하세요.",
-                input.shell_working_directory().unwrap_or(bootstrap_root).display(),
+                " {}. 위 명령별 적용 cwd·대상과 현재 담당의 정식 읽기/쓰기 범위를 확인하세요. 제품 명령의 workdir이 수신되지 않았다면 제공된 project_shell_prefix를 사용하세요.",
+                input.shell_working_directory_notice(),
             ));
         }
         CodexHookResponse::DenyPreTool { reason: notice.clone() }.with_notice(notice)
@@ -218,10 +240,51 @@ struct Scope<'a> {
     is_verification_delegate: bool,
     skill_roots: Vec<PathBuf>,
     plugin_cache: Option<PathBuf>,
-    cargo: Option<PathBuf>,
 }
 
 impl Scope<'_> {
+    fn execution_tool(&self, cwd: &Path, tool: &crate::execution_tools::Executable) -> Result<(), String> {
+        if self.mode == WorkspaceMode::Maintenance {
+            if [&tool.invocation, &tool.target].iter().any(|path| path.starts_with(self.project_root)) {
+                return Err(format!("유지보수에서는 프로젝트 실행을 허용하지 않습니다: {}", tool.invocation.display()));
+            }
+            return Ok(());
+        }
+        if let Err(reason) = verification_executable(self.bootstrap_root, self.project_root, tool) {
+            if !self.is_verification_delegate { return Err(reason); }
+            for path in [&tool.invocation, &tool.target] {
+                let text = path.to_str().ok_or("실행파일 경로가 잘못됐습니다")?;
+                if !super::product_effect::is_declared_runtime_path(cwd, self.bootstrap_root, self.runtime_directories, text)? {
+                    return Err(reason);
+                }
+                self.check(cwd, text, false)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn environment_value(&self, cwd: &Path, name: &str, value: &str) -> Result<(), String> {
+        // Environment strings configure tools and caches; they are not argv outputs.
+        // External tool caches retain host permissions, while Ody paths need the same
+        // exact runtime authority as other accesses. No language-specific names are added.
+        if value.contains("://") { return Ok(()); }
+        for entry in std::env::split_paths(value) {
+            let Some(text) = entry.to_str() else { continue };
+            // Ordinary data (e.g. base64 or dotted identifiers) is not a file declaration.
+            // Search lists and anchored paths still receive the protected-root check.
+            let path_shaped = name.ends_with("PATH") || entry.is_absolute()
+                || text.starts_with("./") || text.split('/').any(|part| part == "..");
+            if text.is_empty() || !path_shaped { continue; }
+            let path = resolve(cwd, text)?;
+            if path.starts_with(self.bootstrap_root) || ody_database(self.bootstrap_root, &path) {
+                self.check(cwd, text, false)?;
+            } else if self.mode == WorkspaceMode::Maintenance && path.starts_with(self.project_root) {
+                return Err(path.display().to_string());
+            }
+        }
+        Ok(())
+    }
+
     fn check(&self, cwd: &Path, text: &str, read: bool) -> Result<PathBuf, String> {
         let path = resolve(cwd, text)?;
         if !read && (ody_database(self.bootstrap_root, &path)
@@ -285,31 +348,38 @@ impl Scope<'_> {
     }
 
     fn shell(&self, command: &str, cwd: &Path) -> Result<(), String> {
-        let mut cwd = cwd.to_path_buf();
+        self.shell_with_path(command, &ShellDirectory::new(cwd), None)
+    }
+
+    fn shell_with_path(&self, command: &str, cwd: &ShellDirectory, inherited_path: Option<&std::ffi::OsStr>) -> Result<(), String> {
+        let mut cwd = cwd.clone();
+        let mut search_path = inherited_path.map(std::ffi::OsString::from);
         let mut words = Vec::new();
         let tokens = tokenize(command);
+        validate_cd_flow(&tokens)?;
         let fully_parsed = !tokens.iter().any(|token| matches!(token, Token::Unknown));
         for token in tokens {
             match token {
                 Token::Word(word) => words.push(word),
-                Token::Separator => {
-                    self.command(&words, &mut cwd, fully_parsed).map_err(|reason| format!(
+                Token::Separator(_) => {
+                    self.command(&words, &mut cwd, fully_parsed, search_path.as_deref()).map_err(|reason| format!(
                         "{reason}; 거부된 명령: {}; 적용 작업 디렉터리: {}",
                         words.first().map_or("", |word| word.value.as_str()), cwd.display(),
                     ))?;
+                    super::product_effect::update_shell_path(&words, &mut search_path);
                     words.clear();
                 }
                 // Heredoc/program bodies are not interpreted as filesystem declarations.
                 Token::Unknown => break,
             }
         }
-        self.command(&words, &mut cwd, fully_parsed).map_err(|reason| format!(
+        self.command(&words, &mut cwd, fully_parsed, search_path.as_deref()).map_err(|reason| format!(
             "{reason}; 거부된 명령: {}; 적용 작업 디렉터리: {}",
             words.first().map_or("", |word| word.value.as_str()), cwd.display(),
         ))
     }
 
-    fn command(&self, words: &[Word], cwd: &mut PathBuf, fully_parsed: bool) -> Result<(), String> {
+    fn command(&self, words: &[Word], cwd: &mut ShellDirectory, fully_parsed: bool, inherited_path: Option<&std::ffi::OsStr>) -> Result<(), String> {
         // Redirections belong to the shell and use its cwd before cd/env/nested commands.
         // Consume them before command options, whose values cannot swallow a shell operator.
         let mut arguments = Vec::new();
@@ -330,16 +400,18 @@ impl Scope<'_> {
         let management_read = if fully_parsed {
             management_git_read(words, cwd, self.bootstrap_root)
         } else { None };
-        let executable_position = words.iter().position(|word| !environment_assignment(&word.value)
-            && !matches!(word.value.as_str(), "env" | "command"));
+        let index = super::product_effect::command_start(words, Some(cwd), self.project_root, inherited_path);
+        let executable_position = (index < words.len()).then_some(index);
         let sqlite_database = executable_position.and_then(|position| {
             let name = Path::new(&words[position].value).file_name()?.to_str()?;
-            (name == "sqlite3").then(|| readonly_sqlite_database(&words[position + 1..])).flatten()
+            (name == "sqlite3" && super::product_effect::known_tool(&words[position], &words[..position], Some(cwd), self.project_root, inherited_path))
+                .then(|| readonly_sqlite_database(&words[position + 1..])).flatten()
         });
         let read = management_read.is_some() || sqlite_database.is_some() || executable_position.is_some_and(|position| {
                 let name = Path::new(&words[position].value).file_name().and_then(|name| name.to_str()).unwrap_or("");
                 matches!(name, "cat" | "head" | "tail" | "wc" | "nl" | "rg" | "grep" | "sed" | "ls" | "stat" | "shasum")
                     && read_only_reader(name, &words[position + 1..])
+                    && super::product_effect::known_tool(&words[position], &words[..position], Some(cwd), self.project_root, inherited_path)
                     && (self.mode == WorkspaceMode::Maintenance
                         || !reader_follows_links(name, &words[position + 1..]))
             });
@@ -361,24 +433,13 @@ impl Scope<'_> {
         if words.is_empty() {
             return Ok(());
         }
-        let mut index = 0;
-        loop {
-            while words.get(index).is_some_and(|word| environment_assignment(&word.value)) {
-                if let Some((name, value)) = words[index].value.split_once('=') {
-                    if words[index].literal
-                        && (name.ends_with("DIR") || name.ends_with("PATH"))
-                        && !value.contains(':')
-                        && explicit_path(value)
-                    {
-                        self.check(cwd, value, false)?;
-                    }
-                }
-                index += 1;
-            }
-            if words.get(index).is_some_and(|word| matches!(word.value.as_str(), "env" | "command")) {
-                index += 1;
-            } else {
-                break;
+        for (position, word) in words[..index].iter().enumerate() {
+            if let Some((name, value)) = word.value.split_once('=') {
+                if word.literal { self.environment_value(cwd, name, value)?; }
+            } else if word.value != "command" {
+                let path = super::product_effect::execution_path(&words[..position], inherited_path);
+                let tool = crate::execution_tools::resolve(cwd, &word.value, path.as_deref())?;
+                self.execution_tool(cwd, &tool)?;
             }
         }
         let Some(executable) = words.get(index) else {
@@ -393,28 +454,31 @@ impl Scope<'_> {
             && matches!(name, "python" | "python3") && word.value == "-B").next();
         let inline_interpreter = matches!(name, "python" | "python3" | "node" | "perl" | "ruby")
             && inline_option.is_some_and(|word| word.literal && matches!(word.value.as_str(), "-c" | "-e"));
-        if name == "cd" {
-            if let Some(target) = args
-                .iter()
-                .find(|word| !matches!(word.value.as_str(), "-L" | "-P" | "--"))
-                .filter(|word| word.literal)
-            {
-                // Changing the shell directory does not run the product. Every following
-                // command still checks its own read/write targets and effective cwd.
-                *cwd = self.check(cwd, &target.value, self.mode == WorkspaceMode::Maintenance)?;
-                return Ok(());
+        if super::shell_directory::builtin_cd(words, index) {
+            let target = cwd.change(args)?;
+            self.check(cwd, target.to_str().ok_or("cd 디렉터리가 UTF-8이 아닙니다")?, self.mode == WorkspaceMode::Maintenance)?;
+            *cwd = target;
+            return Ok(());
+        }
+        let search_path = super::product_effect::execution_path(&words[..index], inherited_path);
+        if executable.literal {
+            match crate::execution_tools::resolve(cwd, &executable.value, search_path.as_deref()) {
+                Ok(tool) => self.execution_tool(cwd, &tool)?,
+                Err(error) if executable.value.contains('/') => return Err(error),
+                Err(_) => {},
             }
         }
         if matches!(name, "sh" | "bash" | "zsh")
             && args.first().is_some_and(|word| matches!(word.value.as_str(), "-c" | "-lc"))
+            && super::product_effect::known_tool(executable, &words[..index], Some(cwd), self.project_root, inherited_path)
         {
             if let Some(body) = args.get(1).filter(|word| word.literal) {
-                return self.shell(&body.value, cwd);
+                return self.shell_with_path(&body.value, cwd, search_path.as_deref());
             }
         }
         // Git -C changes only Git's working directory, not the shell's or its redirects.
         // Resolve global options before checking relative Git operands (including --git-dir).
-        let mut command_cwd = cwd.clone();
+        let mut command_cwd = cwd.to_path_buf();
         let mut directory_args = Vec::new();
         if name == "git" {
             if self.mode == WorkspaceMode::Maintenance {
@@ -661,41 +725,6 @@ impl Scope<'_> {
             }
             require_path = false;
         }
-        // A supported installed browser is an execution tool, not a work-file exception.
-        // The app supplies this authority only after proving the current Stage 8 delegate.
-        if executable.literal && verification_browser(&executable.value) {
-            if self.mode == WorkspaceMode::WorkCycle && !self.is_verification_delegate {
-                return Err(format!("외부 브라우저 검증 도구 실행은 현재 Stage 8 검사 담당에게만 허용됩니다: {}", executable.value));
-            }
-            if executable.value.contains('/') {
-                let path = resolve(cwd, &executable.value)?;
-                if self.mode == WorkspaceMode::Maintenance || path.starts_with(self.bootstrap_root) {
-                    self.check(cwd, &executable.value, false)?;
-                }
-            }
-        } else if executable.literal && self.cargo.as_ref().is_some_and(|cargo|
-            Path::new(&executable.value) == cargo && cargo.is_file())
-        {
-            // Cargo's registered entrypoint may resolve to rustup. Preserve the invoked
-            // cargo name so classify_cargo and the existing actor/stage gate still apply.
-            // This grants no read/write access to the proxy or to its parent directory.
-            let path = resolve(cwd, &executable.value)?;
-            if self.mode == WorkspaceMode::Maintenance || path.starts_with(self.bootstrap_root) {
-                self.check(cwd, &executable.value, false)?;
-            }
-        // Other system executables retain their existing rules; repository executables are targets.
-        } else if executable.literal
-            && executable.value.contains('/')
-            && !["/bin/", "/usr/bin/", "/usr/local/bin/", "/opt/homebrew/bin/"]
-                .iter()
-                .any(|prefix| executable.value.starts_with(prefix))
-            && !(self.is_verification_delegate && canonical_installed_executable(
-                Path::new(&executable.value),
-                &[Path::new("/bin"), Path::new("/usr/bin"), Path::new("/usr/local/bin"), Path::new("/opt/homebrew/bin")],
-            ))
-        {
-            self.check(cwd, &executable.value, false)?;
-        }
         // These filters read stdin when no file is supplied. Their cwd is not
         // an implicit work target (unlike ls, or rg with a terminal stdin).
         let stdin_reader = reads_stdin_data_only(name, args);
@@ -811,7 +840,7 @@ fn ody_database_in_directory(root: &Path, path: &Path) -> Result<bool, String> {
 
 /// Recognize one noninteractive query with native SQLite read and I/O guards.
 /// Disable startup scripts, which run before safe mode. SQL remains SQLite's data.
-fn readonly_sqlite_database(args: &[Word]) -> Option<usize> {
+pub(super) fn readonly_sqlite_database(args: &[Word]) -> Option<usize> {
     if args.iter().any(|word| !word.literal) { return None; }
     let mut readonly = false;
     let mut safe = false;
@@ -924,18 +953,9 @@ fn reader_follows_links(name: &str, args: &[Word]) -> bool {
 
 // Managed definitions keep their exact argv. Accept the resolved file of an already
 // supported installed entry without treating its directory or arbitrary aliases as tools.
-fn canonical_installed_executable(program: &Path, bins: &[&Path]) -> bool {
-    let Some(name) = program.file_name() else { return false };
-    program.is_absolute() && program.is_file()
-        && program.canonicalize().is_ok_and(|resolved| resolved == program)
-        && bins.iter().any(|bin| {
-            bin.join(name).canonicalize().is_ok_and(|resolved| resolved == program)
-        })
-}
-
 /// Reading exceptions must not authorize writes or execution through reader options.
 /// Arbitrary interpreter bodies remain outside this parser.
-fn read_only_reader(name: &str, args: &[Word]) -> bool {
+pub(super) fn read_only_reader(name: &str, args: &[Word]) -> bool {
     if name == "rg" {
         return !args.iter().take_while(|word| word.value != "--").any(|word| {
             matches!(word.value.as_str(), "--pre" | "--hostname-bin")
@@ -989,34 +1009,6 @@ fn read_only_reader(name: &str, args: &[Word]) -> bool {
     saw_script && !expect_script
 }
 
-fn verification_browser(text: &str) -> bool {
-    // Match execution identities, never a directory prefix or an arbitrary local alias.
-    // Canonical paths cover macOS's relocated Cryptex executable without hard-coding its target.
-    [
-        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-        "/usr/bin/safaridriver",
-        "/System/Cryptexes/App/usr/bin/safaridriver",
-        "/usr/bin/google-chrome",
-        "/usr/bin/google-chrome-stable",
-        "/usr/bin/chromium",
-        "/usr/bin/chromium-browser",
-    ].iter().any(|installed| {
-        let path = Path::new(installed);
-        if Path::new(text).file_name() != path.file_name() {
-            return false;
-        }
-        Path::new(text) == path
-            || !text.contains('/') && path.file_name().is_some_and(|name| name == text)
-            || std::fs::canonicalize(path).is_ok_and(|resolved| resolved == Path::new(text))
-    })
-}
-
-fn environment_assignment(value: &str) -> bool {
-    value.split_once('=').is_some_and(|(name, _)| {
-        !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-    })
-}
-
 fn skill_locations(bootstrap_root: &Path) -> (Vec<PathBuf>, Option<PathBuf>) {
     let home = std::env::var_os("HOME").map(PathBuf::from).filter(|path| path.is_absolute());
     let codex_home = std::env::var_os("CODEX_HOME").map(PathBuf::from)
@@ -1036,12 +1028,6 @@ fn skill_relative<'a>(path: &'a Path, root: &Path) -> Option<Vec<&'a std::ffi::O
         _ => None,
     }).collect::<Option<Vec<_>>>()?;
     (!parts.is_empty()).then_some(parts)
-}
-
-fn installed_cargo_path() -> Option<PathBuf> {
-    std::env::var_os("CARGO_HOME").map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cargo")))
-        .filter(|path| path.is_absolute()).map(|path| path.join("bin/cargo"))
 }
 
 fn explicit_path(value: &str) -> bool {

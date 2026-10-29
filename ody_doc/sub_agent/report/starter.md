@@ -8,7 +8,7 @@ Stage 9에서 확보된 Stage 1~8 근거를 개발자가 이해할 수 있는 �
 ## 입력과 범위
 
 - 이 starter와 `stage_work_input`의 `XAVI_STAGE9_REPORTER_FILE_HANDOFF_V1`이 지정한
-  회차별 입력 파일을 처음부터 끝까지 읽는다. 루트 startup 문서·전체 이력·다른 역할 문서는 읽지 않는다.
+  회차별 입력 파일을 처음부터 끝까지 읽는다. [공통 지침](../../../starter.md#shared-agent-guidance)은 적용하되 루트의 나머지 startup 절차·전체 이력·다른 역할 문서는 읽지 않는다.
 - 입력 파일은 검증된 BootstrapRoot의 `.xavi/cycles/<cycle-id>/` 바로 아래에 있어야 한다.
   계약 버전·입력 형식·절대 경로·SHA-256·byte length·cycle·attempt·accepted Stage 8 cutoff가
   handoff와 실제 입력에 맞는지 확인하며, 불일치하면 보고 작성을 멈춘다.

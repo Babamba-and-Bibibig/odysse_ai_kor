@@ -21,10 +21,12 @@ use std::{
     error::Error,
     fs,
     path::Path,
-    process::{Command, Stdio},
+    process::Stdio,
 };
 
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
+
+pub(crate) mod diagnostics;
 
 // Deterministic input-arrival probes for the finalization boundary. They are
 // absent from production builds and never observe storage by polling.
@@ -135,15 +137,24 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         return Ok(());
     }
     if action == "prepare" {
-        if !snapshot.state().attempt().is_some_and(|a| a.stage().number() == 8) {
-            return Err("prepare에는 현재 Stage 8 시도가 필요합니다".into());
-        }
-        let raw = options.required_non_blank("input-json")?;
-        if managed::request_definition(raw)?.is_none() {
-            return Err("prepare에는 새 v2 정의가 필요합니다".into());
-        }
-        let captured = verification_inputs::prepare_request(raw, project)?;
-        println!("{}", managed::review(&captured, records)?);
+        let preparation = (|| -> Result<serde_json::Value> {
+            if !snapshot.state().attempt().is_some_and(|a| a.stage().number() == 8) {
+                return Err("prepare에는 현재 Stage 8 시도가 필요합니다".into());
+            }
+            let raw = options.required_non_blank("input-json")?;
+            if managed::request_definition(raw)?.is_none() {
+                return Err("prepare에는 새 v2 정의가 필요합니다".into());
+            }
+            let captured = verification_inputs::prepare_request(raw, project)?;
+            Ok(managed::review(&captured, records)?)
+        })();
+        let review = preparation.map_err(|error| {
+            let diagnostic = database.to_str().ok_or_else(|| "데이터베이스 경로가 UTF-8이 아닙니다".to_owned())
+                .and_then(|database| diagnostics::describe(&snapshot, database, project)
+                    .map_err(|e| e.to_string()));
+            diagnostics::rejected(&error, diagnostic)
+        })?;
+        println!("{review}");
         return Ok(());
     }
     let injection_id = options.required_non_blank("injection-record-id")?;
@@ -295,24 +306,27 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         cycle,
         injection.attempt().sequence().get(),
     );
-    ody_project_system::codex_hook::workspace_scope::verification_command(
+    let executable = verification_inputs::command_executable(project, &command)
+        .map_err(|error| format!("검증 검사 {check_id:?}: {error}"))?;
+    ody_project_system::codex_hook::workspace_scope::verification_command_resolved(
         root,
         project,
         &command,
+        &executable,
         &declared,
         &runtime,
     )?;
     // A valid project path is not permission for the Test delegate to modify product files.
     // Apply the same effect gate as direct host execution to the actual registered argv.
-    let program = verification_inputs::executable(project, &command.program)?;
     let workdir = verification_inputs::project_path(project, &command.cwd)?;
     if let ody_project_system::codex_hook::product_effect::ProductEffectObservation::Known(
         effects,
-    ) = ody_project_system::codex_hook::product_effect::classify_literal_command(
-        program.to_str().ok_or("잘못된 검증 실행파일 경로입니다")?,
+    ) = ody_project_system::codex_hook::product_effect::classify_literal_command_with_environment(
+        executable.invocation.to_str().ok_or("잘못된 검증 실행파일 경로입니다")?,
         &command.args,
         &workdir,
         project,
+        &command.environment,
     ) {
         control_boundary_service::product_effect_gate(
             snapshot.state(),
@@ -384,15 +398,11 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         let stderr = output(root, &paths[1])?;
         // Narrow the capture-to-spawn window after output preparation. The whole manifest
         // is still checked on completion; no filesystem snapshot is an OS write lock.
-        managed::matches_snapshot(
-            &injection,
-            &verification_inputs::capture(project, &definition)?,
-        )?;
-        Ok(Command::new(verification_inputs::executable(project, &command.program)?)
-            .args(&command.args)
-            .current_dir(verification_inputs::project_path(project, &command.cwd)?)
-            .env_clear()
-            .envs(&command.environment)
+        let captured = verification_inputs::capture_resolved(project, &definition)?;
+        managed::matches_snapshot(&injection, &captured.snapshot)?;
+        let executable = captured.executables.get(check_id).ok_or("캡처된 실행파일이 없습니다")?;
+        Ok(verification_inputs::process_command(project, &command, executable)
+            .map_err(|error| format!("검증 검사 {check_id:?} command.cwd {:?}: {error}", command.cwd))?
             .stdin(Stdio::null())
             .stdout(Stdio::from(stdout))
             .stderr(Stdio::from(stderr))

@@ -27,6 +27,7 @@ use ody_domain::canonical_evidence::{
 
 pub mod activity;
 pub mod product_effect;
+mod shell_directory;
 pub mod storage;
 pub mod workspace_scope;
 
@@ -172,16 +173,6 @@ impl CodexHookInput {
     #[must_use]
     pub fn working_directory(&self) -> Option<&Path> {
         self.working_directory.as_deref().map(Path::new)
-    }
-
-    /// Uses the tool's explicit workdir when supplied, otherwise the observed host cwd.
-    #[must_use]
-    pub fn shell_working_directory(&self) -> Option<&Path> {
-        self.bash_pre_tool()
-            .and_then(|bash| bash.tool_input().get("workdir"))
-            .and_then(Value::as_str)
-            .map(Path::new)
-            .or_else(|| self.working_directory())
     }
 
     /// Returns the provider-supplied runtime session shared by every supported hook event.
@@ -1505,9 +1496,17 @@ pub fn route_stop_with_outcome(
                     "작업싸이클이 차단되어 있습니다. 실패 근거와 필요한 사용자 결정을 알리고 정식 복구 절차를 따르세요.",
                 )
             } else {
+                let next = match inspection.next_operation() {
+                    Ok(operation) => format!(
+                        "현재 상태: {:?}; 다음 작업: {:?}; 실행 조건: {:?}. {}",
+                        operation.disposition(), operation.operation(), operation.execution_requirement(),
+                        operation.unavailable_reason().unwrap_or("현재 actionable status의 argv와 필수 입력을 사용하세요."),
+                    ),
+                    Err(error) => format!("다음 작업 진단 불가: {}. 원래 실패 근거를 보존하고 정식 복구 가능 여부를 확인하세요.", error.unavailable_reason()),
+                };
                 CodexHookResponse::Block {
                     reason: format!(
-                        "[Ody · 작업싸이클] Stage {}의 승인된 작업이 남아 있습니다(남은 단계 {remaining_stages}개). 현재 허용된 다음 작업을 계속하고 Stage9 HTML 보고서와 Stage10 최종 전달까지 완료하세요. 같은 효과 불명 명령을 재실행할 권한은 아닙니다.",
+                        "[Ody · 작업싸이클] Stage {}의 승인된 작업이 남아 있습니다(남은 단계 {remaining_stages}개). {next} 준비 거부는 해당 요청의 입력을 교정할 근거이며 이전 실행 전체의 무효과나 종료 허가는 아닙니다. 실제 승인·입력 검토·담당 반환 대기를 유지하고 같은 효과 불명 명령을 재실행하지 마세요. Stage9 HTML 보고서와 Stage10 최종 전달까지 완료하세요.",
                         current_stage.number(),
                     ),
                 }

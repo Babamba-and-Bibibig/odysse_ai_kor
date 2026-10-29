@@ -144,8 +144,12 @@ pub(crate) fn validate_protected_input(args: &[String], input: &[u8]) -> CliResu
             if state.attempt().is_some_and(|a| a.stage() == CanonicalStage::Verification) {
                 let text = std::str::from_utf8(input)?;
                 let authority = ControlBoundaryService::recovery_authority_from_snapshot(&records[..order])?;
-                let captured = ody_project_system::verification_inputs::prepare_request(text, Path::new(authority.repository_root()))?;
-                selective_verification::preflight(&captured, &records[..order])?;
+                let project = Path::new(authority.repository_root());
+                crate::verification_entrypoint::diagnostics::dispatch_preparation(
+                    project, options.required_non_blank("db")?, &records[..order], || {
+                        let captured = ody_project_system::verification_inputs::prepare_request(text, project)?;
+                        Ok(selective_verification::preflight(&captured, &records[..order])?)
+                    })?;
             }
         }
     }
@@ -1039,7 +1043,7 @@ fn reserve_dispatch_with(
                                     == NextDecision::Enter(CanonicalStage::ReportClose)
                     )
             })
-            .ok_or("Stage 9 reporter dispatch requires the accepted Stage 8 cutoff")?;
+            .ok_or("Stage 9 보고 담당 위임에는 채택된 Stage 8 기준점이 필요합니다")?;
         let stage8_cutoff = stored_anchor(database, cycle_id, stage8_cutoff_record)?;
         let selected_version = reporter_contract_version
             .ok_or("Stage 9 reporter dispatch lacks its selected contract version")?;
@@ -1086,10 +1090,12 @@ fn reserve_dispatch_with(
             stage7_work_input_for_new_reservation(&caller_stage_work_input, &correction_source)?
         }
     } else if attempt.stage() == CanonicalStage::Verification {
-        let captured = ody_project_system::verification_inputs::prepare_request(
-            &caller_stage_work_input, Path::new(authority.repository_root()))?;
-        selective_verification::prepare(&captured, prefix, attempt,
-            authority.runtime_session_id(), &turn_id)?
+        let project = Path::new(authority.repository_root());
+        crate::verification_entrypoint::diagnostics::dispatch_preparation(project, database, prefix, || {
+            let captured = ody_project_system::verification_inputs::prepare_request(&caller_stage_work_input, project)?;
+            Ok(selective_verification::prepare(&captured, prefix, attempt,
+                authority.runtime_session_id(), &turn_id)?)
+        })?
     } else {
         caller_stage_work_input.clone()
     };
@@ -1128,20 +1134,17 @@ fn reserve_dispatch_with(
         && selective_verification::is_declared(&stage_work_input) {
         ody_domain::canonical_delegation::STAGE8_SELECTIVE_CHECK_MATRIX_OUTPUT_CONTRACT
     } else { expected_output };
+    let shared_starter = bootstrap_root.as_deref()
+        .or_else(|| Path::new(authority.repository_root()).parent())
+        .ok_or("위임 대상 ProjectRoot에 BootstrapRoot가 없습니다")?.join("starter.md");
     let cautions = format!(
-        "{cautions}; 정식으로 위임받은 담당은 role_starter_path 전체와 \
-         현재 작업 지시를 읽고 루트 전용 starter/00-05 시작 절차는 반복하지 마세요; 자체 명령만 \
-         대기 중이면 기존 native session을 기다리고 바깥 functions.exec yield를 \
-         내부 대기보다 길게 두세요(현재 도구 예: outer 60000ms, exec_command 30000ms, empty write_stdin 50000ms); \
-         실행 중인 native 대기 주위에 1초 미만 functions.wait 폴링을 중첩하지 마세요; \
-         짧은 stdin 전송과 실제 검수 checkpoint에는 짧은 대기가 필요할 수 있습니다; \
-         실제 새 출력을 확인하고 필수 live 검수를 자동 통과시키지 마세요; \
-         요청하지 않은 제품 README/status/history 동기화를 추가하지 마세요; 코드나 문구 변경에도 \
-         필수 Ody 기록과 요청된 문서는 유지합니다; 작업싸이클의 shell 명령은 \
-         대상 프로그램의 ProjectRoot(BootstrapRoot/project)로 cd하는 명령으로 명시적으로 시작해야 합니다; \
-         호스트 Bash 훅은 생략할 수 있습니다: exec 도구의 workdir; 공통 Ody 문서와 역할 지침은 읽기 전용입니다; \
-         Ody DB·보고서·지시/반환·검증 기록은 BootstrapRoot에 유지하고 \
-         기존에 허용된 Ody 동작만 사용하며 대상 프로젝트로 옮기지 마세요"
+        "{cautions}; {}#shared-agent-guidance와 role_starter_path 전체 및 현재 과제를 읽으세요; \
+         루트 전용 starter/00-05 시작 절차는 반복하지 마세요. 명령 완료 대기·출력 처리·요청된 문서 범위는 \
+         해당 문서의 규칙을 따르세요. 제품 셸 명령은 ProjectRoot로 cd하는 명령으로 시작해야 합니다: \
+         호스트 Bash 훅은 workdir을 생략할 수 있습니다. Ody 문서는 절대 경로로 읽고 \
+         제공된 공식 Ody argv는 단독 명령으로 호출하세요. Ody DB·지시/반환·보고서·검증 기록은 \
+         허용된 동작을 통해 BootstrapRoot에 보관하세요.",
+        shared_starter.display(),
     );
     let cautions = if matches!(attempt.stage(), CanonicalStage::Implementation | CanonicalStage::Correction) {
         let root = bootstrap_root.as_deref().or_else(|| Path::new(authority.repository_root()).parent())
@@ -1568,77 +1571,23 @@ fn delegated_execution_contract(
     if stage == CanonicalStage::Verification {
         return Ok((
             STAGE8_CHECK_MATRIX_OUTPUT_CONTRACT,
-            "실행 또는 결과 근거를 조작하지 마세요; 실행 전에 저장소가 소유한 정확한 \
-             출력 경로와 TMPDIR을 선언하세요; 항목은 선언된 예상 출력, 소유한 \
-             도구 임시 잔여물, 예상하지 못했지만 소유한 잔여물, 소유하지 않은 \
-             잔여물로 구분하세요; 소유권은 정리 권한을 부여하지만 예상 항목으로 만들지는 않습니다; \
-             Stage 9 보고 재읽기까지 모든 검증 근거를 보존하세요; apply_patch는 \
-             legacy 실행 계약에서만 root가 저장된 work-input JSON의 \
-             verification_evidence_files 배열에 명시한 새 증거 파일을 추가할 수 있으며, 하네스가 제공한 \
-             현재 검증 증거 디렉터리 기준 상대 파일명을 사용합니다; 담당이 작성한 scope 파일은 \
-             권한을 부여하지 않습니다; 관리형 v2의 출력은 공식 runner만 생성합니다; \
-             기존 증거를 갱신·삭제·이동·덮어쓰지 마세요",
-            "반환 원문은 오케스트라 검토 전까지 미판정 상태로 유지한다; 컴파일러나 도구의 \
-             stderr가 있어도 종료 코드가 0이면 진단을 공개하는 명령 성공이며, 명시적인 의미 또는 \
-             출력 불일치는 별도의 검증 실패다; 이미 제공되거나 확인한 생산자 형식을 \
-             재사용한다; 형식을 모르면 타입과 키를 확인하고 필요한 근거를 추출하며 \
-             길이·해시·비교를 계산하고 같은 도구 실행에서 구조화된 결과를 \
-             보존한다; 같은 근거의 메타정보·키·내용·직렬화를 각각 별도 모델 \
-             응답으로 나누지 않는다; 이미 승인된 기계적 단계만 각 실제 종료·결과를 확인한 뒤 \
-             이어 수행하고, 다음 새 의미 검토·필수 확인점·권한 대기·실패에서 돌아와 판단한다; \
-             전체 요청의 동일성, \
-             원문·문맥, 후보 상태, 결과 내용, 저장 시 부여된 식별값을 구분한다; \
-             거짓인 비교를 같다고 보고하지 않는다; 권한 요청, \
-             실제 실행, HTTP 경과 시간, 확인점 검토, 최종 반환 대기를 구분한다; \
-             내부 접두 명령 저장 알림은 사용자 승인 UI나 사용자 응답의 증거가 아니다; \
-             명령 제출 전에 기록한 시각은 요청 시각이며 승인이나 프로세스 시작의 \
-             증거가 아니다; 환경 변수 대입과 출력 리디렉션은 프로그램 접두 명령이 \
-             승인됐어도 전체 셸 명령에 대한 승인이 필요할 수 있다; \
-             승인된 작업에 브라우저 검증이 포함될 때만 BootstrapRoot 아래의 \
-             skills/ody_skills/references/browser-verification.md를 먼저 읽는다; \
-             해당 참조는 브라우저 준비·캡처·연결 지침을 제공한다; \
-             native session에서 실시간 검수 stdin을 열어 두고 필요하면 tty를 사용한다; \
-             필수 검수 전이나 도중의 EOF는 입력 부재이며 통과한 확인점이 아니다; \
-             입력이 닫힌 상태를 보존하여 진행 중·후속 검수 대기를 실패 처리한다; \
-             실행권·승인·검수 입력에 경과 시간에 따른 만료를 추가하지 않는다; \
-             부수적인 문구가 아니라 승인된 동작에서 판정 조건을 도출한다; \
-             clone && cd와 별도 셸 줄 같은 동등하고 유효한 생산자 표현을 \
-             인정하되 필수 명령 순서를 확인한다; \
-             보조 처리 오류와 실제 제품 실패를 구분한다; \
-             선언된 준비와 변경되지 않은 기존 비교 기준을 재사용한다; 동일성과 \
-             해시는 도구 코드 안에서 비교하고 전체 비교 기준이나 과거 검사 객체 대신 \
-             불일치 경로·영향받은 검사 ID·변경되지 않은 항목 수를 반환한다; \
-             이미 재사용을 승인한 무변경 근거를 다시 읽지 말고 새로 생겼거나 변경됐거나 \
-             아직 검토하지 않은 의미 근거를 확인한다; 새 권한이 필요한 측정용 래퍼를 \
-             추가하지 말고 승인된 프로그램을 직접 실행한다; \
-             큰 stdout·stderr는 선언 파일에 직접 저장하고 필요한 필드만 확인한다; \
-             모델에 보인 도구 출력으로 원문 바이트를 재구성하지 않는다; 나노초 \
-             정수는 JSON·JavaScript를 통과할 때 10진수 문자열로 보존한다; native polling의 wall_time_seconds는 \
-             전체 프로세스 경과 시간이 아니다; 자신이 실행한 명령이 실행 중이면 도구·보고 \
-             제한 안에서 기존 native session으로 완료나 다음 필수 확인점을 기다린다; \
-             별도 sleep과 짧은 빈 poll을 번갈아 반복하거나 구체적인 검증·실시간 검수 필요 없이 \
-             파일·DB·프로세스를 반복 조회하지 않는다; \
-             실제 새 출력을 확인하고 필수 확인점 검토를 유지한다; \
-             소유권과 식별값을 확인한 프로세스만 승인된 신호 경로로 \
-             종료한다",
-            "report every check separately as PASS, FAIL, or UNRUN; classify command success by \
-             zero exit and its explicit result contract; preserve compiler or tool stderr from a \
-             zero-exit command as diagnostic evidence rather than command failure",
-            "after the first unexpected nonzero exit of an approved required verification command \
-             or confirmed behavior, quality or required-evidence mismatch, stop the remaining \
-             verification checks; evaluate planned negative checks against their explicit contract; \
-             an auxiliary reader, query, comparison explanation or recording error alone must not \
-             terminate a running or review-waiting verification process; preserve the original \
-             error and its correction, inspect actual producer data, and correct auxiliary handling; \
-             exec_command resolves with an exit_code on command failure, it does not necessarily \
-             throw: inspect completion and exit_code before any dependent action; never put an \
-             unchecked reader and a process signal or next check in one unconditional tool sequence; \
-             keep a required live review and its dependent signal in separate executions so the \
-             actual review result is inspected before termination; \
-             never pass a checkpoint or start the next request before required review completes; \
-             if required evidence remains unavailable, return the actual failure or UNRUN reason; \
-             do not edit product/test/fixture code or rerun a failed required check in the same \
-             attempt; diagnostic stderr or declared owned transient residue alone does not stop verification",
+            "실행 또는 결과 근거를 조작하지 마세요. Stage 9 재조회까지 모든 검증 근거를 \
+             보존하고 갱신·삭제·이동·덮어쓰기를 하지 마세요. 관리형 v2는 runner가 생성한 출력만 \
+             허용하며 기존 자유형 출력 파일은 명시적으로 선언해야 합니다.",
+            "Test starter의 실행·근거·입력 검토 규칙을 모두 적용하세요. \
+             exit_code와 명시된 결과 계약을 확인하세요; 진단 stderr만으로 FAIL이 되지는 않습니다. \
+             runner 또는 선언된 직접 캡처로 원문 바이트를 보존하고 모델에 보이는 출력에서 \
+             복원하지 마세요. 동일성·해시는 도구 코드 안에서 비교하세요. 필수 실시간 검수를 \
+             유지하세요: EOF는 입력 부재이며 checkpoint 통과가 아닙니다. 승인된 작업에 브라우저 검증이 포함될 때만 \
+             BootstrapRoot의 skills/ody_skills/references/browser-verification.md를 \
+             먼저 읽으세요. 경과 시간 만료로 실행 권한이 부여되거나 제거되지 않습니다.",
+            "모든 필수 검사를 실제 근거와 사유를 갖춘 PASS·FAIL·UNRUN으로 반환하세요; \
+             실제 반환은 루트 검토 전까지 미판정 상태입니다.",
+            "첫 예상 밖 필수 검사 실패 또는 필수 근거 불일치 뒤에는 \
+             남은 검사를 중단하고 FAIL/UNRUN을 보존하세요. 계획된 negative 검사는 \
+             해당 계약으로 판단하세요. 같은 시도에서 제품·테스트·fixture 코드를 수정하거나 실패한 검사를 \
+             재실행하지 마세요. 보조 오류만으로 실행 중인 프로세스를 종료하거나 \
+             필수 실시간 검수를 우회하지 마세요; Test starter의 교정 절차를 따르세요.",
         ));
     }
     if matches!(stage, CanonicalStage::Implementation | CanonicalStage::Correction) {
@@ -1662,7 +1611,7 @@ fn delegated_execution_contract(
     Ok((
         "one exact raw delegated result",
         "실행 또는 결과 근거를 조작하지 마세요",
-        "raw return remains unjudged until orchestra review",
+        "원문 반환은 오케스트라 검토 전까지 미판정 상태입니다",
         "the exact typed result is durable",
         "stop on missing exact evidence",
     ))

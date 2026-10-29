@@ -223,6 +223,33 @@ def installation(root):
     )}
 
 
+def cargo_executable(log, target):
+    """Select this build's executable without depending on Cargo's output layout."""
+    outputs = set()
+    with log.open(encoding="utf-8", errors="replace") as stream:
+        for line in stream:
+            try:
+                message = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(message, dict) or message.get("reason") != "compiler-artifact":
+                continue
+            metadata = message.get("target", {})
+            if (not isinstance(metadata, dict) or metadata.get("name") != "ody"
+                    or metadata.get("kind") != ["bin"] or not message.get("executable")):
+                continue
+            path = Path(message["executable"])
+            if not path.is_absolute() or not path.is_relative_to(target):
+                raise ValueError("Cargo 실행파일이 현재 빌드 폴더 밖에 있습니다.")
+            path = plain(target, path.relative_to(target).as_posix())
+            if not path.is_file() or not os.access(path, os.X_OK):
+                raise ValueError("빌드한 실행파일을 확인할 수 없습니다.")
+            outputs.add(path)
+    if len(outputs) != 1:
+        raise ValueError("Cargo의 실제 실행파일 출력을 하나로 확인할 수 없습니다.")
+    return outputs.pop()
+
+
 def build_candidate(root, work, files, status, old):
     if status is None or not any(old.get(name) != files.get(name) for name in old.keys() | files.keys()
                                  if name.startswith(("apps/", "systems/")) or name.endswith((".rs", "/Cargo.toml"))
@@ -239,14 +266,16 @@ def build_candidate(root, work, files, status, old):
     log = work / "build.log"
     with log.open("wb") as output:
         result = subprocess.run(["cargo", "build", "--release", "--locked", "-p", "ody-bootstrap",
+                                 "--bin", "ody", "--message-format=json-render-diagnostics",
                                  "--manifest-path", str(source / "Cargo.toml"), "--target-dir", str(target)],
                                 cwd=source, stdout=output, stderr=subprocess.STDOUT)
     if result.returncode:
         raise ValueError("빌드 실패로 기존 소스를 보존했습니다. 기록: " + str(log.relative_to(root)))
+    built = cargo_executable(log, target)
     candidate_directory = plain(root, "target/ody-updates/" + work.name, directory=True)
     candidate_directory.mkdir(parents=True, exist_ok=True)
     executable = candidate_directory / "ody"
-    shutil.copy2(plain(root, "target/ody-update-build/release/ody"), executable)
+    shutil.copy2(built, executable)
     args = [str(executable), "hook", "setup-plan", "--repo-root", str(root),
             "--installation-id", status["installation_id"]]
     plan = json.loads(run(root, args))
