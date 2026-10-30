@@ -250,10 +250,14 @@ def cargo_executable(log, target):
     return outputs.pop()
 
 
-def build_candidate(root, work, files, status, old):
-    if status is None or not any(old.get(name) != files.get(name) for name in old.keys() | files.keys()
-                                 if name.startswith(("apps/", "systems/")) or name.endswith((".rs", "/Cargo.toml"))
-                                 or name in {"Cargo.toml", "Cargo.lock", ".cargo/config.toml"}):
+def compilation_path(name):
+    return (name.startswith(("apps/", "systems/")) or name.endswith((".rs", "/Cargo.toml"))
+            or name in {"Cargo.toml", "Cargo.lock", ".cargo/config.toml"})
+
+
+def build_candidate(root, work, files, status, old, *, rebuild=False):
+    if status is None or not (rebuild or any(
+            old.get(name) != files.get(name) for name in old.keys() | files.keys() if compilation_path(name))):
         return None
     source = work / "source"
     source.mkdir()
@@ -309,14 +313,24 @@ def require_repository(root):
         raise ValueError("Git 충돌을 먼저 해결하세요.")
 
 
-def check_working(root, old, new, project_doc, ody_doc):
-    changed = git(root, "diff", "--cached", "--name-only", "-z", "HEAD").decode().split("\0")
-    if any(name and not name.startswith("project/") and not is_document(name) for name in changed):
+def staged_names(root, *, environment=None):
+    return set(filter(None, git(root, "diff", "--cached", "--name-only", "-z", "HEAD",
+                                environment=environment).decode().split("\0")))
+
+
+def owned_sources(files):
+    return {name for name in files if not name.startswith("project/") and not is_document(name)}
+
+
+def check_working(root, old, new, project_doc, ody_doc, *, force=False):
+    changed = staged_names(root)
+    if not force and any(not name.startswith("project/") and not is_document(name) for name in changed):
         raise ValueError("staged Ody 소스 변경을 먼저 보존하거나 정리하세요.")
     for name, (mode, data) in old.items():
         if name.startswith("project/") or is_document(name):
             continue
-        if snapshot(root, name) != {"sha256": sha(data), "mode": mode}:
+        actual = snapshot(root, name)  # --force still rejects links and non-regular paths.
+        if not force and actual != {"sha256": sha(data), "mode": mode}:
             raise ValueError("로컬 Ody 소스가 변경되어 중단했습니다: " + name)
     changes = {}
     for name in sorted(old.keys() | new.keys()):
@@ -332,19 +346,32 @@ def check_working(root, old, new, project_doc, ody_doc):
     return changes
 
 
-def next_index(root, work, revision):
+def next_index(root, work, revision, *, replace=(), expected_index=None):
     index = plain(root, ".git/index")
     shutil.copy2(index, work / "index.before")
+    if expected_index is not None and snapshot(work, "index.before") != expected_index:
+        raise ValueError("적용 준비 중 Git index가 변경되어 중단했습니다.")
     environment = {"GIT_INDEX_FILE": str(work / "index.after")}
     git(root, "read-tree", revision, environment=environment)
-    # Preserve staged user documents and all staged product files, including deletions.
-    changed = set(filter(None, git(root, "diff", "--cached", "--name-only", "-z", "HEAD").split(b"\0")))
+    # Read one immutable index snapshot, including the staged bytes being replaced.
+    before_environment = {"GIT_INDEX_FILE": str(work / "index.before")}
+    changed = staged_names(root, environment=before_environment)
+    replaced = sorted(changed.intersection(replace))
+    patch_hash = None
+    if replaced:
+        data = git(root, "diff", "--cached", "--binary", "--full-index", "--no-ext-diff", "--no-textconv",
+                   "HEAD", "--", *replaced, environment=before_environment)
+        atomic(work / "staged.patch", data)
+        patch_hash = sha(data)
+    # Keep staged user documents, product files and paths outside release ownership.
+    changed = {name.encode() for name in changed.difference(replaced)}
     rows = {}
-    for row in filter(None, git(root, "ls-files", "--stage", "-z").split(b"\0")):
+    for row in filter(None, git(root, "ls-files", "--stage", "-z", environment=before_environment).split(b"\0")):
         rows[row.split(b"\t", 1)[1]] = row
     if changed:
         payload = b"".join(rows.get(name, b"0 " + b"0" * 40 + b"\t" + name) + b"\0" for name in sorted(changed))
         git(root, "update-index", "-z", "--index-info", data=payload, environment=environment)
+    return replaced, patch_hash
 
 
 def journal(root, transaction):
@@ -440,12 +467,17 @@ def recover(root, transaction):
     print("중단된 파일 갱신을 변경 전 상태로 복구했습니다.")
 
 
-def apply_update(root, work, old_head, new_head, files, changes, candidate):
-    next_index(root, work, new_head)
+def apply_update(root, work, old_head, new_head, files, changes, candidate, *, force=False, replace=(),
+                 expected_index=None):
+    replaced, patch_hash = next_index(root, work, new_head, replace=replace, expected_index=expected_index)
     directories = set()
     for name, states in changes.items():
         if states["before"]:
-            atomic(work / "before" / name, plain(root, name).read_bytes(), states["before"]["mode"])
+            path = plain(root, name)
+            data = path.read_bytes()
+            if {"sha256": sha(data), "mode": stat.S_IMODE(path.stat().st_mode)} != states["before"]:
+                raise ValueError("백업 전에 업데이트 대상이 변경되었습니다: " + name)
+            atomic(work / "before" / name, data, states["before"]["mode"])
         if states["after"]:
             for parent in PurePosixPath(name).parents:
                 if str(parent) != "." and not (root / parent).exists():
@@ -456,6 +488,7 @@ def apply_update(root, work, old_head, new_head, files, changes, candidate):
                    "index_before": sha((work / "index.before").read_bytes()),
                    "index_after": sha((work / "index.after").read_bytes()),
                    "lock_sha256": sha(token), "candidate": candidate,
+                   "force": force, "forced_staged_paths": replaced, "staged_patch_sha256": patch_hash,
                    "created_directories": sorted(directories, key=lambda name: (name.count("/"), name))}
     lock = plain(root, ".git/index.lock")
     journal(root, transaction)
@@ -490,7 +523,7 @@ def apply_update(root, work, old_head, new_head, files, changes, candidate):
     finish_install(root, transaction)
 
 
-def update(root, *, project_doc=False, ody_doc=False):
+def update(root, *, project_doc=False, ody_doc=False, force=False):
     require_repository(root)
     with update_lock(root) as state:
         pending = plain(root, STATE + "/pending.json")
@@ -508,19 +541,27 @@ def update(root, *, project_doc=False, ody_doc=False):
         new_head = git(root, "rev-parse", "refs/remotes/origin/main").decode().strip()
         git(root, "merge-base", "--is-ancestor", old_head, new_head)
         _, files = public_tree(root, new_head, manifest["language"])
-        changes = check_working(root, old, files, project_doc, ody_doc)
-        if not changes and new_head == old_head:
+        changes = check_working(root, old, files, project_doc, ody_doc, force=force)
+        replace = owned_sources(old) if force else set()
+        if not changes and new_head == old_head and not (force and staged_names(root).intersection(replace)):
             print("이미 최신 상태입니다. 선택하지 않은 문서와 프로젝트는 보존했습니다.")
             return
         work = state / uuid.uuid4().hex
         work.mkdir(mode=0o700)
-        candidate = build_candidate(root, work, files, status, old)
+        index_before_build = snapshot(root, ".git/index") if force else None
+        if force:
+            print("강제 업데이트: 기존 배포 소스의 로컬 변경을 백업한 뒤 공식 소스로 교체합니다.", flush=True)
+        candidate = build_candidate(root, work, files, status, old,
+                                    rebuild=force and any(compilation_path(name) for name in changes))
         # Recheck after a potentially long build; no live project is used as build input.
-        if check_working(root, old, files, project_doc, ody_doc) != changes:
+        if check_working(root, old, files, project_doc, ody_doc, force=force) != changes:
             raise ValueError("빌드 중 로컬 파일이 변경되어 중단했습니다.")
+        if force and snapshot(root, ".git/index") != index_before_build:
+            raise ValueError("빌드 중 Git index가 변경되어 중단했습니다.")
         if installation(root) != status:
             raise ValueError("준비 중 Ody 설치가 변경되어 중단했습니다.")
-        apply_update(root, work, old_head, new_head, files, changes, candidate)
+        apply_update(root, work, old_head, new_head, files, changes, candidate, force=force, replace=replace,
+                     expected_index=index_before_build)
         print("Ody 업데이트 완료: " + new_head[:12])
         print("변경 전 파일 백업: " + str(work.relative_to(root)) + "/before")
         if status is None:
@@ -532,10 +573,12 @@ def main():
     parser.add_argument("command", choices=("update",))
     parser.add_argument("-project_doc", action="store_true", help="프로젝트 기본9문서도 백업 후 베어본으로 갱신")
     parser.add_argument("-ody_doc", action="store_true", help="배포 소유 Ody 기본 문서도 백업 후 베어본으로 갱신")
+    parser.add_argument("--force", action="store_true", help="기존 배포 소스의 로컬·staged 변경을 백업 후 공식 소스로 교체")
     options = parser.parse_args()
     os.umask(0o077)
     try:
-        update(Path(__file__).resolve().parent, project_doc=options.project_doc, ody_doc=options.ody_doc)
+        update(Path(__file__).resolve().parent, project_doc=options.project_doc,
+               ody_doc=options.ody_doc, force=options.force)
     except (OSError, ValueError, KeyError, TypeError) as error:
         print("Ody 업데이트 중단: " + str(error), file=sys.stderr)
         print("기존 자료와 .xavi/updates의 백업을 보존하세요. 중단된 갱신은 같은 명령으로 재개합니다.", file=sys.stderr)
