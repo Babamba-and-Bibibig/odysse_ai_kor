@@ -314,7 +314,8 @@ def require_repository(root):
 
 
 def staged_names(root, *, environment=None):
-    return set(filter(None, git(root, "diff", "--cached", "--name-only", "-z", "HEAD",
+    # Ownership decisions need both paths of a move, regardless of Git's display heuristics.
+    return set(filter(None, git(root, "diff", "--cached", "--no-renames", "--name-only", "-z", "HEAD",
                                 environment=environment).decode().split("\0")))
 
 
@@ -359,7 +360,7 @@ def next_index(root, work, revision, *, replace=(), expected_index=None):
     replaced = sorted(changed.intersection(replace))
     patch_hash = None
     if replaced:
-        data = git(root, "diff", "--cached", "--binary", "--full-index", "--no-ext-diff", "--no-textconv",
+        data = git(root, "diff", "--cached", "--no-renames", "--binary", "--full-index", "--no-ext-diff", "--no-textconv",
                    "HEAD", "--", *replaced, environment=before_environment)
         atomic(work / "staged.patch", data)
         patch_hash = sha(data)
