@@ -108,12 +108,12 @@ bash start.command
 
 `--force`는 기존 배포 소스의 내용·삭제·권한과 커밋 대상으로 선택한(staged) 변경만 교체한다. 프로젝트 전체·추가 사용자 파일은 보존하며, 프로젝트 기본9문서 교체는 별도 `-project_doc` 선택이 필요하다. 새 공개 경로와 사용자 파일의 충돌·링크·설치 변조·진행 중인 잠금·갈라진 Git 이력은 강제 옵션으로 우회하지 않는다. 변경 전 파일은 `.xavi/updates/<id>/before/`, 원래 Git index는 `index.before`, 교체한 staged 소스 차이는 `staged.patch`에 보관한다. 같은 공식 버전의 수정 소스를 복원하더라도 기존 설치가 있으면 필요한 공식 실행파일을 먼저 빌드한다.
 
-이미 설치된 updater가 `--force`를 모르면 공식 updater를 임시 파일로 받아 한 번 실행한다. 아래는 **한국어 배포판 루트**에서 실행하는 예다. 영어판은 공식 주소의 `odysse_ai_kor.git`을 `odysse_ai_eng.git`으로 바꾼다. 파일을 수동으로 덮거나 프로젝트를 초기화하지 않으며, 성공 후부터 일반 `./ody update` 명령에서 `--force`를 사용할 수 있다.
+이미 설치된 updater가 `--force`를 모르면 공식 updater를 임시 파일로 받아 한 번 실행한다. **사용 중인 한국어 또는 영어 배포판 루트**에서 `git remote get-url origin`으로 해당 언어의 공식 저장소인지 먼저 확인한다. 한국어는 `Babamba-and-Bibibig/odysse_ai_kor`, 영어는 `Babamba-and-Bibibig/odysse_ai_eng`이며 아래 명령은 기존 `origin`의 SSH 또는 HTTPS 주소와 인증 방식을 그대로 사용한다. 파일을 수동으로 덮거나 프로젝트를 초기화하지 않으며, 성공 후부터 일반 `./ody update` 명령에서 `--force`를 사용할 수 있다.
 
 ```sh
 (
   set -e
-  git fetch --no-tags --no-recurse-submodules https://github.com/Babamba-and-Bibibig/odysse_ai_kor.git main
+  git fetch --no-tags --no-recurse-submodules origin main
   ody_updater=$(mktemp ./.ody-update.XXXXXX)
   trap 'rm -f -- "$ody_updater"' EXIT
   git show FETCH_HEAD:ody > "$ody_updater"

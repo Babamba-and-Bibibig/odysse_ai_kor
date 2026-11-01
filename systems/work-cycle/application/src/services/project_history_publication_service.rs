@@ -50,6 +50,59 @@ pub struct ProjectHistoryPublicationService {
 }
 
 impl ProjectHistoryPublicationService {
+    /// Reconciles a canonical transition first committed by the dedicated transition service.
+    /// The caller supplies the verified full prefix, not a caller-authored anchor.
+    pub fn reconcile_report_revision(
+        &self, project_id: &str,
+        records: &[crate::ports::canonical_evidence_store::StoredCanonicalSource],
+        transition_id: &str, anchor: CanonicalAnchorV1,
+    ) -> ProjectHistoryPublicationResult<()> {
+        let position = records.iter().position(|row| row.source().record_id() == transition_id)
+            .ok_or(ProjectHistoryPublicationError::ExistingBoundaryMismatch)?;
+        let row = &records[position];
+        if !super::stage_transition::is_record(row)
+            || super::stage_transition::validate_record(row, &records[..position]).is_err()
+            || anchor.record_id() != transition_id || anchor.cycle_order() != row.order().get()
+            || anchor.envelope_hash() != row.source().envelope_hash()
+            || anchor.after_state_hash() != row.after_state().digest()
+        { return Err(ProjectHistoryPublicationError::ExistingBoundaryMismatch); }
+        let mut prefix = ody_domain::project_history_hash::CanonicalPrefixV1::genesis(
+            ody_domain::project_history::CANONICAL_EVIDENCE_APPLICATION_ID_V1,
+            ody_domain::project_history::CANONICAL_EVIDENCE_USER_VERSION_V1,
+            row.source().cycle_id()).map_err(|_| ProjectHistoryPublicationError::ExistingBoundaryMismatch)?;
+        for source in &records[..=position] {
+            let action = source.action().map(|action| action.encode());
+            prefix = prefix.advance(&ody_domain::project_history_hash::CanonicalPrefixRecordV1::new(
+                source.order().get(), source.source().record_id(), source.source().envelope_hash(),
+                source.before_state().digest(), source.after_state().digest(), action.as_deref())
+                .map_err(|_| ProjectHistoryPublicationError::ExistingBoundaryMismatch)?)
+                .map_err(|_| ProjectHistoryPublicationError::ExistingBoundaryMismatch)?;
+        }
+        if anchor.prefix_digest_version() != 1 || anchor.prefix_digest() != prefix.digest() {
+            return Err(ProjectHistoryPublicationError::ExistingBoundaryMismatch);
+        }
+        let lifecycle = self.store.read_lifecycle(project_id)?;
+        if let Some(existing) = lifecycle.events().iter().find(|event|
+            event.logical_cycle_id() == Some(row.source().cycle_id())
+                && event.report_revision_anchor().is_some_and(|old| old.record_id() == transition_id)) {
+            if existing.report_revision_anchor() != Some(&anchor) {
+                return Err(ProjectHistoryPublicationError::ExistingBoundaryMismatch);
+            }
+            return Ok(());
+        }
+        if lifecycle.phase() == ody_domain::project_history::LifecyclePhaseV1::Active {
+            return Ok(());
+        }
+        if lifecycle.stage9_snapshots().last().is_none_or(|snapshot|
+            snapshot.triggering_cycle_id() != row.source().cycle_id())
+        { return Err(ProjectHistoryPublicationError::ExistingBoundaryMismatch); }
+        let event = lifecycle.reopen_report(row.source().captured_at(),
+            row.source().runtime().runtime_session_ref().value().ok_or(ProjectHistoryPublicationError::ExistingBoundaryMismatch)?,
+            row.source().runtime().runtime_turn_ref().value().ok_or(ProjectHistoryPublicationError::ExistingBoundaryMismatch)?,
+            anchor)?;
+        self.commit_and_verify(&event)?;
+        Ok(())
+    }
     /// Creates the publication reconciliation use case.
     #[must_use]
     pub fn new(store: impl ProjectHistoryStore + 'static) -> Self {
@@ -100,14 +153,17 @@ fn exact_existing_publication(
 ) -> ProjectHistoryPublicationResult<Option<LifecycleEventV1>> {
     let mut before = ProjectHistoryLifecycleV1::from_first_admission(lifecycle.first_admission())?;
     let mut publication_index = 0;
-    for stored in lifecycle.events() {
+    let current_epoch = lifecycle.events().iter().rposition(|event|
+        event.kind() == LifecycleEventKindV1::ReportRevisionOpened);
+    for (event_index, stored) in lifecycle.events().iter().enumerate() {
         if stored.kind() == LifecycleEventKindV1::Stage9ProjectionPublished {
             let snapshot = lifecycle
                 .stage9_snapshots()
                 .get(publication_index)
                 .ok_or(ProjectHistoryPublicationError::ExactReadbackMismatch)?;
             publication_index += 1;
-            let same_publication_id = snapshot.inputs() == input.inputs.as_slice()
+            let same_publication_id = current_epoch.is_none_or(|start| event_index > start)
+                && snapshot.inputs() == input.inputs.as_slice()
                 && snapshot.artifact_set().asset_version() == input.artifact_set.asset_version();
             let same_report_close = snapshot.report_close_anchor() == &input.report_close_anchor;
             if same_publication_id || same_report_close {

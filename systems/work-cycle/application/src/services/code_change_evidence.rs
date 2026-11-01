@@ -28,6 +28,7 @@ use super::stage_report_evidence_decoder::{
 use crate::ports::canonical_evidence_store::StoredCanonicalSource;
 
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
+const TRANSITION_SCHEMA: &str = "xavi.code-evidence.v3";
 const SCHEMA: &str = "xavi.code-evidence.v2";
 const LEGACY_SCHEMA: &str = "xavi.code-evidence.v1";
 
@@ -139,13 +140,13 @@ fn data(record: &StoredCanonicalSource) -> Result<std::rc::Rc<Evidence>> {
 
 fn decode_data(record: &StoredCanonicalSource) -> Result<Evidence> {
     let body: Evidence = serde_json::from_slice(record.source().payload())?;
-    if body.schema != SCHEMA && body.schema != LEGACY_SCHEMA {
+    if body.schema != SCHEMA && body.schema != LEGACY_SCHEMA && body.schema != TRANSITION_SCHEMA {
         return Err("알 수 없는 코드 근거 스키마입니다".into());
     }
     let mut paths = BTreeSet::new();
     for file in &body.files {
         if (body.schema == LEGACY_SCHEMA && (file.bytes_utf8.is_some() || file.bytes_base64.is_some()))
-            || (body.schema == SCHEMA && file.bytes_hex.is_some())
+            || (body.schema != LEGACY_SCHEMA && file.bytes_hex.is_some())
         {
             return Err("스냅샷 표현이 해당 스키마와 다릅니다".into());
         }
@@ -215,7 +216,7 @@ pub fn append(
         ("capture", files, None, Vec::new())
     };
     let body = Evidence {
-        schema: SCHEMA.into(),
+        schema: if injection.stage_code_change_contract_version() == Some(StageCodeChangeVersion::V4) { TRANSITION_SCHEMA } else { SCHEMA }.into(),
         event: event.into(),
         injection_record_id: injection_record.source().record_id().into(),
         binding_record_id: binding.source().record_id().into(),
@@ -243,7 +244,7 @@ pub fn append(
         },
         payload,
     )?;
-    let short = short_return(&injection, &id, source.payload_hash());
+    let short = short_return(&injection, &id, source.payload_hash())?;
     if records.iter().any(|record| {
         record.source().record_id() == id
             && record.source().payload() == source.payload()
@@ -301,7 +302,8 @@ fn validate_record_uncached(
         prior, &body.injection_record_id,
     )?;
     let injection = CompleteDelegatedInjection::decode(injection_record.source().payload())?;
-    if injection.stage_code_change_contract_version() != Some(StageCodeChangeVersion::V3)
+    if !injection.stage_code_change_contract_version().is_some_and(|version| version.is_stored_reference())
+        || (body.schema == TRANSITION_SCHEMA) != (injection.stage_code_change_contract_version() == Some(StageCodeChangeVersion::V4))
         || record.before_state() != injection.state_fingerprint()
         || source.cycle_id() != injection.cycle_id()
         || source.stage() != injection.attempt().stage()
@@ -318,7 +320,7 @@ fn validate_record_uncached(
                 .chain(body.before_sources.clone())
                 .collect::<Vec<_>>()
     {
-        return Err("코드 근거의 소유자, 시도 또는 계보가 다릅니다".into());
+        return Err("코드 근거의 소유자·시도 또는 계보가 다릅니다".into());
     }
     let (before, sources) =
         before_files(prior, &body.injection_record_id, &body.binding_record_id)?;
@@ -356,7 +358,7 @@ pub fn decode_return(
     payload: &[u8],
     source: ReportEvidenceReference,
 ) -> std::result::Result<StageCodeChangeSetV1, StageReportEvidenceDecodeError> {
-    if injection.stage_code_change_contract_version() != Some(StageCodeChangeVersion::V3) {
+    if !injection.stage_code_change_contract_version().is_some_and(|version| version.is_stored_reference()) {
         return decode_legacy(
             injection,
             payload,
@@ -375,8 +377,9 @@ pub fn decode_return(
             evidence_sha256: String,
         }
         let prefix = format!(
-            "{}\nXAVI_STAGE_CODE_CHANGE_REFERENCE_V1\n",
-            injection.delegated_return_correlation_line()
+            "{}\n{}\n",
+            injection.delegated_return_correlation_line(),
+            injection.stage_code_change_contract_version().ok_or("코드 계약이 없습니다")?.header()
         );
         let text = std::str::from_utf8(payload)?
             .strip_prefix(&prefix)
@@ -385,7 +388,7 @@ pub fn decode_return(
             return Err("코드 참조 뒤에 추가 바이트가 있습니다".into());
         }
         let returned: Reference = serde_json::from_str(text)?;
-        if returned.schema != "xavi.stage-code-change-reference.v1" {
+        if returned.schema != injection.stage_code_change_contract_version().ok_or("코드 계약이 없습니다")?.format_identifier() {
             return Err("코드 참조 스키마가 다릅니다".into());
         }
         let artifact = records
@@ -469,7 +472,7 @@ fn decode_legacy(
             version,
         ),
         CanonicalStage::Correction => {
-            decoder::decode_stage7_work_input_v1(injection.stage_work_input()).and_then(|work| {
+            decoder::decode_stage7_work_input(injection.stage_work_input()).and_then(|work| {
                 decoder::decode_stage7_code_change_set_for_contract(
                     Some(payload),
                     &injection.delegated_return_correlation_line(),
@@ -488,11 +491,11 @@ fn decode_changes(
     changes: &Value,
     source: ReportEvidenceReference,
 ) -> Result<StageCodeChangeSetV1> {
-    let payload = format!(
-        "{}\nXAVI_STAGE_CODE_CHANGE_SET_V2\n{changes}",
-        injection.delegated_return_correlation_line()
-    );
-    Ok(decode_legacy(injection, payload.as_bytes(), source, StageCodeChangeVersion::V2)?)
+    let version = if injection.stage_code_change_contract_version() == Some(StageCodeChangeVersion::V4) {
+        StageCodeChangeVersion::StoredV3
+    } else { StageCodeChangeVersion::V2 };
+    let payload = format!("{}\n{}\n{changes}", injection.delegated_return_correlation_line(), version.header());
+    Ok(decode_legacy(injection, payload.as_bytes(), source, version)?)
 }
 
 fn malformed(detail: &str) -> StageReportEvidenceDecodeError {
@@ -507,18 +510,56 @@ pub fn short_return(
     injection: &CompleteDelegatedInjection,
     id: &str,
     hash: Sha256Digest,
-) -> String {
-    format!(
-        "{}\nXAVI_STAGE_CODE_CHANGE_REFERENCE_V1\n{}",
+) -> Result<String> {
+    let version = injection.stage_code_change_contract_version()
+        .filter(|version| version.is_stored_reference()).ok_or("코드 참조에는 저장된 근거 계약이 필요합니다")?;
+    Ok(format!(
+        "{}\n{}\n{}",
         injection.delegated_return_correlation_line(),
-        json!({"schema":"xavi.stage-code-change-reference.v1","evidence_record_id":id,"evidence_sha256":hash.to_string()})
-    )
+        version.header(),
+        json!({"schema":version.format_identifier(),"evidence_record_id":id,"evidence_sha256":hash.to_string()})
+    ))
 }
 
 /// Selective read for root/review: metadata by default, one file's hunks on explicit selection.
 pub fn read(record: &StoredCanonicalSource, path: Option<&str>) -> Result<Value> {
     let body = data(record)?;
     let changes = body.changes.as_ref().ok_or("capture에는 완료된 diff가 없습니다")?;
+    read_changes(record, changes, path)
+}
+
+/// Inspects retained capture metadata or a completed seal without promoting a capture to a diff.
+/// The sealed-only `read` API keeps its existing contract for program consumers.
+pub fn inspect(record: &StoredCanonicalSource, path: Option<&str>) -> Result<Value> {
+    let body = data(record)?;
+    if body.event != "capture" {
+        return read_changes(record, body.changes.as_ref().ok_or("코드 근거에 완료된 diff가 없습니다")?, path);
+    }
+    if body.changes.is_some() {
+        return Err("캡처에는 완료된 변경을 포함할 수 없습니다".into());
+    }
+    let mut files = Vec::new();
+    for file in &body.files {
+        if path.is_some_and(|selected| selected != file.path) {
+            continue;
+        }
+        let bytes = file.decoded_bytes()?;
+        files.push(json!({"path":file.path,"exists":bytes.is_some(),
+            "byte_length":bytes.as_deref().map(<[u8]>::len),
+            "sha256":bytes.as_deref().map(|bytes| Sha256Digest::of_payload(bytes).to_string())}));
+    }
+    if path.is_some() && files.is_empty() {
+        return Err("이 캡처에 해당 경로가 없습니다".into());
+    }
+    Ok(json!({
+        "reference":{"record_id":record.source().record_id(),"sha256":record.source().payload_hash().to_string()},
+        "capture":{"injection_record_id":body.injection_record_id,"binding_record_id":body.binding_record_id,
+            "attempt_sequence":body.attempt_sequence,"files":files},
+        "completed_diff":false
+    }))
+}
+
+fn read_changes(record: &StoredCanonicalSource, changes: &Value, path: Option<&str>) -> Result<Value> {
     if let Some(path) = path {
         return changes["files"]
             .as_array()
@@ -530,7 +571,7 @@ pub fn read(record: &StoredCanonicalSource, path: Option<&str>) -> Result<Value>
     }
     let mut summary = changes.clone();
     for file in summary["files"].as_array_mut().ok_or("파일 목록이 없습니다")? {
-        file.as_object_mut().ok_or("유효하지 않은 파일입니다")?.remove("hunks");
+        file.as_object_mut().ok_or("파일이 올바르지 않습니다")?.remove("hunks");
     }
     Ok(
         json!({"reference": {"record_id":record.source().record_id(),"sha256":record.source().payload_hash().to_string()},"changes":summary}),
@@ -550,7 +591,7 @@ fn correction_bases(injection: &CompleteDelegatedInjection) -> Result<Value> {
     if injection.attempt().stage() != CanonicalStage::Correction {
         return Ok(json!([]));
     }
-    let work = decoder::decode_stage7_work_input_v1(injection.stage_work_input())?;
+    let work = decoder::decode_stage7_work_input(injection.stage_work_input())?;
     Ok(work.correction_source().code_change_bases_json()?)
 }
 
@@ -603,7 +644,7 @@ pub fn generate_changes(
         return Err("변경 설명이 포착하지 않았거나 변경되지 않은 파일을 가리킵니다".into());
     }
     Ok(
-        json!({"schema":"xavi.stage-code-change-set.v2","outcome":if files.is_empty() {"no-change"} else {"changed"},
+        json!({"schema":if bases.as_array().is_some_and(|items| items.iter().any(|b| b["kind"] == "transition-finding")) { "xavi.stage-code-change-set.v3" } else { "xavi.stage-code-change-set.v2" },"outcome":if files.is_empty() {"no-change"} else {"changed"},
         "unavailable_reason":null,"correction_bases":bases,"files":files}),
     )
 }

@@ -51,16 +51,19 @@ pub fn inspect(records: &[StoredCanonicalSource], state: CycleState) -> Result<V
         "managed_selected":managed_selected,
         "current_assignment":current_assignment,
         "definition_locked_by":locked_by,
+        "definition_revision":if records.iter().any(|r| r.source().kind() == CanonicalSourceKind::UserApproval) {
+            revision::latest_revision(records)?.map(|(reference, revision)|json!({"reference":reference,"coverage":revision::coverage(&revision)}))
+        } else {None},
         "execution_history_present":execution_history_present,
         "runs":runs,
         "execution_authorized":false,
         "selection_guidance":if managed_selected {
-            "이 싸이클은 관리형 v2를 선택했습니다; 정의가 고정되지 않았어도 legacy/자유형으로 낮춰 전환할 수 없습니다."
+            "이 작업싸이클은 관리형 검증을 선택했습니다. 정의가 잠겨 있지 않아도 기존 형식/자유 형식으로 낮출 수 없습니다."
         } else {
             "저장된 관리형 계약이 없습니다. 새 관리형 또는 legacy 요청에도 현재 역할·단계·위임 보호 조건이 필요합니다; 직접 실행 권한이 아닙니다."
         },
         "correction_guidance":if locked_by.is_some() {
-            "고정된 정의를 보존하세요. 실제 FAIL/UNRUN을 검토하여 준비 교정을 위해 Stage 7로 진행하세요. 실제 정의 변경에는 Stage 2로 가는 허용 가능한 verification-plan-revision-required 판단과 새 Stage 3 승인이 필요합니다; 관측된 실행이 없다는 이유로 고정이 해제되지 않습니다."
+            "잠긴 정의와 실제 반환을 보존하세요. 좁은 범위의 명령/준비 변경 또는 명시적 사용자 제외에는 검토된 verification_revision 전환으로 Stage 7 준비 또는 새 Stage 8에 진입한 뒤 해당 v3 요청을 사용하세요. 새로운 목표·아키텍처·수용 조건에는 Stage 2와 새 Stage 3 승인이 필요합니다. 관측된 실행이 없다는 사실로 잠금이 해제되지는 않습니다."
         } else {
             "승인된 범위 안에서 거부된 입력을 교정한 뒤 현재 동작을 사용하세요. 준비 누락은 UNRUN이며 FAIL을 만들어내지 마세요."
         },

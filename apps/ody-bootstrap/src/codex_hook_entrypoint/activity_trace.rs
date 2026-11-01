@@ -165,6 +165,15 @@ pub(super) fn tool_notice_with_closeout(
         CodexHookResponse::DenyPreTool { reason } => Some(reason.as_str()),
         _ => None,
     };
+    if let Some(summary) = response.denial_summary() {
+        // The brief reason is already rendered by the host. Exact diagnostics stay
+        // in the control response, raw decision receipt and model-only context.
+        let mut notice = "명령을 실행하지 않았습니다.".to_owned();
+        if let Some(prior) = prior.filter(|prior| *prior != summary && Some(*prior) != denied) {
+            notice.push_str(&format!("\n추가 확인: {prior}"));
+        }
+        return Some(notice);
+    }
     if prior.is_none() && denied.is_none() && tool.delegated_wait_outcome()
         == Some(ody_project_system::codex_hook::activity::DelegatedWaitOutcome::TimedOut) {
         // Expiry contains no new result to inspect. Keep genuine warnings/denials;

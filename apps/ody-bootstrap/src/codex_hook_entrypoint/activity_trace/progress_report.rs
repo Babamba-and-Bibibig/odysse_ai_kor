@@ -7,6 +7,8 @@ use ody_evidence_db::development_trace::sqlite_raw_evidence_reader::SqliteRawEvi
 use std::fs::{File, OpenOptions};
 
 const INTERVAL_NS: u128 = 300_000_000_000;
+const STAGE_REPORT_KIND: &str = "StageReportContextDelivered";
+
 
 struct ProgressReportLock(File);
 
@@ -55,6 +57,108 @@ impl ProgressReport {
 }
 
 impl ActivityTrace {
+    /// Stage changes take priority at the existing root event; no extra model turn is started.
+    pub(in crate::codex_hook_entrypoint) fn prepare_report_in_phase(
+        &self,
+        input: &CodexHookInput,
+        response: &CodexHookResponse,
+        replayed: Option<bool>,
+        now: u128,
+        reads: &mut HookReadPhase,
+    ) -> EntryResult<Option<ProgressReport>> {
+        if let Some(report) = self.prepare_stage_report(input, response, replayed, now, reads)? {
+            return Ok(Some(report));
+        }
+        self.prepare_progress_report_in_phase(input, response, replayed, now, reads)
+    }
+
+    fn can_report(
+        &self,
+        input: &CodexHookInput,
+        response: &CodexHookResponse,
+        replayed: Option<bool>,
+    ) -> bool {
+        self.role == CanonicalRole::Orchestra
+            && input.observed_runtime_agent_id().is_none()
+            && replayed != Some(true)
+            && matches!(input.event_name(), "PreToolUse" | "PostToolUse" | "UserPromptSubmit")
+            && !matches!(response.control_response(),
+                CodexHookResponse::Block { .. }
+                    | CodexHookResponse::DenyPreTool { .. }
+                    | CodexHookResponse::DenyPermission { .. })
+    }
+
+    fn prepare_stage_report(
+        &self,
+        input: &CodexHookInput,
+        response: &CodexHookResponse,
+        replayed: Option<bool>,
+        now: u128,
+        reads: &mut HookReadPhase,
+    ) -> EntryResult<Option<ProgressReport>> {
+        if !self.can_report(input, response, replayed) || self.scope_only {
+            return Ok(None);
+        }
+        let Some(guard) = report_lock(&self.path)? else { return Ok(None) };
+        let snapshot = reads.snapshot(&self.database, &self.cycle)?;
+        let Some(stage) = super::super::stage_notice::current_stage(snapshot.state()) else {
+            return Ok(None);
+        };
+        if root_formal_turn_status_in_records(input, snapshot.records()) != RootFormalTurnStatus::Current {
+            return Ok(None);
+        }
+        let bootstrap = self.path.parent().and_then(Path::parent)
+            .ok_or("단계 보고 추적에 BootstrapRoot가 없습니다")?;
+        let project = bootstrap.join("project");
+        let display = super::super::stage_notice::for_cycle(&RootContext {
+            bootstrap_root: path_text(bootstrap, "BootstrapRoot")?,
+            project_root: path_text(&project, "ProjectRoot")?,
+            cycle_id: &self.cycle, logical_id: &self.root_logical_id,
+        }, snapshot.records(), snapshot.state())?;
+        if display.closeout.as_ref().is_some_and(|owner| owner.kind != "normal" || !owner.owns(input)) {
+            return Ok(None);
+        }
+        let head = snapshot.records().last().ok_or("단계 보고에는 정식 최신 기록이 필요합니다")?;
+        let head_hash = head.source().envelope_hash().to_string();
+        let event_id = format!("ody-stage-report-v1-{}-{head_hash}", Sha256Digest::of_payload(self.cycle.as_bytes()));
+        if self.path.try_exists()? {
+            let reader = RawEvidenceReadService::new(SqliteRawEvidenceReader::open_read_only(&self.path)?);
+            if let Some(previous) = reader.latest_cycle_kind(&self.cycle, STAGE_REPORT_KIND, None)? {
+                let metadata: Value = serde_json::from_str(&previous.metadata_json_raw)?;
+                // A retry/head change within one Stage is not a new Stage. Returning
+                // through another Stage is new and retains its own canonical head.
+                if metadata["stage"].as_u64() == Some(u64::from(stage.number())) {
+                    return Ok(None);
+                }
+            }
+            if reader.show_cycle_event(&self.cycle, &event_id)?.is_some() { return Ok(None); }
+        }
+        let label = super::super::stage_notice::state_label(snapshot.state());
+        let context = format!(
+            "단계 전환 보고: {label}. 지금 콘솔에서 사용자에게 단계 이름과 이번에 할 일을 한 문장으로 짧게 보고한 뒤 현재 지시를 계속하세요. 이미 받은 근거만 사용하며 추가 조회·도구 호출이나 완료 추정은 하지 마세요."
+        );
+        Ok(Some(ProgressReport {
+            _guard: guard,
+            path: self.path.clone(),
+            receipt: RawEvidenceInput {
+                event_id, cycle_id: self.cycle.clone(),
+                user_turn_id: input.runtime_turn_id().map(str::to_owned),
+                kind: STAGE_REPORT_KIND.into(), role_name: "Orchestra".into(),
+                summary: format!("{label} 보고 문맥 출력 · 실제 사용자 보고 여부는 별도"),
+                body: context.clone(),
+                metadata_json: json!({"producer":"codex_hook", "stage":stage.number(),
+                    "slot":self.report_started_at.and_then(|start| now.checked_sub(start))
+                        .map(|elapsed| (elapsed / INTERVAL_NS).to_string()),
+                    "attempt_sequence":snapshot.state().attempt().map(|attempt| attempt.sequence()),
+                    "session":input.runtime_session_id(), "turn":input.runtime_turn_id(),
+                    "event":input.event_name(), "input_hash":Sha256Digest::of_payload(input.raw()).to_string(),
+                    "head":head.source().record_id(), "head_hash":head_hash}).to_string(),
+                received_at: format!("unix-nanos:{now}"),
+            },
+            context,
+        }))
+    }
+
 
     pub(in crate::codex_hook_entrypoint) fn prepare_progress_report_in_phase(
         &self,
@@ -64,17 +168,7 @@ impl ActivityTrace {
         now: u128,
         reads: &mut HookReadPhase,
     ) -> EntryResult<Option<ProgressReport>> {
-        if self.role != CanonicalRole::Orchestra
-            || input.observed_runtime_agent_id().is_some()
-            || replayed == Some(true)
-            || !matches!(input.event_name(), "PreToolUse" | "PostToolUse" | "UserPromptSubmit")
-            || matches!(
-                response.control_response(),
-                CodexHookResponse::Block { .. }
-                    | CodexHookResponse::DenyPreTool { .. }
-                    | CodexHookResponse::DenyPermission { .. }
-            )
-        {
+        if !self.can_report(input, response, replayed) {
             return Ok(None);
         }
         let Some(elapsed) = self.report_started_at.and_then(|start| now.checked_sub(start)) else {
@@ -84,19 +178,7 @@ impl ActivityTrace {
         if slot == 0 {
             return Ok(None);
         }
-        // This is a nonblocking output lock, not a monitor or an execution deadline.
-        let guard = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(self.path.with_extension("progress-report.lock"))?;
-        match guard.try_lock_exclusive() {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Ok(None),
-            Err(error) => return Err(error.into()),
-        }
-        let guard = ProgressReportLock(guard);
+        let Some(guard) = report_lock(&self.path)? else { return Ok(None) };
         let cycle_hash = Sha256Digest::of_payload(self.cycle.as_bytes());
         let event_id = format!("ody-progress-v2-{cycle_hash}-{slot}");
         let reader = self.path.try_exists()?.then(|| {
@@ -105,6 +187,12 @@ impl ActivityTrace {
         let mut previous = None;
         let mut candidates = Vec::new();
         if let Some(reader) = &reader {
+            // A stage report already uses this periodic slot. Another stage may
+            // still report immediately; ordinary results remain pending for later.
+            if let Some(stage_report) = reader.latest_cycle_kind(&self.cycle, STAGE_REPORT_KIND, None)? {
+                let metadata: Value = serde_json::from_str(&stage_report.metadata_json_raw)?;
+                if metadata["slot"].as_str() == Some(slot.to_string().as_str()) { return Ok(None); }
+            }
             // v1 receipts remain immutable and still suppress their delivered slot.
             for id in [&event_id, &format!("ody-progress-v1-{cycle_hash}-{slot}")] {
                 if reader.show_cycle_event(&self.cycle, id)?.is_some() { return Ok(None); }
@@ -199,5 +287,16 @@ impl ActivityTrace {
             },
             context,
         }))
+    }
+}
+
+fn report_lock(path: &Path) -> EntryResult<Option<ProgressReportLock>> {
+    // Shared by stage and periodic delivery; no monitor or execution deadline.
+    let file = OpenOptions::new().read(true).write(true).create(true).truncate(false)
+        .open(path.with_extension("progress-report.lock"))?;
+    match file.try_lock_exclusive() {
+        Ok(()) => Ok(Some(ProgressReportLock(file))),
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Ok(None),
+        Err(error) => Err(error.into()),
     }
 }

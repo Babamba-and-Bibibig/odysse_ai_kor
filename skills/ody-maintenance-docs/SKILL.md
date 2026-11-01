@@ -1,6 +1,6 @@
 ---
 name: ody-maintenance-docs
-description: Organize Ody maintenance cases and documents, including case records, automatic archival, plan consolidation and reference repair. Use for detailed Ody document cleanup. Routine session-start and closeout duties remain in starter.md and ender.md; excludes project product documentation and ten-stage operations.
+description: Organize and prioritize Ody maintenance cases into one-case-per-session repair units, distinguish code fixes from skill or instruction improvements, and maintain case records, archival and references. Routine startup and closeout remain in starter.md and ender.md; excludes product documentation and job-cycle operations.
 ---
 
 # Ody 유지보수 문서 시스템 관리
@@ -11,11 +11,17 @@ Ody 자체의 유지보수 문서를 정리한다. 프로젝트별 제품 문서
 
 문서의 역할·소유·필수 시작 절차는 [starter.md](../../starter.md#8-문서-역할과-읽기), 역할 재확인·갱신·검증·인계의 필수 마감 절차는 [ender.md](../../ender.md)가 직접 소유한다. 시작·마감은 이 스킬이 선택되는지와 관계없이 해당 문서대로 수행한다. 이 스킬에 그 절차의 다른 원본을 만들지 않는다.
 
-Case 기록·조사 정리·자동 이관·개별 계획 통합이 필요하면 [작업 중 기록과 이관](references/document-system.md#작업-중-기록과-이관)을, 참조 정비에는 [문서 확인](references/document-system.md#문서-확인)을 읽는다. 시작·마감 중에도 해당 상세 작업이 있으면 적용한다.
+Case 등록·묶음·우선순위를 정할 때는 [Case의 수정 단위와 순서](references/document-system.md#case-repair-units)를, 조사 기록·자동 이관·개별 계획 통합에는 [작업 중 기록과 이관](references/document-system.md#작업-중-기록과-이관)을, 참조 정비에는 [문서 확인](references/document-system.md#문서-확인)을 읽는다. 시작·마감 중에도 해당 상세 작업이 있으면 적용한다.
 
 `project/` 아래 문서는 대상이 아니다. 문서 정리 지시를 코드 수정·빌드·설치·원격 게시 권한으로 확대하지 않는다. 사용자 지시로 이미 허용된 문서 갱신·이관은 파일별 재승인을 요구하지 않는다.
 
 현재 모드의 쓰기 경계는 루트 starter를 따른다. 작업싸이클 중 현재 오케스트라는 `ody_doc/03_defects_and_cases.md`의 기존 내용을 보존하며 Ody 하네스·작업싸이클 설계 문제점과 관측 근거만 추가한다. 기존 Case 수정·삭제·상태 변경·정리와 `03_case_history.md` 쓰기·이관·별도 계획 생성/삭제·다른 Ody 문서 갱신은 수행하지 않는다. 정리와 이관은 정식 연결 해제 후 일반 유지보수에서 처리한다. 아래 자동 이관 기준도 이 모드 경계 안에서 적용한다.
+
+## Case를 수정할 수 있는 단위로 정리하기
+
+사용자의 Ody 유지보수 운영 원칙은 **한 세션에 한 Case씩, Case 번호 순서대로 수정**하는 것이다. **Case 하나의 수정·검증·기록을 한 세션에서 완료할 수 있는 적당한 작업량으로 설계한다.** 원래 문제·근거·요구를 빠짐없이 기록한 뒤 **관련 수정 흐름·공유 검증으로 묶기 → 세션 작업량·독립 완료 경계 판단 → 우선순위·번호 확정** 순서로 정한다. 구현 단계·파일·모듈별 목록을 그대로 Case 수로 바꾸지 않는다. 실제 Case 본문에 묶음·분리 이유와 세션 완료 경계를 남겨야 하며, 개수 감소나 제목 변경만으로 재편 완료를 보고하지 않는다. 구체적인 판단과 기록은 위 [Case의 수정 단위와 순서](references/document-system.md#case-repair-units)를 따른다.
+
+각 Case에 코드 수정, 스킬·지침 보완, 둘 다 중 필요한 방향과 이유를 적는다. 원래 항목과 최종 Case의 대응·의존성·미확인점은 보존한다. 등록·재편은 구현 승인이 아니며 한 Case 완료를 이유로 다음 Case 구현까지 자동 확장하지 않는다. 문서 전체 정리는 이 구현 단위 제한과 구분한다.
 
 ## Case를 무기한 남기지 않는 기준
 

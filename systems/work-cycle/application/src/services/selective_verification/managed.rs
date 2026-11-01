@@ -10,6 +10,8 @@ pub mod execution;
 pub mod input_review;
 /// Read-only preparation diagnostics over the caller's verified snapshot.
 pub mod diagnostics;
+/// Atomic, approval-preserving definition revisions and explicit exclusions.
+pub mod revision;
 
 
 
@@ -17,6 +19,10 @@ pub mod diagnostics;
 pub const REQUEST_SCHEMA: &str = "ody.stage8-work-request.v2";
 /// Stored program-produced instruction.
 pub const PLAN_SCHEMA: &str = "ody.stage8-work-plan.v2";
+/// Fresh request tied to an existing reviewed definition revision.
+pub const REVISION_REQUEST_SCHEMA: &str = "ody.stage8-work-request.v3";
+/// Captured instruction using that exact revision.
+pub const REVISION_PLAN_SCHEMA: &str = "ody.stage8-work-plan.v3";
 
 /// One deterministic input definition. Locations used only for display are deliberately absent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -181,6 +187,8 @@ struct Selection {
 #[serde(deny_unknown_fields)]
 struct Request {
     schema: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    definition_revision: Option<String>,
     current_task: String,
     change_summary: String,
     definition: Definition,
@@ -196,6 +204,9 @@ struct Request {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ManagedPlan {
+    /// Exact canonical transition ID; omitted in unchanged historical v2 plans.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub definition_revision: Option<String>,
     /// Reviewed input and command definition.
     pub definition: Definition,
     /// Actual program observation at dispatch.
@@ -208,7 +219,7 @@ pub struct ManagedPlan {
 pub fn is_managed(text: &str) -> bool {
     serde_json::from_str::<Value>(text)
         .ok()
-        .is_some_and(|v| matches!(v["schema"].as_str(), Some(REQUEST_SCHEMA | PLAN_SCHEMA)))
+        .is_some_and(|v| matches!(v["schema"].as_str(), Some(REQUEST_SCHEMA | PLAN_SCHEMA | REVISION_REQUEST_SCHEMA | REVISION_PLAN_SCHEMA)))
 }
 
 /// Extracts only a fresh definition, rejecting supplied snapshots/hashes and old bound plans.
@@ -217,7 +228,7 @@ pub fn request_definition(text: &str) -> Result<Option<Definition>> {
         return Ok(None);
     }
     let request: Request = serde_json::from_str(text).map_err(|e| e.to_string())?;
-    require(request.schema == REQUEST_SCHEMA, "저장된 계획이 아닌 새 v2 요청을 제출하세요")?;
+    validate_request_version(text, &request)?;
     validate_definition(&request.definition)?;
     Ok(Some(request.definition))
 }
@@ -225,7 +236,7 @@ pub fn request_definition(text: &str) -> Result<Option<Definition>> {
 /// Compiles a fresh caller request with values supplied by the filesystem adapter.
 pub fn capture_request(text: &str, snapshot: Snapshot) -> Result<String> {
     let request: Request = serde_json::from_str(text).map_err(|e| e.to_string())?;
-    require(request.schema == REQUEST_SCHEMA, "새 관리형 요청이 필요합니다")?;
+    validate_request_version(text, &request)?;
     validate_snapshot(&request.definition, &snapshot)?;
     let ids = request.selections.iter().map(|s| &s.id).collect::<BTreeSet<_>>();
     require(
@@ -251,7 +262,7 @@ pub fn capture_request(text: &str, snapshot: Snapshot) -> Result<String> {
         })
         .collect();
     let work = Work {
-        schema: REQUEST_SCHEMA.into(),
+        schema: request.schema,
         current_task: request.current_task,
         change_summary: request.change_summary,
         frozen_inputs: snapshot.frozen.clone(),
@@ -261,6 +272,7 @@ pub fn capture_request(text: &str, snapshot: Snapshot) -> Result<String> {
         runtime_paths: request.runtime_paths,
         binding: None,
         managed: Some(ManagedPlan {
+            definition_revision: request.definition_revision,
             definition: request.definition,
             snapshot,
             rerun_requests: request
@@ -280,6 +292,15 @@ pub fn capture_request(text: &str, snapshot: Snapshot) -> Result<String> {
     }
     shape(&work)?;
     serde_json::to_string(&work).map_err(|e| e.to_string())
+}
+
+fn validate_request_version(text: &str, request: &Request) -> Result<()> {
+    let raw: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    require(match request.schema.as_str() {
+        REQUEST_SCHEMA => raw.get("definition_revision").is_none(),
+        REVISION_REQUEST_SCHEMA => request.definition_revision.as_deref().is_some_and(nonblank),
+        _ => false,
+    }, "새 v2 요청 또는 저장된 definition_revision ID를 포함한 v3 요청을 제출하세요")
 }
 
 /// Validates declarations without inferring semantic dependencies from code.
@@ -428,9 +449,11 @@ pub fn validate_snapshot(definition: &Definition, snapshot: &Snapshot) -> Result
 }
 
 pub(super) fn validate_plan(work: &Work) -> Result<()> {
-    let v2 = matches!(work.schema.as_str(), REQUEST_SCHEMA | PLAN_SCHEMA);
+    let v2 = matches!(work.schema.as_str(), REQUEST_SCHEMA | PLAN_SCHEMA | REVISION_REQUEST_SCHEMA | REVISION_PLAN_SCHEMA);
     require(v2 == work.managed.is_some(), "v1/v2 입력 계약과 캡처된 자료가 다릅니다")?;
     let Some(managed) = &work.managed else { return Ok(()) };
+    require(matches!(work.schema.as_str(), REVISION_REQUEST_SCHEMA | REVISION_PLAN_SCHEMA)
+        == managed.definition_revision.is_some(), "개정 참조에는 v3 계획 계약이 필요합니다")?;
     validate_snapshot(&managed.definition, &managed.snapshot)?;
     require(
         same_inputs(&work.frozen_inputs, &managed.snapshot.frozen)
@@ -636,9 +659,10 @@ pub(super) fn validate_selection(work: &Work, records: &[StoredCanonicalSource])
             "이 싸이클은 관리형 검증을 선택했습니다; 기존 입력으로 해제할 수 없습니다",
         );
     };
-    if let Some((previous, locked_by)) = definition_lock(records)? {
+    revision::validate_selection(work, records)?;
+    if managed.definition_revision.is_none() && let Some((previous, locked_by)) = definition_lock(records)? {
         require(previous == managed.definition, &format!(
-            "의존성/명령 정의가 다음 근거로 고정되었습니다: {locked_by}; 준비 교정 또는 결속된 새 시도에서도 이를 보존하세요; 실제 정의 변경에는 유효한 FAIL/UNRUN 반환, verification-plan-revision-required를 통한 Stage 2 복귀와 새 Stage 3 사용자 승인이 필요합니다"
+            "의존성/명령 정의가 다음 근거로 고정되었습니다: {locked_by}; 준비 정정 또는 결속된 새 시도를 위해 이를 보존하세요; 좁은 범위의 변경에는 검토된 verification_revision 전환과 새 v3 시도가 필요합니다; 새로운 목표·아키텍처·수용 조건에는 Stage 2와 새 Stage 3 사용자 승인이 필요합니다"
         ))?;
     }
     for check in &work.checks {
@@ -725,7 +749,7 @@ pub(super) fn allow_start_with_review(
 ) -> Result<()> {
     let context = ValidationContext::new(records);
     let work = context.plan(injection)?.ok_or("관리형 지시가 없습니다")?;
-    require(work.managed.is_some(), "관리형 실행에는 v2가 필요합니다")?;
+    require(work.managed.is_some(), "관리형 실행에는 v2/v3가 필요합니다")?;
     let position = work
         .execution_order
         .iter()
@@ -777,6 +801,8 @@ pub fn review(text: &str, records: &[StoredCanonicalSource]) -> Result<Value> {
     }
     Ok(json!({"schema":"ody.verification-review.v2","checks":checks,
         "definition":work.managed.as_ref().map(|managed| &managed.definition),
+        "definition_revision":revision::resolve(&work, records)?.map(|(reference, revision)|
+            json!({"reference":reference,"coverage":revision::coverage(&revision)})),
         "dispatch_preflight":{"valid":preflight.is_ok(),"error":preflight.err()},
         "definition_locked_by":locked_by,"execution_authorized":false,
         "preparation":"읽기 전용 입력 캡처와 dispatch 사전 검사입니다; 제품 준비·예약·호스트 권한 부여·실행은 수행하지 않았습니다. dispatch에서 현재 상태를 다시 확인하세요."}))
@@ -794,6 +820,7 @@ pub fn result(
     let work = context.plan(injection)?.ok_or("관리형 계획이 없습니다")?;
     require(work.managed.is_some(), "결과 조립기에는 관리형 검증이 필요합니다")?;
     let mut rows = String::new();
+    let mut revised_rows = Vec::new();
     let mut checks = Vec::new();
     let mut artifacts = Vec::new();
     let mut executed = Vec::new();
@@ -842,6 +869,7 @@ pub fn result(
             ),
         };
         rows.push_str(&format!("CHECK\t{}\t{state}\n", check.id));
+        revised_rows.push(json!({"check_id":check.id,"state":state,"basis":basis}));
         let command = &work
             .managed
             .as_ref()
@@ -857,13 +885,25 @@ pub fn result(
     }
     // Matrix row order is the required inventory; execution order is independently declared.
     executed.sort_by_key(|id| work.execution_order.iter().position(|item| item == id));
-    let details = json!({"schema":"xavi.stage8-report-evidence.v1","scope":scope,"limitations":limitations,
+    let mut details = json!({"schema":"xavi.stage8-report-evidence.v1","scope":scope,"limitations":limitations,
         "checks":checks,"artifacts":artifacts,"verification":{"schema":RESULT_SCHEMA,
         "frozen_before":work.frozen_inputs,"frozen_after":work.frozen_inputs,"executed":executed}});
-    let payload = format!(
-        "{}\nXAVI_STAGE8_CHECK_MATRIX_V1\n{rows}XAVI_STAGE8_CHECK_MATRIX_END_V1\n{details}",
-        injection.delegated_return_correlation_line()
-    );
+    let payload = if let Some((reference, revision)) = revision::resolve(&work, records)? {
+        for excluded in revision.exclusions.iter().filter(|e| e.request.selector.is_none()) {
+            let requirement = revision.required.iter().find(|c| c.id == excluded.request.check_id).ok_or("제외된 요구사항이 없습니다")?;
+            details["checks"].as_array_mut().unwrap().push(json!({"id":requirement.id,"name":requirement.acceptance,
+                "method":"명시적 사용자 입력으로 제외됨; 실행하지 않음", "actual_result":excluded.request.limitation,
+                "basis":{"kind":"unrun"},"observation_error":null}));
+            revised_rows.push(json!({"check_id":requirement.id,"state":"UNRUN","basis":{"kind":"unrun"}}));
+        }
+        details["schema"] = json!("xavi.stage8-check-matrix.v2");
+        details["definition_revision"] = json!(reference);
+        details["coverage"] = revision::coverage(&revision);
+        details["rows"] = json!(revised_rows);
+        format!("{}\nXAVI_STAGE8_CHECK_MATRIX_V2\n{details}", injection.delegated_return_correlation_line())
+    } else {
+        format!("{}\nXAVI_STAGE8_CHECK_MATRIX_V1\n{rows}XAVI_STAGE8_CHECK_MATRIX_END_V1\n{details}", injection.delegated_return_correlation_line())
+    };
     super::validate_return_with_records(injection, payload.as_bytes(), records)?;
     Ok(payload)
 }

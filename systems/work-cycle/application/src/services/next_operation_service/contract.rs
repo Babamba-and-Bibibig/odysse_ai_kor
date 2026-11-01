@@ -42,11 +42,19 @@ pub enum NextOperationDisposition {
 pub enum NextOperationExecutionConstraint {
     /// The current head's judgment effect remains pending or uncertain.
     UnresolvedSubmitJudgment,
+    /// A protected operation is awaiting execution, including host approval.
+    ProtectedOperationPending,
+    /// A protected operation is still executing; an observed final result is required.
+    ProtectedOperationExecuting,
+    /// An observed protected execution has an unresolved effect and cannot be repeated.
+    ProtectedOperationEffectUnknown,
 }
 
 /// One provider-neutral operation that a caller may explicitly execute.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NextOperation {
+    /// Review existing authority and artifacts before entering another stage attempt.
+    ReviewStageTransition,
     /// Submit an explicit current-root runtime recovery review at this exact head.
     RuntimeRecovery,
     /// Append the orchestra's plan evidence for the current attempt without advancing its state.
@@ -437,6 +445,8 @@ pub struct NextOperationContract {
     current_attempt: Option<NonZeroU64>,
     disposition: NextOperationDisposition,
     execution_constraint: Option<NextOperationExecutionConstraint>,
+    runtime_recovery_constraint: Option<NextOperationExecutionConstraint>,
+    omission_report_constraint: Option<NextOperationExecutionConstraint>,
     operation: Option<NextOperation>,
     inputs: Vec<RequiredInput>,
     alternatives: Vec<DecisionAlternative>,
@@ -468,8 +478,9 @@ impl NextOperationContract {
     /// Applies an outer execution constraint without changing canonical state or its head.
     #[must_use]
     pub fn with_execution_constraint(mut self, constraint: NextOperationExecutionConstraint) -> Self {
-        if matches!(constraint, NextOperationExecutionConstraint::UnresolvedSubmitJudgment)
-            && self.operation == Some(NextOperation::SubmitJudgment)
+        if self.operation.is_some_and(|operation| operation != NextOperation::RefreshStatus)
+            && (constraint != NextOperationExecutionConstraint::UnresolvedSubmitJudgment
+                || self.operation == Some(NextOperation::SubmitJudgment))
         {
             self.execution_constraint = Some(constraint);
             self.disposition = NextOperationDisposition::Blocked;
@@ -479,12 +490,31 @@ impl NextOperationContract {
             self.launch = None;
             self.followup_result_record_id = None;
             self.followup_launch = None;
+            self.delegation_recovery = None;
             self.effect = ExpectedEffect::NoMutation;
-            self.unavailable_reason = Some(
-                "SubmitJudgment 실행 효과가 미확정입니다. 원래 실행 종료와 정확한 저장 증거를 대조하는 대조 확인 전에는 재실행할 수 없습니다."
-                    .to_owned(),
-            );
+            self.unavailable_reason = Some(match constraint {
+                NextOperationExecutionConstraint::ProtectedOperationPending =>
+                    "보호 명령이 실행 전 대기 중입니다. 기존 승인·실행 결과를 기다리며 같은 효과를 새 명령으로 중복 실행하지 마세요.",
+                NextOperationExecutionConstraint::ProtectedOperationExecuting =>
+                    "보호 명령이 실행 중입니다. 기존 실행의 실제 결과를 기다리며 중복 실행하거나 오류 종료하지 마세요.",
+                NextOperationExecutionConstraint::ProtectedOperationEffectUnknown =>
+                    "보호 명령의 실행 결과가 확정되지 않았습니다. 원래 오류·실행 근거를 보존하고 같은 효과를 새 ID나 새 head로 다시 실행하지 마세요.",
+                NextOperationExecutionConstraint::UnresolvedSubmitJudgment =>
+                    "SubmitJudgment 실행 효과가 미확정입니다. 원래 실행 종료와 정확한 저장 증거를 대조하는 reconciliation 전에는 재실행할 수 없습니다.",
+            }.to_owned());
         }
+        self
+    }
+
+    /// Preserves independent recovery/reporting while constraining their own uncertain effects.
+    #[must_use]
+    pub fn with_auxiliary_execution_constraints(
+        mut self,
+        runtime_recovery: Option<NextOperationExecutionConstraint>,
+        omission_report: Option<NextOperationExecutionConstraint>,
+    ) -> Self {
+        self.runtime_recovery_constraint = runtime_recovery;
+        self.omission_report_constraint = omission_report;
         self
     }
 
@@ -520,6 +550,8 @@ impl NextOperationContract {
             current_attempt,
             disposition,
             execution_constraint: None,
+            runtime_recovery_constraint: None,
+            omission_report_constraint: None,
             operation,
             inputs,
             alternatives,
@@ -580,6 +612,8 @@ impl NextOperationContract {
     pub fn omission_report_operation(&self) -> Option<Self> {
         if !self.omission_report_available { return None; }
         let mut report = self.clone();
+        if report.execution_constraint.is_some() { report.unavailable_reason = None; }
+        report.execution_constraint = None;
         report.operation = Some(NextOperation::RecordDelegationOmission);
         report.disposition = NextOperationDisposition::Ready;
         report.omission_report_available = false;
@@ -593,7 +627,10 @@ impl NextOperationContract {
         report.boundary = None;
         report.effect = ExpectedEffect::StateUnchanged;
         report.inputs = super::resolver::inputs_for_operation(report.operation, report.current_stage, &[]);
-        Some(report)
+        Some(match self.omission_report_constraint {
+            Some(constraint) => report.with_execution_constraint(constraint),
+            None => report,
+        })
     }
 
     pub(super) fn with_followup_launch(mut self, target: &str, instruction: &str) -> Self {
@@ -625,6 +662,34 @@ impl NextOperationContract {
         Some(review)
     }
 
+    /// An optional transition preserves every pending/executing-effect constraint.
+    #[must_use]
+    pub fn stage_transition_operation(&self) -> Option<Self> {
+        if self.execution_constraint.is_some()
+            || !matches!(self.disposition, NextOperationDisposition::Ready | NextOperationDisposition::DecisionRequired)
+            || !self.current_stage.is_some_and(|stage| stage.number() >= 4)
+            || !matches!(self.operation, Some(NextOperation::ReserveDelegatedDispatch
+                | NextOperation::LaunchReservedDelegation | NextOperation::SubmitJudgment
+                | NextOperation::RecordReportClose | NextOperation::JudgeStage9Close
+                | NextOperation::FinalClose))
+        { return None; }
+        let mut review = self.clone();
+        review.operation = Some(NextOperation::ReviewStageTransition);
+        review.disposition = NextOperationDisposition::DecisionRequired;
+        review.alternatives.clear();
+        review.boundary = None;
+        review.launch = None;
+        review.preparation = None;
+        review.followup_result_record_id = None;
+        review.followup_launch = None;
+        review.runtime_recovery_context = None;
+        review.delegation_recovery = None;
+        review.omission_report_available = false;
+        review.effect = ExpectedEffect::JudgmentDependent;
+        review.inputs = super::resolver::inputs_for_operation(review.operation, review.current_stage, &[]);
+        Some(review)
+    }
+
     /// The optional review command uses the same snapshot, input DTO and admission renderer.
     #[must_use]
     pub fn followup_review_operation(&self) -> Option<Self> {
@@ -645,6 +710,8 @@ impl NextOperationContract {
         self.runtime_recovery_context.as_ref()?;
         let mut review = self.clone();
         review.operation = Some(NextOperation::RuntimeRecovery);
+        if review.execution_constraint.is_some() { review.unavailable_reason = None; }
+        review.execution_constraint = None;
         review.disposition = NextOperationDisposition::Ready;
         review.runtime_recovery_context = None;
         review.omission_report_available = false;
@@ -657,7 +724,10 @@ impl NextOperationContract {
         review.alternatives.clear();
         review.effect = ExpectedEffect::StateUnchanged;
         review.inputs = super::resolver::inputs_for_operation(review.operation, review.current_stage, &[]);
-        Some(review)
+        Some(match self.runtime_recovery_constraint {
+            Some(constraint) => review.with_execution_constraint(constraint),
+            None => review,
+        })
     }
 
     /// Exact read-only references used to prepare the optional recovery submission.
@@ -731,6 +801,7 @@ impl NextOperationContract {
                 NextOperationExecutionRequirement::Standard
             }
             Some(NextOperation::AppendOrchestraPlan)
+            | Some(NextOperation::ReviewStageTransition)
             | Some(NextOperation::RuntimeRecovery)
             | Some(NextOperation::SubmitJudgment)
             | Some(NextOperation::SubmitPlanDecision)

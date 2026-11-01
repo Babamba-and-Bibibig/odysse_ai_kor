@@ -798,6 +798,16 @@ fn read_frozen_authority_reporter_input(
         serde_json::from_str(serialized_handoff.trim()).map_err(|error| {
             integrity(format!("채택된 V2 보고 담당 입력 JSON이 올바르지 않습니다: {error}"))
         })?;
+    if version == ody_domain::canonical_delegation::Stage9ReporterContractVersion::V5 {
+        let rows = draft.snapshot.records();
+        let position = rows.iter().position(|row| row.source().kind() == CanonicalSourceKind::InjectionBundle
+            && row.source().payload() == injection.encode()).ok_or_else(|| integrity("보고 주입이 없습니다"))?;
+        let expected = ody_application::services::stage_transition::report_reentry_binding(
+            &rows[..position], injection.attempt().sequence().get()).map_err(integrity)?;
+        if encoded["report_reentry"] != expected {
+            return Err(integrity("보고 재진입 선택이 해당 주입의 정확한 선행 기록 범위와 다릅니다"));
+        }
+    }
     let frozen_boundary = encoded
         .get("pre_reporter_boundary")
         .and_then(|boundary| boundary.get("canonical"))

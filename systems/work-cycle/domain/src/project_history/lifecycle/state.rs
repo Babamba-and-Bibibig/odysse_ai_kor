@@ -417,6 +417,19 @@ impl ProjectHistoryLifecycleV1 {
         )
     }
 
+    /// Reopens only a published current segment; final preparation and Stop remain terminal.
+    pub fn reopen_report(
+        &self, captured_at: &str, runtime_session_id: &str, runtime_turn_id: &str,
+        transition: CanonicalAnchorV1,
+    ) -> Result<LifecycleEventV1, ProjectHistoryLifecycleError> {
+        let segment = self.current_segment()?;
+        let publication = self.publications.last().ok_or(ProjectHistoryLifecycleError::IllegalTransition)?;
+        self.build_event(captured_at, runtime_session_id, runtime_turn_id, MutationV1::Reopen {
+            logical_cycle_id: segment.logical_cycle_id().into(), segment_id: segment.segment_id().into(),
+            publication_id: publication.publication_id().into(), transition,
+        })
+    }
+
     fn validate_stage9_inputs(
         &self,
         inputs: &[Stage9PublicationInputV1],
@@ -870,6 +883,21 @@ impl ProjectHistoryLifecycleV1 {
             }
         }
         match mutation {
+            MutationV1::Reopen { logical_cycle_id, segment_id, publication_id, transition } => {
+                let segment = self.current_segment()?;
+                let published = self.publications.last().ok_or(ProjectHistoryLifecycleError::IllegalTransition)?;
+                if self.phase != LifecyclePhaseV1::Published
+                    || segment.logical_cycle_id() != logical_cycle_id
+                    || segment.segment_id() != segment_id
+                    || segment.runtime_session_id() != runtime_session_id
+                    || published.publication_id() != publication_id
+                    || transition.cycle_order() <= published.report_close_anchor().cycle_order()
+                    || self.events.iter().any(|event| event.logical_cycle_id() == Some(logical_cycle_id)
+                        && event.report_revision_anchor().is_some_and(|anchor| anchor.record_id() == transition.record_id()))
+                { return Err(ProjectHistoryLifecycleError::IllegalTransition); }
+                self.phase = LifecyclePhaseV1::Active;
+                Ok(())
+            }
             MutationV1::ObserveSession {
                 runtime_session_id: observed_session_id,
                 project_session_sequence,

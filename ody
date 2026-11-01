@@ -17,6 +17,10 @@ import sys
 import tempfile
 import uuid
 import unicodedata
+import threading
+from time import monotonic
+from contextvars import ContextVar
+from functools import wraps
 from contextlib import contextmanager
 
 MANIFEST = "distribution/source-manifest.json"
@@ -36,6 +40,64 @@ PRIVATE_NAMES = frozenset(("auth.json", "credentials", "credentials.json", "secr
                            "id_ecdsa", "id_ed25519"))
 REPOSITORIES = {"ko": "odysse_ai_kor", "en": "odysse_ai_eng"}
 STATE = ".xavi/updates"
+_PROGRESS = ContextVar('ody_update_progress', default=None)
+
+
+@contextmanager
+def progress(label, *, log=None, interval=10.0):
+    """One reporter for nested command stages, with no execution deadline."""
+    owner = _PROGRESS.get() is None
+    if owner:
+        state = {'frames': [], 'lock': threading.RLock(), 'stop': threading.Event(), 'stream': sys.stderr}
+        token = _PROGRESS.set(state)
+    else:
+        state = _PROGRESS.get()
+    frame = [label, monotonic(), log]
+
+    def emit(status, item):
+        suffix = ' · 기록: ' + str(item[2]) if item[2] else ''
+        print(f'[업데이트] {status} · {item[0]} · 경과 {monotonic() - item[1]:.1f}초{suffix}',
+              file=state['stream'], flush=True)
+
+    def waiting():
+        while not state['stop'].wait(interval):
+            with state['lock']:
+                if state['frames']:
+                    emit('진행 중·결과 대기', state['frames'][-1])
+
+    with state['lock']:
+        state['frames'].append(frame)
+        emit('시작', frame)
+    worker = threading.Thread(target=waiting, daemon=True) if owner else None
+    try:
+        if worker:
+            worker.start()
+        yield
+    except BaseException:
+        with state['lock']:
+            emit('실패·중단', frame)
+        raise
+    else:
+        with state['lock']:
+            emit('완료', frame)
+    finally:
+        with state['lock']:
+            state['frames'].remove(frame)
+        if owner:
+            state['stop'].set()
+            if worker.ident is not None:
+                worker.join()
+            _PROGRESS.reset(token)
+
+
+def reporting(label):
+    def decorate(function):
+        @wraps(function)
+        def call(*args, **kwargs):
+            with progress(label):
+                return function(*args, **kwargs)
+        return call
+    return decorate
 
 
 def sha(data):
@@ -106,26 +168,222 @@ def atomic(path, data, mode=0o600):
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, path)
-        directory_fd = os.open(path.parent, os.O_RDONLY)
-        try:
-            os.fsync(directory_fd)
-        finally:
-            os.close(directory_fd)
+        sync_directory(path.parent)
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
+
+
+def sync_directory(path):
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
 
 
 def save(path, value):
     atomic(path, (json.dumps(value, ensure_ascii=False, indent=2) + "\n").encode())
 
 
-def snapshot(root, name):
-    path = plain(root, name)
+def snapshot(root, name, *, directory=False):
+    path = plain(root, name, directory=directory)
     if not path.exists():
         return None
+    if directory:
+        return {'directory': True, 'mode': stat.S_IMODE(path.stat().st_mode)}
     data = path.read_bytes()
     return {"sha256": sha(data), "mode": stat.S_IMODE(path.stat().st_mode)}
+
+
+def layout_states(root, names):
+    """Inspect a finite file/ancestor graph without traversing a link or a file.
+
+    A descendant hidden by a regular file is absent, not an invalid path: the
+    planner must separately prove ownership before removing that ancestor.
+    """
+    nodes = set(names)
+    for name in names:
+        if name not in {'project', 'project/doc'} or not any(path in PROJECT_DOCS for path in names):
+            allowed(name)
+        nodes.update(str(parent) for parent in PurePosixPath(name).parents if str(parent) != '.')
+    aliases = {}
+    for name in nodes:
+        normalized = unicodedata.normalize('NFD', name).casefold()
+        if normalized in aliases and aliases[normalized] != name:
+            raise ValueError('대소문자 또는 유니코드 표기가 충돌하는 적용 경로: ' + name)
+        aliases[normalized] = name
+    if os.path.lexists(root) and not stat.S_ISDIR(root.lstat().st_mode):
+        raise ValueError('일반 디렉터리가 아닌 적용 루트입니다.')
+    states = {}
+    for name in sorted(nodes, key=lambda value: (value.count('/'), value)):
+        parent = str(PurePosixPath(name).parent)
+        if parent != '.' and not (states.get(parent) or {}).get('directory'):
+            states[name] = None
+            continue
+        path = root / name
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            states[name] = None
+            continue
+        if stat.S_ISDIR(info.st_mode):
+            states[name] = {'directory': True, 'mode': stat.S_IMODE(info.st_mode)}
+        elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+            states[name] = {'sha256': sha(path.read_bytes()), 'mode': stat.S_IMODE(info.st_mode)}
+        else:
+            raise ValueError('링크 또는 독립 일반 파일이 아닌 경로 (not an independent regular file): ' + name)
+    return states
+
+
+def file_plan(root, before, after, *, mutable=(), missing=False, adopt=False):
+    """Plan file/directory transitions; undeclared children never become owned."""
+    for files in (before, after):
+        if any(str(parent) in files for name in files for parent in PurePosixPath(name).parents):
+            raise ValueError('파일과 부모 디렉터리가 충돌합니다.')
+    current = layout_states(root, before.keys() | after.keys())
+    old_dirs = {str(p) for name in before for p in PurePosixPath(name).parents if str(p) != '.'}
+    new_dirs = {str(p) for name in after for p in PurePosixPath(name).parents if str(p) != '.'}
+    for name, expected in before.items():
+        actual = current[name]
+        if (actual or {}).get('directory') or (actual != expected and name not in mutable
+                                               and not (missing and actual is None)):
+            reason = '수동 권한 변경' if actual and expected and actual.get('sha256') == expected.get('sha256') else '수동 변경'
+            raise ValueError('로컬 소스/권한 변경 또는 소유 경로 충돌 (' + reason + '): ' + name)
+    for name, expected in after.items():
+        actual = current[name]
+        if name not in before and actual is not None:
+            if actual.get('directory'):
+                if name not in old_dirs:
+                    raise ValueError('소유하지 않은 디렉터리가 있습니다: ' + name)
+            elif not (adopt and actual == expected):
+                raise ValueError('새 소스 경로에 사용자 파일/권한이 있습니다: ' + name)
+    plan = {}
+    for name, actual in current.items():
+        if name in after:
+            desired = after[name]
+        elif name in new_dirs:
+            desired = actual if (actual or {}).get('directory') else {'directory': True, 'mode': 0o755}
+        elif name in before:
+            desired = None
+        else:
+            # Retain old parent directories unless a new file replaces an ancestor.
+            collapsed = any(str(p) in after for p in PurePosixPath(name).parents)
+            desired = None if collapsed else actual
+        plan[name] = {'before': actual, 'after': desired}
+    # Only a planned, owned file may block the creation of its descendants.
+    for name in new_dirs:
+        actual = current[name]
+        if actual and not actual.get('directory') and name not in before:
+            raise ValueError('사용자 파일이 새 경로의 부모입니다: ' + name)
+    verify_file_plan(root, plan, phase='before', current=current)
+    return plan
+
+
+def same_state(actual, expected):
+    return actual == expected
+
+
+def verify_file_plan(root, plan, *, phase=None, current=None):
+    """Validate the whole transition before mutation, including foreign children."""
+    current = layout_states(root, plan) if current is None else current
+    for name, states in plan.items():
+        choices = [states[phase]] if phase else [states['before'], states['after']]
+        # A removed directory or a file->directory transition may be between
+        # deletion and creation. Regular file replacements are always atomic.
+        transition = any((state or {}).get('directory') for state in states.values())
+        if phase is None and transition and states['before'] != states['after']:
+            choices.append(None)
+            # mkdir can complete before chmod. A restrictive umask is an
+            # intermediate state of an owned directory transition, not a new
+            # file permission authorization. Unchanged directories stay exact.
+            if (current[name] or {}).get('directory') and any(
+                    (choice or {}).get('directory') and current[name]['mode'] | choice['mode'] == choice['mode']
+                    for choice in choices):
+                choices.append(current[name])
+        if not any(same_state(current[name], expected) for expected in choices):
+            raise ValueError('적용/복구 전에 파일 또는 권한이 변경되었습니다: ' + name)
+        if (current[name] or {}).get('directory') and states['before'] != states['after']:
+            for child in (root / name).iterdir():
+                if child.relative_to(root).as_posix() not in plan:
+                    raise ValueError('전환 디렉터리에 사용자 자료가 있습니다: ' + name)
+    return current
+
+
+def apply_file_plan(root, plan, contents, *, phase='after', write=None, progress=None, last=()):
+    """Apply or reverse a validated plan; every write rechecks its own target."""
+    write = write or atomic
+    current = verify_file_plan(root, plan)
+    new_root = not root.exists()
+    root.mkdir(parents=True, exist_ok=True)
+    if new_root:
+        sync_directory(root.parent)
+    removals = [name for name in plan if current[name] is not None and
+                (plan[name][phase] is None or
+                 bool(current[name].get('directory')) != bool((plan[name][phase] or {}).get('directory')))]
+    for name in sorted(removals, key=lambda value: (-value.count('/'), value)):
+        path = root / name
+        state = snapshot(root, name, directory=bool(current[name].get('directory')))
+        if state != current[name]:
+            raise ValueError('삭제 전에 경로가 변경되었습니다: ' + name)
+        if state.get('directory'):
+            path.rmdir()  # Never recursively remove unknown children.
+        else:
+            path.unlink()
+        sync_directory(path.parent)
+        if progress:
+            progress('삭제', name)
+    for name, states in sorted(plan.items(), key=lambda item: (item[0].count('/'), item[0])):
+        desired = states[phase]
+        if (desired or {}).get('directory'):
+            path = root / name
+            if not os.path.lexists(path):
+                plain(root, name, directory=True)
+                path.mkdir(mode=desired['mode'])
+                path.chmod(desired['mode'])
+                sync_directory(path.parent)
+            else:
+                actual = snapshot(root, name, directory=True)
+                if not same_state(actual, desired):
+                    if (actual or {}).get('directory') and states['before'] != states['after'] and actual['mode'] | desired['mode'] == desired['mode']:
+                        plain(root, name, directory=True).chmod(desired['mode'])
+                    else:
+                        raise ValueError('생성 전에 디렉터리가 변경되었습니다: ' + name)
+    names = sorted(plan, key=lambda name: (name in last, name))
+    for name in names:
+        desired = plan[name][phase]
+        if desired is None or desired.get('directory'):
+            continue
+        if current[name] == desired:
+            continue  # Final verification still detects subsequent user changes.
+        actual = snapshot(root, name)
+        if actual == desired:
+            continue
+        previous = plan[name]['before' if phase == 'after' else 'after']
+        if actual != previous and not (actual is None and (previous or {}).get('directory')):
+            raise ValueError('교체 전에 파일이 변경되었습니다: ' + name)
+        data = contents(name)
+        if sha(data) != desired['sha256']:
+            raise ValueError('적용/복구 입력이 변경되었습니다: ' + name)
+        write(plain(root, name), data, desired['mode'])
+        if progress:
+            progress('교체', name)
+    verify_file_plan(root, plan, phase=phase)
+    # Resumption may find a completed unlink/mkdir whose parent sync was
+    # interrupted. Flush every affected surviving parent before clearing the
+    # journal, including when this invocation reused all resulting files.
+    parents = set()
+    for name, states in plan.items():
+        if states['before'] == states['after']:
+            continue
+        parent = (root / name).parent
+        while parent != root and not parent.is_dir():
+            parent = parent.parent
+        parents.add(parent)
+    for parent in parents:
+        if parent != root:
+            plain(root, parent.relative_to(root).as_posix(), directory=True)
+        sync_directory(parent)
 
 
 def public_tree(root, revision, language=None):
@@ -187,6 +445,7 @@ def public_tree(root, revision, language=None):
         if mode != (0o755 if name in executable else 0o644) or (
                 name != MANIFEST and sha(data) != hashes[name]):
             raise ValueError("배포 manifest의 해시·권한이 일치하지 않습니다: " + name)
+    compilation_paths(files)
     return manifest, files
 
 
@@ -252,12 +511,28 @@ def cargo_executable(log, target):
 
 def compilation_path(name):
     return (name.startswith(("apps/", "systems/")) or name.endswith((".rs", "/Cargo.toml"))
-            or name in {"Cargo.toml", "Cargo.lock", ".cargo/config.toml"})
+            or name in {"Cargo.toml", "Cargo.lock", "build.rs", "rust-toolchain", "rust-toolchain.toml"}
+            or name.startswith(".cargo/"))
 
 
+def compilation_paths(files):
+    manifest = json.loads(files[MANIFEST][1]) if MANIFEST in files else {}
+    paths = manifest.get('compilation_inputs')
+    if paths is None:
+        # Legacy manifests cannot prove that a Markdown/resource change is
+        # unrelated to an include or build script. Do not guess from its suffix.
+        return set(files) - {MANIFEST} - PROJECT_DOCS
+    if (not isinstance(paths, list) or any(not isinstance(name, str) for name in paths)
+            or len(paths) != len(set(paths)) or not set(paths) <= set(files) - {MANIFEST}):
+        raise ValueError('배포 manifest의 컴파일 입력 목록이 올바르지 않습니다.')
+    return set(paths)
+
+
+@reporting('재빌드 필요성 확인·설치 후보 준비')
 def build_candidate(root, work, files, status, old, *, rebuild=False):
     if status is None or not (rebuild or any(
-            old.get(name) != files.get(name) for name in old.keys() | files.keys() if compilation_path(name))):
+            old.get(name) != files.get(name) for name in compilation_paths(old) | compilation_paths(files))):
+        print('[업데이트] 빌드 생략 · ' + ('기존 설치 없음' if status is None else '컴파일 입력 변경 없음'), file=sys.stderr, flush=True)
         return None
     source = work / "source"
     source.mkdir()
@@ -268,7 +543,7 @@ def build_candidate(root, work, files, status, old, *, rebuild=False):
     target.mkdir(parents=True, exist_ok=True)
     print("새 Ody 소스를 빌드합니다. AI 호출은 없습니다.", flush=True)
     log = work / "build.log"
-    with log.open("wb") as output:
+    with progress('Cargo 빌드', log=log), log.open("wb") as output:
         result = subprocess.run(["cargo", "build", "--release", "--locked", "-p", "ody-bootstrap",
                                  "--bin", "ody", "--message-format=json-render-diagnostics",
                                  "--manifest-path", str(source / "Cargo.toml"), "--target-dir", str(target)],
@@ -327,27 +602,41 @@ def check_working(root, old, new, project_doc, ody_doc, *, force=False):
     changed = staged_names(root)
     if not force and any(not name.startswith("project/") and not is_document(name) for name in changed):
         raise ValueError("staged Ody 소스 변경을 먼저 보존하거나 정리하세요.")
+    preserved = changed - (owned_sources(old) if force else set())
+    new_parents = {str(parent) for name in new for parent in PurePosixPath(name).parents}
+    for name in preserved:
+        if name in new_parents or any(str(parent) in new for parent in PurePosixPath(name).parents):
+            raise ValueError('새 소스 경로와 보존할 staged 자료의 경로가 충돌합니다: ' + name)
     for name, (mode, data) in old.items():
         if name.startswith("project/") or is_document(name):
             continue
         actual = snapshot(root, name)  # --force still rejects links and non-regular paths.
         if not force and actual != {"sha256": sha(data), "mode": mode}:
             raise ValueError("로컬 Ody 소스가 변경되어 중단했습니다: " + name)
-    changes = {}
-    for name in sorted(old.keys() | new.keys()):
+    inspected = {name for name in old.keys() | new.keys() if wanted(name, project_doc, ody_doc)} | (new.keys() - old.keys())
+    actual = layout_states(root, inspected)
+    for name in new.keys() - old.keys():
         # Do not claim a user document in HEAD/index, even when its update is deferred.
-        if name not in old and (name in changed or snapshot(root, name) is not None):
+        if name in changed:
             raise ValueError("새 소스 경로에 사용자 파일이 있습니다: " + name)
-        if not wanted(name, project_doc, ody_doc):
-            continue
-        expected = {"sha256": sha(new[name][1]), "mode": new[name][0]} if name in new else None
-        actual = snapshot(root, name)
-        if actual != expected:
-            changes[name] = {"before": actual, "after": expected}
+        if not wanted(name, project_doc, ody_doc) and actual[name] is not None:
+            raise ValueError("새 소스 경로에 사용자 파일이 있습니다: " + name)
+    selected_old = {name: {'sha256': sha(data), 'mode': mode} for name, (mode, data) in old.items()
+                    if wanted(name, project_doc, ody_doc)}
+    selected_new = {name: {'sha256': sha(data), 'mode': mode} for name, (mode, data) in new.items()
+                    if wanted(name, project_doc, ody_doc)}
+    mutable = {name for name in selected_old if force or is_document(name) or name.startswith('project/')}
+    plan = file_plan(root, selected_old, selected_new, mutable=mutable)
+    changes = {}
+    for name in selected_old.keys() | selected_new.keys():
+        states = {key: (None if (value or {}).get('directory') else value)
+                  for key, value in plan[name].items()}
+        if states['before'] != states['after']:
+            changes[name] = states
     return changes
 
 
-def next_index(root, work, revision, *, replace=(), expected_index=None):
+def next_index(root, work, revision, *, replace=(), expected_index=None, reject_staged_sources=False):
     index = plain(root, ".git/index")
     shutil.copy2(index, work / "index.before")
     if expected_index is not None and snapshot(work, "index.before") != expected_index:
@@ -357,6 +646,8 @@ def next_index(root, work, revision, *, replace=(), expected_index=None):
     # Read one immutable index snapshot, including the staged bytes being replaced.
     before_environment = {"GIT_INDEX_FILE": str(work / "index.before")}
     changed = staged_names(root, environment=before_environment)
+    if reject_staged_sources and any(not name.startswith('project/') and not is_document(name) for name in changed):
+        raise ValueError('적용 준비 중 staged Ody 소스가 변경되어 중단했습니다.')
     replaced = sorted(changed.intersection(replace))
     patch_hash = None
     if replaced:
@@ -386,6 +677,7 @@ def owned_index_lock(root, transaction):
     return path
 
 
+@reporting('업데이트 최종 확인')
 def finish_install(root, transaction):
     candidate = transaction["candidate"]
     if candidate:
@@ -411,14 +703,18 @@ def finish_install(root, transaction):
     transaction["phase"] = "complete"
     save(root / transaction["backup"] / "transaction.json", transaction)
     plain(root, STATE + "/pending.json").unlink()
+    sync_directory(root / STATE)
 
 
+@reporting('중단 기록 확인·복구')
 def recover(root, transaction):
     work = plain(root, transaction["backup"], directory=True)
     if transaction["phase"] == "installing":
         if git(root, "rev-parse", "HEAD").decode().strip() != transaction["new_head"]:
             raise ValueError("설치 재개 전에 Git HEAD가 변경되었습니다.")
-        if any(snapshot(root, name) != states["after"] for name, states in transaction["changes"].items()):
+        if 'layout' in transaction:
+            verify_file_plan(root, transaction['layout'], phase='after')
+        elif any(snapshot(root, name) != states["after"] for name, states in transaction["changes"].items()):
             raise ValueError("설치 재개 전에 업데이트 대상이 변경되었습니다.")
         finish_install(root, transaction)
         print("중단된 Ody 설치 갱신을 완료했습니다.")
@@ -433,45 +729,61 @@ def recover(root, transaction):
     if sha(index_before) != transaction["index_before"]:
         raise ValueError("복구할 Git index 백업의 해시가 다릅니다. 백업을 확인하세요.")
     lock = owned_index_lock(root, transaction)
-    if not lock.exists():
-        with lock.open("xb") as stream:
-            stream.write(("Ody update " + work.name + "\n").encode())
     head = git(root, "rev-parse", "HEAD").decode().strip()
     if head not in {transaction["old_head"], transaction["new_head"]}:
         raise ValueError("복구 전에 Git HEAD가 변경되었습니다. 백업을 확인하세요.")
     if sha(plain(root, ".git/index").read_bytes()) not in {transaction["index_before"], transaction["index_after"]}:
         raise ValueError("복구 전에 Git index가 변경되었습니다. 백업을 확인하세요.")
+    restored = {}
+    if 'layout' in transaction:
+        verify_file_plan(root, transaction['layout'])
     for name, states in transaction["changes"].items():
         allowed(name)
-        if snapshot(root, name) not in (states["before"], states["after"]):
+        if 'layout' not in transaction and snapshot(root, name) not in (states["before"], states["after"]):
             raise ValueError("복구 전에 파일이 변경되었습니다. 백업을 확인하세요: " + name)
-        if states["before"] and snapshot(work, "before/" + name) != states["before"]:
-            raise ValueError("업데이트 백업이 변경되었습니다: " + name)
-    for name, states in transaction["changes"].items():
-        path = plain(root, name)
         if states["before"]:
-            atomic(path, (work / "before" / name).read_bytes(), states["before"]["mode"])
-        elif path.exists():
-            path.unlink()
+            backup_path = plain(work, 'before/' + name)
+            data = backup_path.read_bytes()
+            if {'sha256': sha(data), 'mode': stat.S_IMODE(backup_path.stat().st_mode)} != states['before']:
+                raise ValueError("업데이트 백업이 변경되었습니다: " + name)
+            restored[name] = data
+    if not lock.exists():
+        with lock.open("xb") as stream:
+            stream.write(("Ody update " + work.name + "\n").encode())
+    if 'layout' in transaction:
+        apply_file_plan(root, transaction['layout'], restored.__getitem__, phase='before')
+    else:
+        for name, states in transaction["changes"].items():
+            path = plain(root, name)
+            if states["before"]:
+                atomic(path, restored[name], states["before"]["mode"])
+            elif path.exists():
+                path.unlink()
     if head != transaction["old_head"]:
         git(root, "update-ref", "refs/heads/main", transaction["old_head"], head)
     atomic(root / ".git/index", index_before)
     if lock.exists():
         lock.unlink()
-    for name in reversed(transaction["created_directories"]):
+    for name in reversed(transaction["created_directories"] if 'layout' not in transaction else []):
         path = plain(root, name, directory=True)
         if path.exists() and not any(path.iterdir()):
             path.rmdir()
     transaction["phase"] = "rolled_back"
     save(work / "transaction.json", transaction)
     plain(root, STATE + "/pending.json").unlink()
+    sync_directory(root / STATE)
     print("중단된 파일 갱신을 변경 전 상태로 복구했습니다.")
 
 
+@reporting('백업·소스 적용·설치 갱신')
 def apply_update(root, work, old_head, new_head, files, changes, candidate, *, force=False, replace=(),
                  expected_index=None):
-    replaced, patch_hash = next_index(root, work, new_head, replace=replace, expected_index=expected_index)
+    layout = file_plan(root, {name: states['before'] for name, states in changes.items() if states['before']},
+                       {name: states['after'] for name, states in changes.items() if states['after']})
+    replaced, patch_hash = next_index(root, work, new_head, replace=replace, expected_index=expected_index,
+                                     reject_staged_sources=not force)
     directories = set()
+    backup_count = 0
     for name, states in changes.items():
         if states["before"]:
             path = plain(root, name)
@@ -479,12 +791,15 @@ def apply_update(root, work, old_head, new_head, files, changes, candidate, *, f
             if {"sha256": sha(data), "mode": stat.S_IMODE(path.stat().st_mode)} != states["before"]:
                 raise ValueError("백업 전에 업데이트 대상이 변경되었습니다: " + name)
             atomic(work / "before" / name, data, states["before"]["mode"])
+            backup_count += 1
         if states["after"]:
             for parent in PurePosixPath(name).parents:
                 if str(parent) != "." and not (root / parent).exists():
                     directories.add(str(parent))
+    print(f'[업데이트] 변경 전 파일 백업 {backup_count}/{sum(bool(s["before"]) for s in changes.values())} · 기록: {work}', file=sys.stderr, flush=True)
     token = ("Ody update " + work.name + "\n").encode()
     transaction = {"phase": "applying", "backup": str(work.relative_to(root)),
+                   "layout": layout,
                    "old_head": old_head, "new_head": new_head, "changes": changes,
                    "index_before": sha((work / "index.before").read_bytes()),
                    "index_after": sha((work / "index.after").read_bytes()),
@@ -505,14 +820,9 @@ def apply_update(root, work, old_head, new_head, files, changes, candidate, *, f
         if git(root, "rev-parse", "HEAD").decode().strip() != old_head or (
                 sha(plain(root, ".git/index").read_bytes()) != transaction["index_before"]):
             raise ValueError("준비 중 Git 상태가 변경되었습니다.")
-        if any(snapshot(root, name) != states["before"] for name, states in changes.items()):
-            raise ValueError("준비 중 업데이트 대상이 변경되었습니다.")
-        for name, states in changes.items():
-            path = plain(root, name)
-            if states["after"]:
-                atomic(path, files[name][1], files[name][0])
-            else:
-                path.unlink()
+        verify_file_plan(root, layout, phase='before')
+        apply_file_plan(root, layout, lambda name: files[name][1], last=(MANIFEST,))
+        print(f'[업데이트] 소스 적용 확인 {len(changes)}/{len(changes)}경로', file=sys.stderr, flush=True)
         git(root, "update-ref", "refs/heads/main", new_head, old_head)
         atomic(lock, (work / "index.after").read_bytes())
         os.replace(lock, root / ".git/index")
@@ -524,6 +834,7 @@ def apply_update(root, work, old_head, new_head, files, changes, candidate, *, f
     finish_install(root, transaction)
 
 
+@reporting('Ody 업데이트')
 def update(root, *, project_doc=False, ody_doc=False, force=False):
     require_repository(root)
     with update_lock(root) as state:
@@ -537,8 +848,9 @@ def update(root, *, project_doc=False, ody_doc=False, force=False):
         remote = official_remote(root, manifest["language"])
         status = installation(root)
         print("공식 배포판을 확인합니다. 선택하지 않은 문서와 프로젝트는 보존합니다.", flush=True)
-        git(root, "fetch", "--no-tags", "--no-recurse-submodules", remote,
-            "+refs/heads/main:refs/remotes/origin/main")
+        with progress('공식 원격 조회·소스 가져오기'):
+            git(root, "fetch", "--no-tags", "--no-recurse-submodules", remote,
+                "+refs/heads/main:refs/remotes/origin/main")
         new_head = git(root, "rev-parse", "refs/remotes/origin/main").decode().strip()
         git(root, "merge-base", "--is-ancestor", old_head, new_head)
         _, files = public_tree(root, new_head, manifest["language"])
@@ -553,7 +865,7 @@ def update(root, *, project_doc=False, ody_doc=False, force=False):
         if force:
             print("강제 업데이트: 기존 배포 소스의 로컬 변경을 백업한 뒤 공식 소스로 교체합니다.", flush=True)
         candidate = build_candidate(root, work, files, status, old,
-                                    rebuild=force and any(compilation_path(name) for name in changes))
+                                    rebuild=status is not None and force and bool(set(changes) & (compilation_paths(old) | compilation_paths(files))))
         # Recheck after a potentially long build; no live project is used as build input.
         if check_working(root, old, files, project_doc, ody_doc, force=force) != changes:
             raise ValueError("빌드 중 로컬 파일이 변경되어 중단했습니다.")

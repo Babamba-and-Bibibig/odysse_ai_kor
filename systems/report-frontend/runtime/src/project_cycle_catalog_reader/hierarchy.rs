@@ -52,6 +52,7 @@ pub struct FrozenStage9ReporterInput {
     stage1_through_stage8_token_intervals: Option<OperationalTokenExecutionIntervals>,
 }
 
+
 impl FrozenStage9ReporterInput {
     /// Binds one serialized reporter handoff to its selected version and exact format.
     ///
@@ -68,6 +69,12 @@ impl FrozenStage9ReporterInput {
         let expected_format = reporter_input_format_identifier(reporter_contract_version);
         let encoded: serde_json::Value = serde_json::from_str(&serialized_handoff)
             .map_err(|error| integrity(format!("Stage 9 보고 담당 입력을 해독할 수 없습니다: {error}")))?;
+        if reporter_contract_version == Stage9ReporterContractVersion::V5
+            && (encoded.pointer("/report_reentry/report_attempt").and_then(serde_json::Value::as_u64).is_none_or(|n| n == 0)
+                || encoded.pointer("/report_reentry/transition").is_none()
+                || encoded.pointer("/report_reentry/selected_verification").is_none()
+                || encoded.pointer("/report_reentry/selected_artifacts").and_then(serde_json::Value::as_array).is_none())
+        { return Err(integrity("보고 재진입 입력에 정확한 시도와 선택 정보가 없습니다")); }
         if format_identifier != expected_format
             || encoded.get("format_identifier").and_then(serde_json::Value::as_str)
                 != Some(expected_format)
@@ -144,7 +151,7 @@ impl FrozenStage9ReporterInput {
                 Stage9DeveloperPresentationReturn::Full(sequence),
             ) => return Ok(sequence),
             (
-                Stage9ReporterContractVersion::V3 | Stage9ReporterContractVersion::V4,
+                Stage9ReporterContractVersion::V3 | Stage9ReporterContractVersion::V4 | Stage9ReporterContractVersion::V5,
                 Stage9DeveloperPresentationReturn::Compact(sequence),
             ) => sequence,
             _ => return Err(integrity("보고 담당 반환이 확정된 입력 버전과 다릅니다")),
@@ -252,6 +259,7 @@ pub(super) const fn reporter_input_format_identifier(
         Stage9ReporterContractVersion::V2 => STAGE9_REPORTER_INPUT_FORMAT_V2,
         Stage9ReporterContractVersion::V3 => STAGE9_REPORTER_INPUT_FORMAT_V3,
         Stage9ReporterContractVersion::V4 => STAGE9_REPORTER_INPUT_FORMAT_V4,
+        Stage9ReporterContractVersion::V5 => "xavi.stage9-reporter-evidence.v5",
     }
 }
 
@@ -263,6 +271,7 @@ pub(super) const fn reporter_contract_version_wire_value(
         Stage9ReporterContractVersion::V2 => "v2",
         Stage9ReporterContractVersion::V3 => "v3",
         Stage9ReporterContractVersion::V4 => "v4",
+        Stage9ReporterContractVersion::V5 => "v5",
     }
 }
 
@@ -855,7 +864,7 @@ fn encode_stage9_reporter_input_inner(
             if reporter_contract_version.uses_compact_entries() {
                 compact_reporter_attempt(&mut value, index + 1);
             }
-            if reporter_contract_version == Stage9ReporterContractVersion::V4 {
+            if matches!(reporter_contract_version, Stage9ReporterContractVersion::V4 | Stage9ReporterContractVersion::V5) {
                 compact_reporter_narrative(&mut value);
             }
             value
@@ -1105,7 +1114,7 @@ fn code_change_set_json(
         changes.correction_bases().iter().map(code_correction_basis_json).collect::<Vec<_>>();
     let files = changes.files().iter().map(|file| {
         let mut value = code_change_file_json(file);
-        if changes.version() == ody_domain::project_report::StageCodeChangeVersion::V2 {
+        if matches!(changes.version(), ody_domain::project_report::StageCodeChangeVersion::V2 | ody_domain::project_report::StageCodeChangeVersion::StoredV3) {
             value["diff_unavailable_reason"] = file.diff_unavailable_reason()
                 .map(|reason| serde_json::json!({"code": reason.code().as_wire_value(), "detail": reason.detail()}))
                 .unwrap_or(serde_json::Value::Null);
@@ -1131,6 +1140,12 @@ fn code_correction_basis_json(
     use ody_domain::project_report::StageCodeCorrectionBasisV1;
 
     match basis {
+        StageCodeCorrectionBasisV1::TransitionFinding { transition_record_id, transition_order,
+            transition_payload_sha256, transition_envelope_sha256, finding_id } => serde_json::json!({
+                "kind":"transition-finding", "transition_record_id":transition_record_id,
+                "transition_order":transition_order.get(), "transition_payload_sha256":transition_payload_sha256,
+                "transition_envelope_sha256":transition_envelope_sha256, "finding_id":finding_id,
+            }),
         StageCodeCorrectionBasisV1::Stage6Finding {
             review_attempt_sequence,
             review_return_record_id,
@@ -1247,6 +1262,7 @@ fn stage8_check_matrix_json(
     };
     let outcome = match matrix.outcome() {
         Stage8CheckMatrixOutcome::Pass => "pass",
+        Stage8CheckMatrixOutcome::RequiredSetSatisfied => "required-set-satisfied",
         Stage8CheckMatrixOutcome::Fail => "fail",
         Stage8CheckMatrixOutcome::Unrun => "unrun",
     };

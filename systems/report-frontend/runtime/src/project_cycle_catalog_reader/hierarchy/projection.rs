@@ -167,12 +167,15 @@ fn project_local_stage8_acceptance(
             )
         })
         .collect::<Vec<_>>();
-    if accepted.len() > 1 {
+    if accepted.windows(2).any(|pair| !local.iter().any(|item|
+        item.record.order() > pair[0].record.order()
+            && item.record.order() < pair[1].record.order()
+            && ody_application::services::stage_transition::is_record(item.record))) {
         return Err(integrity(
             "기준점 내 한 구간에 채택된 Stage 8 판단이 여러 개 있습니다",
         ));
     }
-    let Some(accepted) = accepted.first().copied() else {
+    let Some(accepted) = accepted.last().copied() else {
         return Ok(LocalStage8Acceptance::None);
     };
     let Some(PersistedCycleAction::Judgment(action)) = accepted.record.action() else {
@@ -208,9 +211,9 @@ fn project_local_stage8_acceptance(
             judgment_order: accepted.record.order(),
         });
     };
-    if matrix.outcome() != Stage8CheckMatrixOutcome::Pass {
+    if !matrix.outcome().requirements_satisfied() {
         return Err(integrity(
-            "AcceptedForReport가 기준점 내 미통과 Stage 8 검사표와 충돌합니다",
+            "AcceptedForReport가 기준점 내 Stage 8 검사표의 비통과 결과와 충돌합니다",
         ));
     }
     Ok(LocalStage8Acceptance::Passed {
@@ -468,8 +471,8 @@ fn stage8_correction_boundary_kind(outcome: Stage8CheckMatrixOutcome) -> CycleCa
     match outcome {
         Stage8CheckMatrixOutcome::Fail => Ok(SegmentBoundaryKindV1::Failed),
         Stage8CheckMatrixOutcome::Unrun => Ok(SegmentBoundaryKindV1::InProgress),
-        Stage8CheckMatrixOutcome::Pass => Err(integrity(
-            "Stage 8 정정이 기준점 내 전체 PASS 검사표와 충돌합니다",
+        Stage8CheckMatrixOutcome::Pass | Stage8CheckMatrixOutcome::RequiredSetSatisfied => Err(integrity(
+            "Stage 8 정정이 기준점 내 검사표의 충족된 활성 요구사항과 충돌합니다",
         )),
     }
 }
@@ -1744,7 +1747,7 @@ fn validate_frozen_attempt<'a>(
         .ok_or_else(|| integrity("확정된 V2 시도에 원문 기록 집합이 없습니다"))?;
     // V4 omits observed source wrappers for delegated stages. The immutable IDs still bind to
     // the validated canonical records below; older inputs and early stages retain exact refs.
-    let compact_sources = reporter_contract_version == Stage9ReporterContractVersion::V4
+    let compact_sources = matches!(reporter_contract_version, Stage9ReporterContractVersion::V4 | Stage9ReporterContractVersion::V5)
         && stage >= 4;
     let source_evidence = attempt
         .get("source_evidence")

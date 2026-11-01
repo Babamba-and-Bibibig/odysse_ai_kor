@@ -238,7 +238,7 @@ pub(super) fn pre_with_observer(
             }
             return Err("후속 재생이 원래 호출 입력을 변경했습니다".into());
         }
-        if input_review_notice(input, &records, state)? { return Ok(None); }
+        if withdrawal::notice(input, &records, state)? || input_review_notice(input, &records, state)? { return Ok(None); }
         let pending = pending(&records, state)?;
         if pending.pre().is_none()
             && ody_application::services::runtime_recovery_service::current_execution_end(
@@ -354,7 +354,7 @@ pub(super) fn post(
         tool.call_id,
     )?;
     let Some(pending) = pending else {
-        if input_review_notice(input, &records, state)? {
+        if withdrawal::notice(input, &records, state)? || input_review_notice(input, &records, state)? {
             return Ok(CodexHookResponse::Continue.without_notice());
         }
         return Err("후속 Post에 일치하는 실제 Pre 또는 저장된 입력 검토 관측이 없습니다".into());

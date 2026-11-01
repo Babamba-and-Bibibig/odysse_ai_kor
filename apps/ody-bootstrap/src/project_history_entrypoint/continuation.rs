@@ -41,8 +41,8 @@ use super::{
 use crate::codex_hook_entrypoint::stored_source_is_formal_turn;
 
 const LEGACY_CONTINUATION_REASON: &str =
-    "이전 종료 경계 없이 다음 정식 세션에서 계속 진행이 감지됐습니다";
-const LEGACY_CONTINUATION_AUTHORITY: &str = "정식 승인 소유자 대조";
+    "continuation detected on the next formal session without a prior exit boundary";
+const LEGACY_CONTINUATION_AUTHORITY: &str = "canonical admitted-formal-owner reconciliation";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RecoveryHistoryAction {

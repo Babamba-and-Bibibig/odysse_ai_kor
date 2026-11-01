@@ -156,7 +156,8 @@ fn validate_named_publication(
         .snapshot
         .records()
         .iter()
-        .filter(|record| record.source().kind() == CanonicalSourceKind::ReportClose)
+        .filter(|record| record.source().kind() == CanonicalSourceKind::ReportClose
+            && record.source().record_id() == publication.report_close_anchor().record_id())
         .collect::<Vec<_>>();
     let [report_record] = report_records.as_slice() else {
         return Err(integrity(

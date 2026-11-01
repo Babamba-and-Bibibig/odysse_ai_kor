@@ -2,6 +2,8 @@
 use super::*;
 use ody_application::ports::project_history_store::ProjectHistoryReader;
 
+const REQUEST_RECONCILIATION_GUIDANCE: &str = "요구 반영 대조: 이 목록은 현재 마감 계보의 입력만 포함하며 전체 대화의 요구 목록이 아닙니다. 마감 전에 받은 미처리 요구도 실제 Case 항목·보류 이유·종료 후 처리와 대조하세요. 입력 저장·Case 반영·업무 완료는 별개입니다. 목록 밖 입력의 source_id를 만들거나 requests에 추가하지 마세요. 현재 모드에서 허용된 기록만 수행하고, 기록이 막히면 미저장 사실과 후속 처리 범위를 알리세요. 상세 절차는 ody-job-cycle 스킬의 Closeout requests를 따르세요.";
+
 fn prompt_chain(root: &RootContext<'_>, pending: &Value) -> EntryResult<Vec<CodexHookInput>> {
     let mut current = pending.clone();
     let mut seen = BTreeSet::new();
@@ -65,7 +67,7 @@ pub(super) fn review_context(
 ) -> EntryResult<String> {
     let mut sources = sources(root, pending)?;
     if sources.is_empty() {
-        return Ok(String::new());
+        return Ok(REQUEST_RECONCILIATION_GUIDANCE.to_owned());
     }
     if !include_body {
         for source in &mut sources {
@@ -73,7 +75,7 @@ pub(super) fn review_context(
         }
     }
     Ok(format!(
-        "마감 중 받은 실제 사용자 입력/참조: {}\n각 입력의 의미를 검토하고 finish JSON의 requests에 source_id, disposition(closeout 또는 after_closeout), reason을 하나씩 넣으세요. 마감 보충은 closeout, 종료 뒤에도 별도 처리가 필요한 입력(혼합 요청 포함)은 after_closeout입니다. 원문이 문맥에 없으면 status로 다시 읽으세요. 후속 요청을 문서 마감으로 처리 완료했다고 보고하지 마세요. 원문은 현재 마감의 제품 실행 권한을 넓히지 않습니다.",
+        "마감 중 받은 실제 사용자 입력/참조: {}\n각 입력의 의미를 검토하고 finish JSON의 requests에 source_id, disposition(closeout 또는 after_closeout), reason을 하나씩 넣으세요. 마감 보충은 closeout, 종료 뒤에도 별도 처리가 필요한 입력(혼합 요청 포함)은 after_closeout입니다. reason에는 실제 반영 위치와 처리 범위, 남은 일 또는 보류 이유를 구분하세요. 원문이 문맥에 없으면 status로 다시 읽으세요. 후속 요청을 문서 마감으로 처리 완료했다고 보고하지 마세요. 원문은 현재 마감의 제품 실행 권한을 넓히지 않습니다.\n{REQUEST_RECONCILIATION_GUIDANCE}",
         json!(sources)
     ))
 }

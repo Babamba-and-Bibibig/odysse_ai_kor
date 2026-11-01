@@ -99,12 +99,12 @@ pub fn project_recovery_status(
 /// # Errors
 /// Rejects legacy caller text, another stage, or an invalid correction-source/allowed-bases envelope.
 pub fn preserved_stage7_work_input(injected: &CompleteDelegatedInjection) -> RecoveryResult<&str> {
-    if !injected.declares_stage7_work_input_v1() {
-        return Err(RecoveryError("Stage 7 생성 재시도에 원래 엄격한 작업 입력이 없습니다"));
+    if !injected.declares_stage7_work_input_v1() && !injected.stage_work_input().starts_with("XAVI_STAGE7_WORK_INPUT_V2\n") {
+        return Err(RecoveryError("Stage 7 생성 재시도에 원래의 엄격한 작업 입력이 없습니다"));
     }
-    super::stage_report_evidence_decoder::decode_stage7_work_input_v1(injected.stage_work_input())
+    super::stage_report_evidence_decoder::decode_stage7_work_input(injected.stage_work_input())
         .map_err(|_| {
-            RecoveryError("Stage 7 생성 재시도의 정정 권한 형식이 잘못됐습니다")
+            RecoveryError("Stage 7 생성 재시도의 정정 권한 근거 형식이 잘못되었습니다")
         })?;
     Ok(injected.stage_work_input())
 }

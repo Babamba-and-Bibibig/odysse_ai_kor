@@ -83,9 +83,9 @@ fn decode_stage_code_change_set(
     source_reference: ReportEvidenceReference,
     version: StageCodeChangeVersion,
 ) -> Result<StageCodeChangeSetV1, StageReportEvidenceDecodeError> {
-    if version == StageCodeChangeVersion::V3 {
+    if matches!(version, StageCodeChangeVersion::V3 | StageCodeChangeVersion::V4) {
         return malformed(StageReportEvidenceKind::CodeChange,
-            "참조형 코드 근거는 inline JSON이 아니라 정식 기록에서 해석해야 합니다");
+            "참조 코드 근거에는 인라인 JSON이 아닌 정식 근거 해석이 필요합니다");
     }
     let json = exact_structured_body(
         exact_payload,
@@ -203,10 +203,23 @@ pub struct ResolvedStage7CorrectionSourceV1 {
 }
 
 impl ResolvedStage7CorrectionSourceV1 {
+    /// Selects real late findings without impersonating a Stage 6 or Stage 8 return.
+    pub fn from_transition(
+        reference: super::stage_transition::SourceRef,
+        finding_ids: Vec<String>,
+    ) -> Result<Self, StageReportEvidenceDecodeError> {
+        Self::from_wire(Stage7CorrectionSourceWire::TransitionFindings { reference, finding_ids })
+    }
+
+    /// Whether the authority requires the new, explicitly versioned envelope.
+    pub fn is_transition(&self) -> bool {
+        matches!(self.wire, Stage7CorrectionSourceWire::TransitionFindings { .. })
+    }
     /// Exact accepted return whose findings or failed checks motivate this correction.
     #[must_use]
     pub fn return_record_id(&self) -> &str {
         match &self.wire {
+            Stage7CorrectionSourceWire::TransitionFindings { reference, .. } => &reference.record_id,
             Stage7CorrectionSourceWire::Stage6Review { return_record_id, .. }
             | Stage7CorrectionSourceWire::Stage8Verification { return_record_id, .. } => return_record_id,
         }
@@ -262,6 +275,11 @@ impl ResolvedStage7CorrectionSourceV1 {
     pub fn code_change_bases_json(&self) -> Result<serde_json::Value, StageReportEvidenceDecodeError> {
         use StageCodeCorrectionBasisV1::*;
         Ok(serde_json::Value::Array(self.allowed_bases()?.iter().map(|basis| match basis {
+            TransitionFinding { transition_record_id, transition_order, transition_payload_sha256,
+                transition_envelope_sha256, finding_id } => serde_json::json!({
+                "kind":"transition-finding", "transition_record_id":transition_record_id,
+                "transition_order":transition_order.get(), "transition_payload_sha256":transition_payload_sha256,
+                "transition_envelope_sha256":transition_envelope_sha256, "finding_id":finding_id}),
             Stage6Finding { review_attempt_sequence, review_return_record_id, finding_id } => serde_json::json!({
                 "kind":"stage6-finding", "review_attempt_sequence":review_attempt_sequence.get(),
                 "review_return_record_id":review_return_record_id, "finding_id":finding_id}),
@@ -278,6 +296,19 @@ impl ResolvedStage7CorrectionSourceV1 {
         &self,
     ) -> Result<Vec<StageCodeCorrectionBasisV1>, StageReportEvidenceDecodeError> {
         let bases = match &self.wire {
+            Stage7CorrectionSourceWire::TransitionFindings { reference, finding_ids } => {
+                if finding_ids.is_empty() || finding_ids.iter().enumerate().any(|(i, id)|
+                    id.trim().is_empty() || finding_ids[..i].contains(id))
+                {
+                    return malformed(StageReportEvidenceKind::Stage7WorkInput, "전환 지적은 비어 있지 않고 서로 중복되지 않아야 합니다");
+                }
+                let order = nonzero(StageReportEvidenceKind::Stage7WorkInput, "transition_order", reference.order)?;
+                finding_ids.iter().map(|id| StageCodeCorrectionBasisV1::TransitionFinding {
+                    transition_record_id: reference.record_id.clone(), transition_order: order,
+                    transition_payload_sha256: reference.payload_sha256.clone(),
+                    transition_envelope_sha256: reference.envelope_sha256.clone(), finding_id: id.clone(),
+                }).collect()
+            }
             Stage7CorrectionSourceWire::Stage6Review {
                 attempt_sequence,
                 return_record_id,
@@ -392,14 +423,15 @@ pub fn stage7_work_input_for_new_reservation(
     }
     correction_source.allowed_bases()?;
     let wire = Stage7WorkInputWire {
-        schema: STAGE7_WORK_INPUT_SCHEMA_V1.to_owned(),
+        schema: if correction_source.is_transition() { "xavi.stage7-work-input.v2" } else { STAGE7_WORK_INPUT_SCHEMA_V1 }.to_owned(),
         caller_stage_work_input: caller_stage_work_input.to_owned(),
         correction_source: correction_source.wire.clone(),
     };
     let json = serde_json::to_string(&wire).map_err(|error| {
         domain_error(StageReportEvidenceKind::Stage7WorkInput, error)
     })?;
-    Ok(format!("{STAGE7_WORK_INPUT_V1}\n{json}"))
+    let header = if correction_source.is_transition() { "XAVI_STAGE7_WORK_INPUT_V2" } else { STAGE7_WORK_INPUT_V1 };
+    Ok(format!("{header}\n{json}"))
 }
 
 /// Decodes one strict Stage 7 work-input envelope without accepting outer prose or trailing bytes.
@@ -410,13 +442,26 @@ pub fn stage7_work_input_for_new_reservation(
 pub fn decode_stage7_work_input_v1(
     exact_work_input: &str,
 ) -> Result<Stage7WorkInputV1, StageReportEvidenceDecodeError> {
+    decode_stage7_work_input_version(exact_work_input, false)
+}
+
+/// Selects the new codec only by its explicit header; V1 remains strict.
+pub fn decode_stage7_work_input(
+    exact_work_input: &str,
+) -> Result<Stage7WorkInputV1, StageReportEvidenceDecodeError> {
+    decode_stage7_work_input_version(exact_work_input, exact_work_input.starts_with("XAVI_STAGE7_WORK_INPUT_V2\n"))
+}
+
+fn decode_stage7_work_input_version(
+    exact_work_input: &str, transition: bool,
+) -> Result<Stage7WorkInputV1, StageReportEvidenceDecodeError> {
     let Some((header, json)) = split_once_lf(exact_work_input.as_bytes()) else {
         return Err(StageReportEvidenceDecodeError::Missing {
             kind: StageReportEvidenceKind::Stage7WorkInput,
             detail: "Stage 7 헤더 또는 LF".to_owned(),
         });
     };
-    if header != STAGE7_WORK_INPUT_V1.as_bytes() {
+    if header != if transition { b"XAVI_STAGE7_WORK_INPUT_V2" } else { STAGE7_WORK_INPUT_V1.as_bytes() } {
         return malformed(
             StageReportEvidenceKind::Stage7WorkInput,
             "Stage 7 작업 입력 헤더 불일치",
@@ -426,7 +471,8 @@ pub fn decode_stage7_work_input_v1(
         json,
         StageReportEvidenceKind::Stage7WorkInput,
     )?;
-    if wire.schema != STAGE7_WORK_INPUT_SCHEMA_V1 {
+    if wire.schema != if transition { "xavi.stage7-work-input.v2" } else { STAGE7_WORK_INPUT_SCHEMA_V1 }
+        || transition != matches!(wire.correction_source, Stage7CorrectionSourceWire::TransitionFindings { .. }) {
         return malformed(
             StageReportEvidenceKind::Stage7WorkInput,
             "Stage 7 작업 입력 스키마 식별자 불일치",
@@ -437,7 +483,7 @@ pub fn decode_stage7_work_input_v1(
     {
         return malformed(
             StageReportEvidenceKind::Stage7WorkInput,
-            "caller_stage_work_input은 NUL 없는 정확하고 비어 있지 않은 텍스트여야 합니다",
+            "caller_stage_work_input은 NUL이 없고 공백뿐이지 않은 정확한 텍스트여야 합니다",
         );
     }
     Ok(Stage7WorkInputV1 {
@@ -539,6 +585,11 @@ enum UnavailableReasonCodeWire {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", deny_unknown_fields)]
 enum CorrectionBasisWire {
+    #[serde(rename = "transition-finding")]
+    TransitionFinding {
+        transition_record_id: String, transition_order: u64,
+        transition_payload_sha256: String, transition_envelope_sha256: String, finding_id: String,
+    },
     #[serde(rename = "stage6-finding")]
     Stage6Finding {
         review_attempt_sequence: u64,
@@ -666,6 +717,8 @@ struct Stage7WorkInputWire {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(tag = "kind", deny_unknown_fields)]
 enum Stage7CorrectionSourceWire {
+    #[serde(rename = "transition-findings")]
+    TransitionFindings { reference: super::stage_transition::SourceRef, finding_ids: Vec<String> },
     #[serde(rename = "stage6-review")]
     Stage6Review {
         attempt_sequence: u64,
@@ -738,6 +791,14 @@ fn correction_basis_from_wire(
     wire: CorrectionBasisWire,
 ) -> Result<StageCodeCorrectionBasisV1, StageReportEvidenceDecodeError> {
     let result = match wire {
+        CorrectionBasisWire::TransitionFinding {
+            transition_record_id, transition_order, transition_payload_sha256,
+            transition_envelope_sha256, finding_id,
+        } => Ok(StageCodeCorrectionBasisV1::TransitionFinding {
+            transition_record_id,
+            transition_order: nonzero(StageReportEvidenceKind::CodeChange, "transition_order", transition_order)?,
+            transition_payload_sha256, transition_envelope_sha256, finding_id,
+        }),
         CorrectionBasisWire::Stage6Finding {
             review_attempt_sequence,
             review_return_record_id,

@@ -210,7 +210,8 @@ pub(crate) fn validate_report_close_source(
     {
         return Err(CloseStreamValidationError::InvalidCloseSource);
     }
-    if prefix.iter().any(|record| record.source().kind() == CanonicalSourceKind::ReportClose) {
+    if prefix.iter().skip(super::stage_transition::report_epoch_start(prefix))
+        .any(|record| record.source().kind() == CanonicalSourceKind::ReportClose) {
         return Err(CloseStreamValidationError::DuplicateClosePhase);
     }
     let audited = record_ids(prefix);
@@ -469,7 +470,8 @@ pub(crate) fn validate_presentation_source(
     {
         return Err(CloseStreamValidationError::InvalidPresentationSource);
     }
-    if prefix.iter().any(|record| record.source().kind() == CanonicalSourceKind::ReportPresentation)
+    if prefix.iter().skip(super::stage_transition::report_epoch_start(prefix))
+        .any(|record| record.source().kind() == CanonicalSourceKind::ReportPresentation)
     {
         return Err(CloseStreamValidationError::DuplicatePresentation);
     }
@@ -647,6 +649,7 @@ pub(crate) fn validate_final_source(
     } else {
         let presentation_count = prefix
             .iter()
+            .skip(super::stage_transition::report_epoch_start(prefix))
             .filter(|record| record.source().kind() == CanonicalSourceKind::ReportPresentation)
             .count();
         match presentation_count {
@@ -688,6 +691,7 @@ fn validate_final_presentation(
     let positions = prefix
         .iter()
         .enumerate()
+        .skip(super::stage_transition::report_epoch_start(prefix))
         .filter(|(_, record)| record.source().kind() == CanonicalSourceKind::ReportPresentation)
         .map(|(position, _)| position)
         .collect::<Vec<_>>();
@@ -890,7 +894,8 @@ fn canonical_anchor(
 fn unique_report_close_position(
     records: &[StoredCanonicalSource],
 ) -> CloseStreamValidationResult<usize> {
-    let mut positions = records.iter().enumerate().filter_map(|(position, record)| {
+    let mut positions = records.iter().enumerate()
+        .skip(super::stage_transition::report_epoch_start(records)).filter_map(|(position, record)| {
         (record.source().kind() == CanonicalSourceKind::ReportClose).then_some(position)
     });
     let position =
@@ -964,7 +969,7 @@ fn validate_intervening_control_rows(
             | PersistedControlKind::PreCompact
             | PersistedControlKind::PostCompact
             | PersistedControlKind::PostJudgmentRecovery => {}
-            PersistedControlKind::VerificationInputReview | PersistedControlKind::VerificationExecution | PersistedControlKind::CodeChangeEvidence
+            PersistedControlKind::DelegatedRestriction | PersistedControlKind::VerificationInputReview | PersistedControlKind::VerificationExecution | PersistedControlKind::CodeChangeEvidence
             | PersistedControlKind::CycleAuthority | PersistedControlKind::Interruption => {
                 return Err(CloseStreamValidationError::InvalidInterveningControl);
             }

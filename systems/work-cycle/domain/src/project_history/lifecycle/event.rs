@@ -31,6 +31,8 @@ pub enum LifecycleEventKindV1 {
     LogicalCycleTerminalPrepared = 7,
     /// Binds exact automatic Stop evidence.
     LogicalCycleTerminalBound = 8,
+    /// Reopens published work from an exact canonical reviewed transition.
+    ReportRevisionOpened = 9,
 }
 
 impl LifecycleEventKindV1 {
@@ -42,6 +44,7 @@ impl LifecycleEventKindV1 {
 
     fn from_code(code: u16) -> Result<Self, ProjectHistoryLifecycleError> {
         match code {
+            9 => Ok(Self::ReportRevisionOpened),
             2 => Ok(Self::FormalSessionObserved),
             3 => Ok(Self::LogicalCycleOpened),
             4 => Ok(Self::CycleSegmentPausedIncomplete),
@@ -56,6 +59,7 @@ impl LifecycleEventKindV1 {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum MutationV1 {
+    Reopen { logical_cycle_id: String, segment_id: String, publication_id: String, transition: CanonicalAnchorV1 },
     ObserveSession { runtime_session_id: String, project_session_sequence: u64 },
     OpenCycle { logical_cycle_id: String, segment_id: String, entry_anchor: CanonicalAnchorV1 },
     Pause(SegmentPauseV1),
@@ -68,6 +72,7 @@ pub(super) enum MutationV1 {
 impl MutationV1 {
     pub(super) const fn kind(&self) -> LifecycleEventKindV1 {
         match self {
+            Self::Reopen { .. } => LifecycleEventKindV1::ReportRevisionOpened,
             Self::ObserveSession { .. } => LifecycleEventKindV1::FormalSessionObserved,
             Self::OpenCycle { .. } => LifecycleEventKindV1::LogicalCycleOpened,
             Self::Pause(_) => LifecycleEventKindV1::CycleSegmentPausedIncomplete,
@@ -80,6 +85,7 @@ impl MutationV1 {
 
     pub(super) fn scope(&self) -> (Option<&str>, Option<&str>) {
         match self {
+            Self::Reopen { logical_cycle_id, segment_id, .. } => (Some(logical_cycle_id), Some(segment_id)),
             Self::ObserveSession { .. } => (None, None),
             Self::OpenCycle { logical_cycle_id, segment_id, .. } => {
                 (Some(logical_cycle_id), Some(segment_id))
@@ -100,6 +106,9 @@ impl MutationV1 {
 
     fn identity_boundary(&self) -> Vec<u8> {
         match self {
+            Self::Reopen { logical_cycle_id, transition, .. } => encode_fields(&[
+                logical_cycle_id.as_bytes(), transition.record_id().as_bytes(),
+            ]),
             Self::ObserveSession { runtime_session_id, .. } => {
                 encode_fields(&[runtime_session_id.as_bytes()])
             }
@@ -132,6 +141,9 @@ impl MutationV1 {
 
     pub(super) fn payload(&self) -> Vec<u8> {
         match self {
+            Self::Reopen { logical_cycle_id, segment_id, publication_id, transition } => encode_fields(&[
+                logical_cycle_id.as_bytes(), segment_id.as_bytes(), publication_id.as_bytes(), &transition.encode(),
+            ]),
             Self::ObserveSession { runtime_session_id, project_session_sequence } => {
                 encode_fields(&[
                     runtime_session_id.as_bytes(),
@@ -162,6 +174,17 @@ impl MutationV1 {
         bytes: &[u8],
     ) -> Result<Self, ProjectHistoryLifecycleError> {
         match kind {
+            LifecycleEventKindV1::ReportRevisionOpened => {
+                let mut reader = FieldReader::new(bytes);
+                let value = Self::Reopen {
+                    logical_cycle_id: decode_text("logical_cycle_id", reader.field(1)?)?,
+                    segment_id: decode_text("segment_id", reader.field(2)?)?,
+                    publication_id: decode_text("publication_id", reader.field(3)?)?,
+                    transition: CanonicalAnchorV1::decode(reader.field(4)?)?,
+                };
+                reader.finish()?;
+                Ok(value)
+            }
             LifecycleEventKindV1::FormalSessionObserved => {
                 let mut reader = FieldReader::new(bytes);
                 let value = Self::ObserveSession {
@@ -237,6 +260,10 @@ pub struct LifecycleEventV1 {
 }
 
 impl LifecycleEventV1 {
+    /// Exact transition that reopened an immutable publication.
+    pub fn report_revision_anchor(&self) -> Option<&CanonicalAnchorV1> {
+        match &self.mutation { MutationV1::Reopen { transition, .. } => Some(transition), _ => None }
+    }
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         project_id: &str,

@@ -316,6 +316,7 @@ fn token_judgment_wire(judgment: JudgmentKind) -> Result<&'static str, fmt::Erro
         JudgmentKind::FailureTerminated => "failure-terminated",
         JudgmentKind::VerificationCorrectionRequired => "verification-correction-required",
         JudgmentKind::VerificationPlanRevisionRequired => "verification-plan-revision-required",
+        JudgmentKind::StageTransitionReviewed => "stage-transition-reviewed",
         _ => return Err(fmt::Error),
     };
     Ok(value)
@@ -1856,7 +1857,7 @@ fn write_code_changes(output: &mut String, changes: &StageCodeChangeSetV1) -> fm
             Some(hash) => output.push_str(&json_string(hash.as_str())),
             None => output.push_str("null"),
         }
-        if changes.version() == ody_domain::project_report::StageCodeChangeVersion::V2 {
+        if matches!(changes.version(), ody_domain::project_report::StageCodeChangeVersion::V2 | ody_domain::project_report::StageCodeChangeVersion::StoredV3) {
             output.push_str(",\"diff_unavailable_reason\":");
             match file.diff_unavailable_reason() {
                 Some(reason) => write!(output, "{{\"code\":{},\"detail\":{}}}",
@@ -1902,6 +1903,11 @@ fn write_code_correction_basis(
     basis: &StageCodeCorrectionBasisV1,
 ) -> fmt::Result {
     match basis {
+        StageCodeCorrectionBasisV1::TransitionFinding { transition_record_id, transition_order,
+            transition_payload_sha256, transition_envelope_sha256, finding_id } => write!(output,
+            "{{\"kind\":\"transition-finding\",\"transition_record_id\":{},\"transition_order\":{},\"transition_payload_sha256\":{},\"transition_envelope_sha256\":{},\"finding_id\":{}}}",
+            json_string(transition_record_id), transition_order, json_string(transition_payload_sha256),
+            json_string(transition_envelope_sha256), json_string(finding_id)),
         StageCodeCorrectionBasisV1::Stage6Finding {
             review_attempt_sequence,
             review_return_record_id,
@@ -2127,9 +2133,11 @@ fn judgment_kind_code(kind: JudgmentKind) -> Result<&'static str, fmt::Error> {
         JudgmentKind::VerificationPlanRevisionRequired => {
             Ok("verification-plan-revision-required")
         }
+        JudgmentKind::StageTransitionReviewed => Ok("stage-transition-reviewed"),
         _ => Err(fmt::Error),
     }
 }
+
 
 fn write_next_decision(output: &mut String, next: NextDecision) -> fmt::Result {
     match next {
@@ -2255,6 +2263,7 @@ const fn presentation_status_code(
 const fn matrix_outcome_code(outcome: Stage8CheckMatrixOutcome) -> &'static str {
     match outcome {
         Stage8CheckMatrixOutcome::Pass => "pass",
+        Stage8CheckMatrixOutcome::RequiredSetSatisfied => "required-set-satisfied",
         Stage8CheckMatrixOutcome::Fail => "fail",
         Stage8CheckMatrixOutcome::Unrun => "unrun",
     }

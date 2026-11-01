@@ -551,7 +551,7 @@ pub(crate) fn would_replace_actual_failure(
     let Ok(before) = injection.decode_stage8_check_matrix_return(previous) else { return false };
     if before.outcome() != Stage8CheckMatrixOutcome::Fail { return false; }
     let Ok(after) = injection.decode_stage8_check_matrix_return(incoming) else { return false };
-    if after.outcome() == Stage8CheckMatrixOutcome::Pass { return true; }
+    if after.outcome().requirements_satisfied() { return true; }
     if !injection.declares_selective_verification_contract() { return false; }
     use ody_domain::canonical_delegation::Stage8CheckState;
     before.rows().iter().any(|old| {

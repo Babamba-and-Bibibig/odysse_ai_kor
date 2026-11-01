@@ -409,11 +409,17 @@ pub(super) fn observe_in_snapshot(
             },
         );
     if connected {
+        let withdrawal_guidance = if snapshot.state().attempt().is_some_and(|attempt| (4..=9).contains(&attempt.stage().number())) {
+            current_hook_executable().ok().map(|executable| format!(
+                "\n사용자가 명시적으로 실행·GUI·권한 요청·편집 권한을 철회한 경우, 먼저 다음 읽기 argv로 실제 입력·현재 담당을 확인하고 delegation restriction의 공식 기록 argv에 철회 범위와 근거를 제출하세요: {}. 같은 담당의 통지/중단은 저장 결과가 제공한 대상만 사용하며 원래 실행·실제 반환을 보존합니다. 일반 질문을 철회로 추정하지 마세요.",
+                json!([executable, "delegation", "restriction", "--repo-root", root.bootstrap_root])
+            )).unwrap_or_default()
+        } else { String::new() };
         let recovery = recover_returns::after_user_input(input, context.database_path(), root)
             .unwrap_or_else(|error| Some(format!("보충 입력 뒤 담당 상태 확인 실패: {error}; 기존 근거와 승인 범위는 유지됩니다")))
             .unwrap_or_default();
         Ok(CodexHookResponse::AddUserPromptContext {
-            context: format!("Ody 보충 입력이 현재 정식 턴에 연결됐습니다. 단계와 기존 승인·담당은 유지되며, 제품 실행은 현재 담당에게만 허용됩니다. 입력 연결은 담당 시작·검사 실행·반환 검토 완료를 뜻하지 않습니다. 저장된 반환과 실행 효과를 먼저 확인하고, 연결 전 상태 스냅샷의 명령을 재사용하지 말고 다음 제어 실행 전에 기존 상태 조회로 최신 head와 argv를 확인하세요.\n{recovery}"),
+            context: format!("Ody 보충 입력이 현재 정식 턴에 연결됐습니다. 단계와 기존 승인·담당은 유지되며, 제품 실행은 현재 담당에게만 허용됩니다. 입력 연결은 담당 시작·검사 실행·반환 검토 완료를 뜻하지 않습니다. 저장된 반환과 실행 효과를 먼저 확인하고, 연결 전 상태 스냅샷의 명령을 재사용하지 말고 다음 제어 실행 전에 기존 상태 조회로 최신 head와 argv를 확인하세요.\n{recovery}{withdrawal_guidance}"),
         })
     } else {
         Ok(CodexHookResponse::AddUserPromptContext {

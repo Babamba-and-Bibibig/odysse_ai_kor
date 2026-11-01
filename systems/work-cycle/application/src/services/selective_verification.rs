@@ -13,7 +13,7 @@ use ody_domain::canonical_recovery::runtime::{CompletedReturnSource, RuntimeReco
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-/// Program-captured inputs and execution receipts for the explicitly selected v2 contract.
+/// Program-captured inputs and execution receipts for explicitly selected managed contracts.
 pub mod managed;
 pub mod result;
 pub(crate) mod validation_context;
@@ -28,7 +28,7 @@ const PLAN_SCHEMA: &str = "ody.stage8-work-plan.v1";
 const RESULT_SCHEMA: &str = "ody.stage8-execution.v1";
 
 /// Current root input guidance, shared by dispatch and next-operation.
-pub const INPUT_GUIDANCE: &str = "현재 과제와 전체 필수 검사 목록으로 새 ody.stage8-work-request.v2를 작성하세요; caller 해시나 복사한 저장 계획을 제출하지 마세요. current_task에 선행 산출물·담당 역할/단계·완료 근거·호스트 요구사항을 명시하세요. verification prepare는 입력을 캡처하고 dispatch_preflight/definition_locked_by를 보고하지만 실행 권한이나 호스트 권한을 부여하지 않으며 dispatch는 입력을 다시 캡처합니다. 준비 누락은 루트 검토와 Stage 7 교정을 위한 UNRUN이며 FAIL을 만들어내지 마세요. v2가 선택되면 legacy/자유형 입력으로 대체할 수 없습니다; 담당의 Pre는 검사 실행 전에도 정의를 고정할 수 있습니다. 준비 교정에서는 그 정의를 보존하세요; 실제 변경에는 Stage 2로 가는 허용 가능한 verification-plan-revision-required 판단과 새 Stage 3 승인이 필요합니다. 예약을 재시작하지 말고 원래 미해결 실행을 조회하세요. 실제 반환을 판단하기 전에 원래 할당의 verification review-inputs로 새 입력을 검토하세요. 요청 스키마는 ody_doc/verification-reuse.md를 따르며 실행·입력 검토 대기·최종 봉인 규칙은 담당의 Test starter와 주입된 argv를 따르세요.";
+pub const INPUT_GUIDANCE: &str = "새 ody.stage8-work-request.v2를 작성하세요. 현재 작업과 전체 필수 검사 목록을 바탕으로 작성하고 호출자 해시나 복사한 저장 계획을 제출하지 마세요. current_task에는 선행 필수 산출물·책임 역할/단계·완료 근거·검사별 호스트 요구사항, 적용되는 권한 근거 또는 미확인 사항, 명시적인 사용자 제외와 그 출처를 식별하세요. OS 동의·호스트 샌드박스 권한·실제 테스트 의존성을 구분하세요. 이전 주입의 성공은 현재 권한이 아닙니다. 권한은 정확한 현재 호출을 포괄하는 경우에만 재사용하세요. 명시적 제외를 실제 명령 분기와 대응시키세요. 잠긴 정의에는 설명문만으로 누락시키는 방식이 아니라 저장된 개정이 필요합니다. 포함된 효과 중 아직 승인되지 않은 것에 대해서만 권한을 요청하세요. verification prepare는 입력을 캡처하고 dispatch_preflight/definition_locked_by를 보고합니다. 실행 권한이나 호스트 권한을 부여하지 않으며 dispatch에서 입력을 다시 캡처합니다. 준비 누락은 루트 검토와 Stage 7 정정을 위한 UNRUN이며 조작한 FAIL이 아닙니다. v2를 선택한 뒤에는 기존 형식/자유 형식으로 대체할 수 없습니다. 담당의 Pre가 검사 실행 전에 정의를 잠글 수 있습니다. 준비 정정을 위해 그 정의를 보존하세요. 좁은 범위의 명령/준비 변경 또는 명시적 사용자 제외에는 verification_revision을 포함한 검토된 cycle transition을 사용한 뒤 해당 전환을 참조하는 새 v3 요청을 사용하세요. 새로운 목표·아키텍처·수용 조건에는 Stage 2와 새 Stage 3 승인이 필요합니다. 예약을 재시작하지 말고 원래 미확정 실행을 조사하세요. 실제 반환을 판단하기 전에 원래 배정의 verification review-inputs로 새 입력을 검토하세요. 요청 스키마는 ody_doc/verification-reuse.md를 참조하세요. 실행·입력 검토 대기·최종 봉인 규칙은 담당의 Test starter와 주입된 argv가 정합니다.";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -137,8 +137,12 @@ struct Execution {
 
 fn decode(text: &str) -> Result<Option<Work>> {
     let Ok(value) = serde_json::from_str::<Value>(text) else { return Ok(None) };
-    if !matches!(value.get("schema").and_then(Value::as_str), Some(REQUEST_SCHEMA | PLAN_SCHEMA | managed::REQUEST_SCHEMA | managed::PLAN_SCHEMA)) {
+    if !matches!(value.get("schema").and_then(Value::as_str), Some(REQUEST_SCHEMA | PLAN_SCHEMA | managed::REQUEST_SCHEMA | managed::PLAN_SCHEMA | managed::REVISION_REQUEST_SCHEMA | managed::REVISION_PLAN_SCHEMA)) {
         return Ok(None);
+    }
+    if !matches!(value["schema"].as_str(), Some(managed::REVISION_REQUEST_SCHEMA | managed::REVISION_PLAN_SCHEMA)) {
+        require(value["managed"].get("definition_revision").is_none(),
+            "기존 형식 계획에는 정의 개정 필드를 포함할 수 없습니다")?;
     }
     // Decode from the original bytes so duplicate keys are errors, not last-value-wins.
     serde_json::from_str(text)
@@ -149,7 +153,7 @@ fn decode(text: &str) -> Result<Option<Work>> {
 /// Selects the explicit version without interpreting arbitrary caller JSON as a new contract.
 pub fn is_declared(text: &str) -> bool {
     serde_json::from_str::<Value>(text).ok().is_some_and(|v| {
-        matches!(v.get("schema").and_then(Value::as_str), Some(REQUEST_SCHEMA | PLAN_SCHEMA | managed::REQUEST_SCHEMA | managed::PLAN_SCHEMA))
+        matches!(v.get("schema").and_then(Value::as_str), Some(REQUEST_SCHEMA | PLAN_SCHEMA | managed::REQUEST_SCHEMA | managed::PLAN_SCHEMA | managed::REVISION_REQUEST_SCHEMA | managed::REVISION_PLAN_SCHEMA))
     })
 }
 
@@ -257,8 +261,8 @@ fn plan(injection: &CompleteDelegatedInjection) -> Result<Option<Work>> {
     let work = decode(injection.stage_work_input())?
         .ok_or("선택 검증 계약에 현재 작업 계획이 없습니다")?;
     require(
-        matches!(work.schema.as_str(), PLAN_SCHEMA | managed::PLAN_SCHEMA) && work.binding.is_some(),
-        "선택 검증 계약에는 결속된 작업 계획이 필요합니다",
+        matches!(work.schema.as_str(), PLAN_SCHEMA | managed::PLAN_SCHEMA | managed::REVISION_PLAN_SCHEMA) && work.binding.is_some(),
+        "선택적 검증 계약에는 결속된 작업 계획이 필요합니다",
     )?;
     shape(&work)?;
     Ok(Some(work))
@@ -304,11 +308,14 @@ fn return_injection(
 }
 
 fn changes(records: &[StoredCanonicalSource], after: u64) -> Vec<String> {
+    let context = ValidationContext::new(records);
     records
         .iter()
         .filter(|r| {
             r.order().get() > after
                 && (super::code_change_evidence::is_record(r)
+                    || (super::stage_transition::is_record(r)
+                        && context.transition(r).is_ok_and(|t| t.verification_revision.is_some()))
                     || matches!(
                         r.source().kind(),
                         CanonicalSourceKind::UserBoundary
@@ -400,7 +407,8 @@ fn validate_selection(work: &Work, records: &[StoredCanonicalSource]) -> Result<
     // Once execution may have started, keep the entire required set under this approval.
     // An unexecuted instruction still permits the existing, authorized Revise path.
     for record in
-        records.iter().rev().filter(|r| r.source().kind() == CanonicalSourceKind::InjectionBundle)
+        records.iter().rev().filter(|r| r.source().kind() == CanonicalSourceKind::InjectionBundle
+            && work.managed.as_ref().is_none_or(|m| m.definition_revision.is_none()))
     {
         let injection = context.instruction(record)
             .map_err(|e| e.to_string())?;
@@ -418,7 +426,7 @@ fn validate_selection(work: &Work, records: &[StoredCanonicalSource]) -> Result<
             require(
                 work.checks.iter().map(|c| &c.id).collect::<BTreeSet<_>>()
                     == previous.checks.iter().map(|c| &c.id).collect(),
-                "재시도가 같은 승인 아래의 전체 필수 검사 목록을 변경했습니다",
+                "재시도가 같은 승인하에서 전체 필수 검사 목록을 변경했습니다",
             )?;
             break;
         }
@@ -448,6 +456,7 @@ fn validate_adoption_checks(checks: &[Check], records: &[StoredCanonicalSource])
             "PASS 재사용이 싸이클 또는 승인 범위를 벗어납니다",
         )?;
         let original = context.plan(&injection)?.ok_or("과거 PASS에 검사별 입력 계약이 없습니다. 보존하되 자동 채택하지 마세요")?;
+        managed::revision::validate_continuity(check, &original, records, origin.order().get())?;
         let matrix = context
             .matrix(&injection, origin.source().payload())
             .map_err(|e| e.to_string())?;
@@ -520,11 +529,11 @@ fn validate_adoption_checks(checks: &[Check], records: &[StoredCanonicalSource])
 pub fn preflight(text: &str, records: &[StoredCanonicalSource]) -> Result<()> {
     let _context = ValidationContext::new(records);
     require(!managed::selected(records) || managed::is_managed(text),
-        "이 싸이클은 관리형 검증을 선택했습니다; v2 계약을 제출하세요")?;
+        "이 작업싸이클은 관리형 검증을 선택했습니다. v2 또는 현재 저장 개정의 v3 계약을 제출하세요")?;
     if let Some(work) = decode(text)? {
         require(
-            matches!(work.schema.as_str(), REQUEST_SCHEMA | managed::REQUEST_SCHEMA) && work.binding.is_none(),
-            "요청을 새로 작성하세요. 이전에 결속된 계획을 제출하지 마세요",
+            matches!(work.schema.as_str(), REQUEST_SCHEMA | managed::REQUEST_SCHEMA | managed::REVISION_REQUEST_SCHEMA) && work.binding.is_none(),
+            "새 요청을 작성하세요. 이전에 결속된 계획을 제출하지 마세요",
         )?;
         validate_selection(&work, records)?;
     }
@@ -546,7 +555,9 @@ pub fn prepare(
         "선택 검증에는 Stage 8이 필요합니다",
     )?;
     let cutoff = records.last().ok_or("지시 발행에 정식 기준점이 없습니다")?;
-    work.schema = if work.managed.is_some() { managed::PLAN_SCHEMA } else { PLAN_SCHEMA }.into();
+    work.schema = if work.managed.as_ref().is_some_and(|m| m.definition_revision.is_some()) {
+        managed::REVISION_PLAN_SCHEMA
+    } else if work.managed.is_some() { managed::PLAN_SCHEMA } else { PLAN_SCHEMA }.into();
     work.binding = Some(Binding {
         cycle_id: cutoff.source().cycle_id().into(),
         attempt: attempt.sequence().get(),
@@ -575,6 +586,9 @@ pub fn validate_injection(
         "명시적 선택 검증 업무 입력에 선언된 반환 계약이 없습니다",
     )?;
     let Some(work) = context.plan(injection)? else { return Ok(()) };
+    require(injection.declares_revised_verification_contract()
+        == work.managed.as_ref().is_some_and(|m| m.definition_revision.is_some()),
+        "지시의 출력 버전이 해당 정의 개정과 다릅니다")?;
     let binding = work.binding.as_ref().ok_or("계획 결속 정보가 없습니다")?;
     require(
         binding.cycle_id == injection.cycle_id()
@@ -598,21 +612,24 @@ fn validate_matrix(
     work: &Work,
     matrix: &Stage8CheckMatrix,
 ) -> Result<ody_domain::canonical_delegation::Stage8ExecutionSummary> {
+    let revised = work.managed.as_ref().is_some_and(|m| m.definition_revision.is_some());
+    let details: Value =
+        serde_json::from_slice(matrix.detailed_raw_evidence()).map_err(|e| e.to_string())?;
+    let excluded = if revised { details["coverage"]["excluded"].as_array().ok_or("개정의 제외 항목이 없습니다")?
+        .iter().filter(|e| e["request"]["selector"].is_null()).count() } else { 0 };
     require(
-        matrix.rows().len() == work.checks.len()
+        matrix.rows().len() == work.checks.len() + excluded
             && work
                 .checks
                 .iter()
                 .all(|check| matrix.rows().iter().any(|row| row.check_id() == check.id)),
         "반환이 필수 검사를 누락하거나 추가했습니다",
     )?;
-    let details: Value =
-        serde_json::from_slice(matrix.detailed_raw_evidence()).map_err(|e| e.to_string())?;
     require(
-        details["schema"] == "xavi.stage8-report-evidence.v1"
+        details["schema"] == if revised { "xavi.stage8-check-matrix.v2" } else { "xavi.stage8-report-evidence.v1" }
             && details["scope"].as_str().is_some_and(nonblank)
             && details["limitations"].as_str().is_some_and(nonblank),
-        "반환에는 실제 확인한 범위와 한계가 필요합니다",
+        "반환에는 관측된 검사 범위와 한계가 필요합니다",
     )?;
     let execution: Execution =
         serde_json::from_value(details["verification"].clone()).map_err(|e| e.to_string())?;
@@ -652,7 +669,22 @@ fn validate_matrix(
             "산출물이 선언되지 않았거나 중복되었거나 해시값이 유효하지 않습니다",
         )?;
     }
-    require(checks.len() == work.checks.len(), "반환 상세에 누락되거나 중복된 검사가 있습니다")?;
+    require(checks.len() == matrix.rows().len(), "반환 상세에 검사가 누락되었거나 중복되었습니다")?;
+    if revised {
+        for row in matrix.rows() {
+            let matching = checks.iter().filter(|c| c["id"].as_str() == Some(row.check_id())).collect::<Vec<_>>();
+            require(matching.len() == 1, "개정 상세는 모든 필수 행을 각각 정확히 한 번 포함해야 합니다")?;
+            let detail = matching[0];
+            let wire = details["rows"].as_array().and_then(|rs| rs.iter().find(|r| r["check_id"].as_str() == Some(row.check_id())))
+                .ok_or("개정 행이 없습니다")?;
+            require(wire["basis"] == detail["basis"], "행과 상세의 출처 정보가 다릅니다")?;
+            if !work.checks.iter().any(|c| c.id == row.check_id()) {
+                require(row.state() == Stage8CheckState::Unrun && detail["basis"] == json!({"kind":"unrun"})
+                    && ["name", "method", "actual_result"].iter().all(|key| detail[*key].as_str().is_some_and(nonblank)),
+                    "전체 제외된 검사는 명시적인 미검증 행으로 유지해야 합니다")?;
+            }
+        }
+    }
     for check in &work.checks {
         let entries = checks
             .iter()
@@ -791,8 +823,10 @@ pub fn current_view(records: &[StoredCanonicalSource]) -> Result<Option<Value>> 
     Ok(Some(
         json!({"schema":"ody.current-verification.v1","instruction_record_id":owner.source().record_id(),
         "return_record_id":latest_return.map(|r| r.source().record_id()),"checks":checks,
+        "definition_revision":managed::revision::resolve(&work, records)?.map(|(reference, revision)|
+            json!({"reference":reference,"coverage":managed::revision::coverage(&revision)})),
         "validation_error":validation_error,"input_guidance":if latest_return.is_some() {
-            "판단 전에 정확한 실제 반환 결과와 현재 입력 검토 상태를 확인하세요. FAIL/UNRUN과 원래 수신 식별 정보를 보존하세요; 반환됐거나 봉인된 할당을 재시작하지 마세요."
+            "판단 전에 정확한 반환 결과와 현재 입력 검토 상태를 검토하세요. FAIL/UNRUN과 원래 수신 확인서 식별자를 보존하세요. 반환되었거나 봉인된 배정은 재시작하지 않습니다."
         } else if work.managed.is_some() {
             "verification status로 기존 실행을 조회하고 review-inputs로 원래 할당을 확인하세요. result는 결과를 확정·봉인하며 진행 조회가 아닙니다. 미결 입력은 input_review를 따르고 미해결 예약을 보존하세요."
         } else {

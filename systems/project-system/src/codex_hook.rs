@@ -30,6 +30,7 @@ pub mod product_effect;
 mod shell_directory;
 pub mod storage;
 pub mod workspace_scope;
+pub mod withdrawal;
 
 /// One parsed Codex hook event together with its exact, unnormalized stdin bytes.
 #[derive(Debug, Clone, PartialEq)]
@@ -1582,6 +1583,13 @@ fn compact_correlation_bytes(boundary: &CompactBoundary) -> Vec<u8> {
 /// Provider response shapes admitted by the current Codex contract or observed runtime probes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CodexHookResponse {
+    /// Displays a concise denial while retaining its exact reason for the model and trace.
+    WithDenialSummary {
+        /// Original denial, including its complete diagnostic reason.
+        response: Box<Self>,
+        /// Caller-supplied display text; never parsed to make a control decision.
+        summary: String,
+    },
     /// Adds a caller-observed display result without changing the underlying control response.
     WithNotice {
         /// Original validated hook response.
@@ -1635,6 +1643,22 @@ pub enum CodexHookResponse {
 }
 
 impl CodexHookResponse {
+    /// Changes denial presentation only. Encoding rejects use with a non-denial response.
+    #[must_use]
+    pub fn with_denial_summary(self, summary: impl Into<String>) -> Self {
+        Self::WithDenialSummary { response: Box::new(self), summary: summary.into() }
+    }
+
+    /// Returns explicit display text without inferring a category from diagnostic prose.
+    #[must_use]
+    pub fn denial_summary(&self) -> Option<&str> {
+        match self {
+            Self::WithNotice { response, .. } => response.denial_summary(),
+            Self::WithDenialSummary { summary, .. } => Some(summary),
+            _ => None,
+        }
+    }
+
     /// Attaches a concise display result supplied by the caller that performed the operation.
     #[must_use]
     pub fn with_notice(mut self, notice: impl Into<String>) -> Self {
@@ -1661,7 +1685,7 @@ impl CodexHookResponse {
     #[must_use]
     pub fn control_response(&self) -> &Self {
         match self {
-            Self::WithNotice { response, .. } => response.control_response(),
+            Self::WithNotice { response, .. } | Self::WithDenialSummary { response, .. } => response.control_response(),
             _ => self,
         }
     }
@@ -1672,6 +1696,18 @@ impl CodexHookResponse {
     /// Returns an error if a response is used with an unproved event category or has blank text.
     pub fn encode(&self, input: &CodexHookInput) -> Result<Vec<u8>, CodexHookResponseError> {
         let mut value = match self {
+            Self::WithDenialSummary { response, summary } => {
+                response_text(summary)?;
+                let Self::DenyPreTool { reason } = response.control_response() else {
+                    return Err(CodexHookResponseError::UnsupportedForEvent);
+                };
+                let mut value: Value = serde_json::from_slice(&response.encode(input)?)
+                    .map_err(|error| CodexHookResponseError::Encoding(error.to_string()))?;
+                value["hookSpecificOutput"]["permissionDecisionReason"] = json!(summary);
+                value["hookSpecificOutput"]["additionalContext"] = json!(reason);
+                return serde_json::to_vec(&value)
+                    .map_err(|error| CodexHookResponseError::Encoding(error.to_string()));
+            }
             Self::WithNotice { response, notice } => {
                 let mut value: Value = serde_json::from_slice(&response.encode(input)?)
                     .map_err(|error| CodexHookResponseError::Encoding(error.to_string()))?;
@@ -2448,6 +2484,17 @@ impl BashAdmissionPostOutcome {
     }
 }
 
+/// Unfinished protected execution, kept distinct from a confirmed execution result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnresolvedBashExecution {
+    /// Authority was issued, but its protected effect has not started.
+    Pending,
+    /// The protected runner started and has not durably classified its result.
+    Executing,
+    /// An observed execution ended without a conclusive effect classification.
+    PartialOrUnknown,
+}
+
 /// Cycle-owned durable store for one-use Bash admission state transitions.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BashAdmissionStore {
@@ -2841,33 +2888,54 @@ impl BashAdmissionStore {
         heads: &[(u64, Sha256Digest)],
         authenticated_pending_id: Option<&str>,
     ) -> Result<bool, BashAdmissionError> {
+        Ok(self.unresolved_operations_at_heads_except(heads, authenticated_pending_id)?
+            .iter().any(|(operation, _)| operation == "SubmitJudgment"))
+    }
+
+    /// Reads every protected operation at the validated heads of one semantic boundary.
+    /// Only the runner's authenticated Pending admission is excluded; started effects remain.
+    /// This read never changes an admission or turns an uncertain effect into retry authority.
+    ///
+    /// # Errors
+    /// Rejects an invalid excluded ID, unsafe entry, corrupt record, or unreadable store.
+    pub fn unresolved_operations_at_heads_except(
+        &self,
+        heads: &[(u64, Sha256Digest)],
+        authenticated_pending_id: Option<&str>,
+    ) -> Result<Vec<(String, UnresolvedBashExecution)>, BashAdmissionError> {
         if let Some(id) = authenticated_pending_id {
             validate_lower_hex_64("admission_id", id)?;
         }
         match fs::symlink_metadata(&self.admissions_directory) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(error) => return Err(admission_io(error)),
             Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
                 return Err(BashAdmissionError::UnsafeStoreEntry);
             }
             Ok(metadata) => verify_private_directory(&metadata, &self.cycle_directory)?,
         }
-        Ok(self.scan_records()?.into_iter().any(|(id, state, record)| {
+        let heads = heads.iter().map(|(order, hash)| (*order, hash.to_string()))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        let mut unresolved = Vec::new();
+        for (id, state, record) in self.scan_records()? {
             if state == BashAdmissionState::Pending && authenticated_pending_id == Some(id.as_str())
             {
-                return false;
+                continue;
             }
-            matches!(
-                state,
-                BashAdmissionState::Pending
-                    | BashAdmissionState::Executing
-                    | BashAdmissionState::PartialOrUnknown
-            ) && record.admission.operation() == "SubmitJudgment"
-                && heads.iter().any(|(order, hash)| {
-                    record.admission.snapshot_head_order() == *order
-                        && record.admission.snapshot_head_hash() == hash.to_string()
-                })
-        }))
+            let state = match state {
+                BashAdmissionState::Pending => UnresolvedBashExecution::Pending,
+                BashAdmissionState::Executing => UnresolvedBashExecution::Executing,
+                BashAdmissionState::PartialOrUnknown => UnresolvedBashExecution::PartialOrUnknown,
+                _ => continue,
+            };
+            if heads.get(&record.admission.snapshot_head_order())
+                .is_some_and(|hash| hash == record.admission.snapshot_head_hash())
+            {
+                let item = (record.admission.operation().to_owned(), state);
+                if !unresolved.contains(&item) { unresolved.push(item); }
+            }
+        }
+        Ok(unresolved)
     }
 
     /// Rejects only proven pending admissions from heads preceding a committed continuation.

@@ -8,7 +8,6 @@ use ody_application::services::delegated_lifecycle_service::{
 };
 use ody_domain::canonical_evidence::CanonicalSourceKind;
 use ody_domain::canonical_evidence::Sha256Digest;
-use ody_domain::project_report::StageCodeChangeVersion;
 use ody_evidence_db::CanonicalEvidenceStoreFactory;
 use ody_project_system::project_codex_hooks::{ProjectCodexHookManager, ProjectHookState};
 use serde_json::json;
@@ -16,6 +15,8 @@ use std::error::Error;
 use std::path::Path;
 
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
+
+pub(crate) const FILE_EVIDENCE_GUIDANCE: &str = "정확한 일반 파일만 캡처하세요. 상위/캐시 디렉터리와 번들 루트는 대상이 아닙니다. create는 아직 없는 향후 파일을 뜻하며 향후 디렉터리를 뜻하지 않습니다. 확장자로 종류를 추론하지 마세요. seal은 보존된 모든 capture 경로를 읽으며 변경 파일의 이유 목록으로 경로를 제외할 수 없습니다. 실패하면 최초 before 근거를 보존하고 정확한 상관관계 첫 줄, 실패한 경로, 보존된 출처/로그, 봉인된 비교의 누락을 포함해 사실대로 반환하세요. capture 기록은 완료된 diff가 아닙니다. 봉인할 파일에 seal 성공을 미리 기록하거나 수신 확인 뒤 성공을 알리기 위해서만 해당 파일을 다시 쓰지 마세요. 이후 정정 seal은 원래 구현 diff를 복원하지 않습니다.";
 
 pub(crate) fn is_command(arguments: &[String]) -> bool {
     arguments.get(1).is_some_and(|group| group == "code-evidence")
@@ -87,13 +88,13 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
             .iter()
             .find(|record| record.source().record_id() == options.value("record-id").unwrap_or(""))
             .ok_or("코드 근거 기록을 사용할 수 없습니다")?;
-        println!("{}", code_change_evidence::read(record, options.value("path"))?);
+        println!("{}", code_change_evidence::inspect(record, options.value("path"))?);
         return Ok(());
     }
     let view = DelegatedLifecycleService::project_snapshot(records, snapshot.state())?;
     let injection = view.injection().ok_or("코드 근거에는 현재 지시 주입이 필요합니다")?;
-    if injection.stage_code_change_contract_version() != Some(StageCodeChangeVersion::V3) {
-        return Err("이 저장된 지시는 참조형 코드 계약을 선언하지 않습니다".into());
+    if !injection.stage_code_change_contract_version().is_some_and(|version| version.is_stored_reference()) {
+        return Err("이 저장된 지시에 참조 코드 계약이 선언되어 있지 않습니다".into());
     }
     let injection_record = records
         .iter()
@@ -109,9 +110,9 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
             "{}",
             json!({"cycle_id":cycle,"injection_record_id":injection_record.source().record_id(),
             "project_root":root.join("project"),
-            "capture_argv":[prefix[0],prefix[1],"capture","--repo-root",root,"--injection-record-id",injection_record.source().record_id(),"--input-json","<JSON array of {path:ProjectRoot-relative,intent:modify|create|delete}>"],
-            "seal_argv":[prefix[0],prefix[1],"seal","--repo-root",root,"--injection-record-id",injection_record.source().record_id(),"--input-json","<JSON array of {path,reason,language}>"],
-            "instruction":"첫 수정 전에 capture한다. 수정 후 seal한다. 후속 작업에서도 최초 before snapshot을 유지한다. seal이 반환한 정확한 짧은 참조만 최종 답변에 복사한다. 루트/검수: code-evidence read --record-id를 사용하고 --path로 실제 hunk를 선택한다."})
+            "capture_argv":[prefix[0],prefix[1],"capture","--repo-root",root,"--injection-record-id",injection_record.source().record_id(),"--input-json","<{path:ProjectRoot-relative,intent:modify|create|delete} 형식의 JSON 배열>"],
+            "seal_argv":[prefix[0],prefix[1],"seal","--repo-root",root,"--injection-record-id",injection_record.source().record_id(),"--input-json","<{path,reason,language} 형식의 JSON 배열>"],
+            "instruction":format!("첫 수정 전에 capture를 수행하세요. 수정 후 seal을 수행하세요. 후속 진행에서도 최초 before 스냅샷을 유지하세요. seal 성공 후에는 정확한 짧은 seal 반환만 최종 답변에 복사하세요. 루트/검토 담당: code-evidence read --record-id를 사용하고 실제 변경 구간을 보려면 --path를 선택하세요. {FILE_EVIDENCE_GUIDANCE}")})
         );
         return Ok(());
     }
@@ -125,7 +126,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
     let binding = DelegatedLifecycleService::executing_code_binding(
         records, injection_record.source().record_id(),
     )?;
-    let (before, _) = code_change_evidence::before_files(
+    let (before, before_sources) = code_change_evidence::before_files(
         records,
         injection_record.source().record_id(),
         binding.source().record_id(),
@@ -137,9 +138,11 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
                 serde_json::from_str(options.required_non_blank("input-json")?)?;
             (ody_project_system::code_snapshot::capture_before(&project_root, &requests, &before)?, None)
         }
-        "seal" => (ody_project_system::code_snapshot::capture(&project_root,
-            &before.iter().map(|file| file.path.clone()).collect::<Vec<_>>())?,
-            Some(serde_json::from_str(options.required_non_blank("input-json")?)?)),
+        "seal" => {
+            let (files, meanings) = prepare_seal(&project_root, &before, &before_sources,
+                options.required_non_blank("input-json")?, &injection.delegated_return_correlation_line())?;
+            (files, Some(meanings))
+        }
         _ => return Err("지원하지 않는 코드 근거 명령입니다".into()),
     };
     let paths = files.iter().map(|file| file.path.clone()).collect::<Vec<_>>();
@@ -173,6 +176,26 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         println!("{}", json!({"captured_first_before":captured,"cycle_id":cycle,"project_root":project_root,"first_before":summary}));
     }
     Ok(())
+}
+
+fn prepare_seal(
+    root: &Path,
+    before: &[code_change_evidence::SnapshotFile],
+    before_sources: &[String],
+    input: &str,
+    correlation_line: &str,
+) -> Result<(Vec<code_change_evidence::SnapshotFile>, Vec<FileMeaning>)> {
+    let meanings = serde_json::from_str(input)?;
+    let paths = before.iter().map(|file| file.path.clone()).collect::<Vec<_>>();
+    let files = ody_project_system::code_snapshot::capture(root, &paths).map_err(|error| {
+        // This failure precedes opening the writer. It says nothing about earlier seals.
+        json!({"operation":"code-evidence seal","phase":"read-after-before-append",
+            "seal_record_created_by_this_call":false,"error":error.to_string(),
+            "preserved_capture_record_ids":before_sources,"captured_paths":paths,
+            "failure_return_first_line":correlation_line,
+            "guidance":"보존된 capture 참조를 code-evidence read로 읽으세요. 이유 목록에서 캡처된 경로를 제거할 수 없습니다. 최초 before 근거를 보존하고 실패와 봉인된 비교의 누락을 루트 검토를 위해 반환하세요. seal 참조를 조작하거나 before를 현재 파일/Git HEAD로 대체하지 마세요."}).to_string()
+    })?;
+    Ok((files, meanings))
 }
 
 fn capture_summary(

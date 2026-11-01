@@ -183,8 +183,10 @@ pub fn pre(
             ))
     {
         let notice = "[Ody · 일반모드(Ody 유지보수)] 하위 에이전트 사용은 금지됩니다. 유지보수는 루트가 수행하며, 하위 담당은 작업싸이클의 정식 위임에서만 사용할 수 있습니다.";
+        let summary = "유지보수 모드에서는 하위 담당을 사용할 수 없습니다.";
         return Some(
-            CodexHookResponse::DenyPreTool { reason: notice.to_owned() }.with_notice(notice),
+            CodexHookResponse::DenyPreTool { reason: notice.to_owned() }
+                .with_denial_summary(summary).with_notice(summary),
         );
     }
     let (skill_roots, plugin_cache) = skill_locations(bootstrap_root);
@@ -226,7 +228,9 @@ pub fn pre(
                 input.shell_working_directory_notice(),
             ));
         }
-        CodexHookResponse::DenyPreTool { reason: notice.clone() }.with_notice(notice)
+        let summary = format!("[Ody · {}] 현재 작업 범위의 경로 검사에서 차단했습니다.", mode.name());
+        CodexHookResponse::DenyPreTool { reason: notice }
+            .with_denial_summary(summary.clone()).with_notice(summary)
     })
 }
 

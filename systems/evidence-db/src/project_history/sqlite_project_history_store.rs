@@ -211,6 +211,9 @@ impl ProjectHistoryStore for SqliteProjectHistoryStore {
             ProjectHistoryProjectionRowsV1::from_lifecycle(&current).map_err(|error| {
                 integrity_error(format!("현재 조회 상태가 올바르지 않습니다: {error}"))
             })?;
+        if event.kind() == ody_domain::project_history::LifecycleEventKindV1::ReportRevisionOpened {
+            super::schema::enable_report_revisions(&transaction)?;
+        }
         let after_rows = ProjectHistoryProjectionRowsV1::from_lifecycle(&next)
             .map_err(|error| integrity_error(format!("다음 조회 상태가 올바르지 않습니다: {error}")))?;
         if !before_rows

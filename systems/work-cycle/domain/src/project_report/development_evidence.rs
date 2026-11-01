@@ -16,14 +16,24 @@ pub enum StageCodeChangeVersion {
     V2,
     /// Short return referencing program-retained full canonical evidence.
     V3,
+    /// Short reference to program evidence with reviewed transition findings.
+    V4,
+    /// Program-owned full change set underlying V4 (never a worker return contract).
+    StoredV3,
 }
 
 impl StageCodeChangeVersion {
+    /// Whether the worker must return a reference to sealed program evidence.
+    pub const fn is_stored_reference(self) -> bool {
+        matches!(self, Self::V3 | Self::V4)
+    }
     /// Exact wire header selected by the durable instruction.
     pub const fn header(self) -> &'static str {
         match self {
             Self::V1 => "XAVI_STAGE_CODE_CHANGE_SET_V1",
             Self::V3 => "XAVI_STAGE_CODE_CHANGE_REFERENCE_V1",
+            Self::V4 => "XAVI_STAGE_CODE_CHANGE_REFERENCE_V2",
+            Self::StoredV3 => "XAVI_STAGE_CODE_CHANGE_SET_V3",
             Self::V2 => "XAVI_STAGE_CODE_CHANGE_SET_V2",
         }
     }
@@ -33,6 +43,8 @@ impl StageCodeChangeVersion {
         match self {
             Self::V1 => "xavi.stage-code-change-set.v1",
             Self::V3 => "xavi.stage-code-change-reference.v1",
+            Self::V4 => "xavi.stage-code-change-reference.v2",
+            Self::StoredV3 => "xavi.stage-code-change-set.v3",
             Self::V2 => "xavi.stage-code-change-set.v2",
         }
     }
@@ -531,6 +543,19 @@ impl StageCodeChangeFileV1 {
 /// Exact accepted source authorizing a Stage 7 correction.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StageCodeCorrectionBasisV1 {
+    /// A late finding in an immutable reviewed stage transition.
+    TransitionFinding {
+        /// Exact canonical transition identity.
+        transition_record_id: String,
+        /// Exact transition order.
+        transition_order: NonZeroU64,
+        /// Exact payload digest.
+        transition_payload_sha256: String,
+        /// Exact envelope digest.
+        transition_envelope_sha256: String,
+        /// Finding identity inside that transition.
+        finding_id: String,
+    },
     /// One accepted Stage 6 finding.
     Stage6Finding {
         /// Stage 6 attempt sequence.
@@ -641,9 +666,9 @@ impl StageCodeChangeSetV1 {
         files: Vec<StageCodeChangeFileV1>,
         source_reference: ReportEvidenceReference,
     ) -> Result<Self, ProjectReportValidationError> {
-        if version == StageCodeChangeVersion::V3 {
+        if matches!(version, StageCodeChangeVersion::V3 | StageCodeChangeVersion::V4) {
             return Err(ProjectReportValidationError::InvalidHierarchy(
-                "참조 근거는 저장된 V2 변경 집합으로 해석되어야 합니다",
+                "참조 근거는 선언된 저장 변경 집합으로 해석되어야 합니다",
             ));
         }
         if version == StageCodeChangeVersion::V1
@@ -653,12 +678,12 @@ impl StageCodeChangeSetV1 {
                 "V1 코드 변경에는 미제공 파일 비교가 포함될 수 없습니다",
             ));
         }
-        if version == StageCodeChangeVersion::V2
+        if matches!(version, StageCodeChangeVersion::V2 | StageCodeChangeVersion::StoredV3)
             && unavailable_reason.as_ref().is_some_and(|reason|
                 reason.code() == StageCodeChangeUnavailableReasonCodeV1::BinaryChange)
         {
             return Err(ProjectReportValidationError::InvalidHierarchy(
-                "바이너리 파일 때문에 전체 집합을 미제공으로 만들지 말고 해당 파일 항목을 유지해야 합니다",
+                "바이너리 파일 때문에 집합 전체를 미제공으로 만들지 말고 해당 파일 항목을 유지해야 합니다",
             ));
         }
         let valid_shape = match outcome {
@@ -696,8 +721,25 @@ impl StageCodeChangeSetV1 {
         let mut stage6_finding = false;
         let mut stage6_no_findings = false;
         let mut stage8_count = 0_usize;
+        let mut transition_authority = None;
         for basis in &correction_bases {
             match basis {
+                StageCodeCorrectionBasisV1::TransitionFinding {
+                    transition_record_id, transition_order, transition_payload_sha256,
+                    transition_envelope_sha256, finding_id,
+                } => {
+                    validate_wire_id("transition_record_id", transition_record_id)?;
+                    validate_wire_id("finding_id", finding_id)?;
+                    let key = (transition_record_id, transition_order, transition_payload_sha256, transition_envelope_sha256);
+                    if version != StageCodeChangeVersion::StoredV3
+                        || [transition_payload_sha256, transition_envelope_sha256].iter().any(|hash|
+                            hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+                        || transition_authority.is_some_and(|old| old != key)
+                    {
+                        return Err(ProjectReportValidationError::InvalidHierarchy("전환 지적 권한이 올바르지 않거나 서로 혼합되었습니다"));
+                    }
+                    transition_authority = Some(key);
+                }
                 StageCodeCorrectionBasisV1::Stage6Finding {
                     review_attempt_sequence,
                     review_return_record_id,
@@ -739,6 +781,9 @@ impl StageCodeChangeSetV1 {
                     stage8_count += 1;
                 }
             }
+        }
+        if transition_authority.is_some() && (stage6_authority.is_some() || stage8_count > 0) {
+            return Err(ProjectReportValidationError::InvalidHierarchy("전환 지적을 기존 형식의 정정 근거와 혼합할 수 없습니다"));
         }
         if stage8_count > 0 && stage6_authority.is_some() {
             return Err(ProjectReportValidationError::InvalidHierarchy(

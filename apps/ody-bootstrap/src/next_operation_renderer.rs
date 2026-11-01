@@ -102,8 +102,9 @@ pub(crate) fn render(contract: &NextOperationContract, context: RenderContext<'_
     let followup_review = contract.followup_review_operation();
     let omission_report = contract.omission_report_operation();
     let runtime_recovery = contract.runtime_recovery_operation();
+    let stage_transition = contract.stage_transition_operation();
     let mut stdin_delivery = std::collections::BTreeMap::new();
-    for operation in [Some(contract), initial_review.as_ref(), followup_review.as_ref(), omission_report.as_ref(), runtime_recovery.as_ref()].into_iter().flatten() {
+    for operation in [Some(contract), initial_review.as_ref(), followup_review.as_ref(), omission_report.as_ref(), runtime_recovery.as_ref(), stage_transition.as_ref()].into_iter().flatten() {
         if operation.operation().is_some_and(is_mutating_operation) {
             let payload = operation.inputs().iter().any(|input| input.origin() == RequiredInputOrigin::StdinPayload);
             stdin_delivery.insert(if payload { "payload" } else { "empty" }, stdin_delivery_instructions(payload));
@@ -116,8 +117,8 @@ pub(crate) fn render(contract: &NextOperationContract, context: RenderContext<'_
         "{{\"schema\":\"xavi.next_operation.v1\",\
          \"snapshot\":{{\"cycle_id\":{},\"head_order\":{},\"head_hash\":{}}},\
          \"state\":{},\"stage\":{},\"attempt\":{},{},\"stdin_delivery_instructions\":{},\
-         \"project_shell_command_usage\":\"프로젝트 프로그램 명령에는 project_shell_command_prefix를 적용하세요. 공통 Ody 문서와 프롬프트 파일은 절대 경로로 읽고 BootstrapRoot 상대 문서 읽기에는 프로젝트 접두 명령을 붙이지 마세요. Git 문서 조회는 -C로 BootstrapRoot를 명시적으로 선택해야 합니다. 공식 Ody 실행파일/argv는 cd, 환경 변수 래퍼, 리디렉션 없이 단독 명령으로 제출하세요. actionable에서는 argv/argv_bindings를 직접 사용하세요. 별도 inline_input 객체는 full 보기에만 있습니다.\",\
-         \"refresh_argv\":{},\"refresh_argv_bindings\":{},\"launch\":{},\"delegation_recovery\":{},\"initial_review\":{},\"followup_review\":{},\"followup_launch\":{},\"prepared_instruction\":{},\"omission_report\":{},\"delegated_review_argv\":{},\"runtime_recovery\":{},\"runtime_recovery_context\":{},\"observed_timing\":{},\"verification_view\":{}}}",
+         \"project_shell_command_usage\":\"프로젝트 프로그램 명령에는 project_shell_command_prefix를 적용하세요. 공통 Ody 문서와 지시 파일은 절대 경로로 읽고 BootstrapRoot 상대 문서 읽기 앞에는 프로젝트 접두 명령을 붙이지 마세요. Git 문서 조회는 -C로 BootstrapRoot를 명시적으로 선택해야 합니다. 공식 Ody 실행파일/argv는 cd, 환경 래퍼, 리디렉션 없이 단독 명령으로 제출하세요. actionable에서는 해당 argv/argv_bindings를 직접 사용하세요. 별도 inline_input 객체는 full 뷰에만 있습니다.\",\
+         \"refresh_argv\":{},\"refresh_argv_bindings\":{},\"launch\":{},\"delegation_recovery\":{},\"initial_review\":{},\"followup_review\":{},\"followup_launch\":{},\"prepared_instruction\":{},\"omission_report\":{},\"delegated_review_argv\":{},\"runtime_recovery\":{},\"runtime_recovery_context\":{},\"stage_transition\":{},\"observed_timing\":{},\"verification_view\":{}}}",
         json_string(contract.cycle_id()),
         contract.snapshot_head_order(),
         json_string(&contract.snapshot_head_hash().to_string()),
@@ -178,6 +179,7 @@ pub(crate) fn render(contract: &NextOperationContract, context: RenderContext<'_
         },
         runtime_recovery.as_ref().map_or_else(|| "null".to_owned(), auxiliary),
         serde_json::json!(contract.runtime_recovery_context()).to_string(),
+        stage_transition.as_ref().map_or_else(|| "null".to_owned(), auxiliary),
         serde_json::json!(contract.observed_timing()).to_string(),
         serde_json::json!(contract.verification_view()).to_string(),
     )
@@ -348,6 +350,7 @@ const fn completion_metadata(operation: Option<NextOperation>) -> &'static str {
         }
         None
         | Some(NextOperation::AppendOrchestraPlan)
+        | Some(NextOperation::ReviewStageTransition)
         | Some(NextOperation::RuntimeRecovery)
         | Some(NextOperation::SubmitJudgment)
         | Some(NextOperation::SubmitPlanDecision)
@@ -508,6 +511,7 @@ pub(crate) const fn is_mutating_operation(operation: NextOperation) -> bool {
     matches!(
         operation,
         NextOperation::AppendOrchestraPlan
+            | NextOperation::ReviewStageTransition
             | NextOperation::RuntimeRecovery
             | NextOperation::SubmitJudgment
             | NextOperation::SubmitPlanDecision
@@ -573,8 +577,12 @@ fn append_operation_inputs(
 ) {
     match operation {
         NextOperation::RecordDelegationOmission => {}
-        NextOperation::RuntimeRecovery => {
+        NextOperation::RuntimeRecovery | NextOperation::ReviewStageTransition => {
             unresolved_options(command, contract, &[("--record-id", "record_id")]);
+            if operation == NextOperation::ReviewStageTransition {
+                command.literal("--input-json");
+                command.literal("stdin");
+            }
             if let Some(root) = context.repository_root {
                 command.resolved_metadata("--repo-root", root);
             } else {
@@ -767,6 +775,7 @@ fn refresh_command(contract: &NextOperationContract, context: RenderContext<'_>)
 
 const fn operation_subcommand(operation: NextOperation) -> &'static str {
     match operation {
+        NextOperation::ReviewStageTransition => "transition",
         NextOperation::AppendOrchestraPlan => "plan",
         NextOperation::SubmitJudgment => "judge",
         NextOperation::ResumeClarification => "clarify",

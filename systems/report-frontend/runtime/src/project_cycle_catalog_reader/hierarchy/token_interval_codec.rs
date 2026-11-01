@@ -243,9 +243,11 @@ fn decode_judgment(value: &str) -> CycleCatalogReadResult<JudgmentKind> {
         "failure-terminated" => Ok(JudgmentKind::FailureTerminated),
         "verification-correction-required" => Ok(JudgmentKind::VerificationCorrectionRequired),
         "verification-plan-revision-required" => Ok(JudgmentKind::VerificationPlanRevisionRequired),
-        _ => Err(integrity("정식 판단 전송 값을 지원하지 않습니다")),
+        "stage-transition-reviewed" => Ok(JudgmentKind::StageTransitionReviewed),
+        _ => Err(integrity("정식 판단의 전송 형식 값을 지원하지 않습니다")),
     }
 }
+
 
 fn decode_unavailable_reason(
     value: &str,

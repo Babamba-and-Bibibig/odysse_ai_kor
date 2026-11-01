@@ -306,6 +306,7 @@ fn read_pending(
     for kind in ["user", "failed", "normal"] {
         let id = pending_id(records, session, turn, kind)?;
         if let Some(pending) = read_event(root, &id)? {
+            if superseded_by_reentry(&pending, records) { continue; }
             if read_event(root, &format!("{id}-superseded"))?.is_some() {
                 return Ok(None);
             }
@@ -328,6 +329,7 @@ fn read_pending(
         let Some(mut previous) = read_event(root, previous_id)? else {
             return Err("원래 프로젝트 문서 마감 영수증이 사라졌습니다".into());
         };
+        if superseded_by_reentry(&previous, records) { continue; }
         let Some(position) = records
             .iter()
             .position(|record| previous["head"] == record.source().envelope_hash().to_string())
@@ -373,6 +375,31 @@ fn read_pending(
 }
 
 fn latest_pending(
+    root: &RootContext<'_>,
+    records: &[StoredCanonicalSource],
+) -> EntryResult<Option<Value>> {
+    Ok(latest_pending_including_reentered(root, records)?
+        .filter(|pending| !superseded_by_reentry(pending, records)))
+}
+
+fn superseded_by_reentry(pending: &Value, records: &[StoredCanonicalSource]) -> bool {
+    if pending["kind"] != "normal" { return false; }
+    records.iter().position(|row| pending["head"] == row.source().envelope_hash().to_string())
+        .is_some_and(|position| records[position + 1..].iter().any(|row|
+            ody_application::services::stage_transition::is_record(row)))
+}
+
+fn inherit_reentry_baseline(value: &mut Value, previous: &Value, records: &[StoredCanonicalSource]) {
+    if superseded_by_reentry(previous, records) {
+        value["documents"] = previous["documents"].clone();
+        value["supersedes"] = previous["id"].clone();
+        value["reentry_transition"] = json!(records.iter().rev()
+            .find(|row| ody_application::services::stage_transition::is_record(row))
+            .map(|row| row.source().record_id()));
+    }
+}
+
+fn latest_pending_including_reentered(
     root: &RootContext<'_>,
     records: &[StoredCanonicalSource],
 ) -> EntryResult<Option<Value>> {
@@ -635,7 +662,7 @@ pub(super) fn prepare(
     kind: &str,
     reason: &str,
 ) -> EntryResult<Option<String>> {
-    let previous = latest_pending(root, records)?;
+    let previous = latest_pending_including_reentered(root, records)?;
     if (previous.is_none() && !configured(root)?) || !has_work(root, records)? {
         return Ok(None);
     }
@@ -692,11 +719,14 @@ pub(super) fn prepare(
     let pending = if let Some(stored) = stored {
         stored
     } else {
-        let value = json!({"id":id, "phase":"closeout_pending", "kind":kind,
+        let mut value = json!({"id":id, "phase":"closeout_pending", "kind":kind,
             "reason":reason, "session":input.runtime_session_id(), "turn":turn,
             "head":records.last().unwrap().source().envelope_hash().to_string(),
             "documents":inventory(root),
             "trigger":std::str::from_utf8(input.raw())?});
+        if let Some(previous) = &previous {
+            inherit_reentry_baseline(&mut value, previous, records);
+        }
         record_event(root, &id, value.clone())?;
         if let Some(previous_id) = previous.as_ref().and_then(|value| value["id"].as_str())
             && previous_id != id

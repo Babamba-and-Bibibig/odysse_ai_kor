@@ -339,6 +339,11 @@ impl DelegatedLifecycleService {
         validated.view(state)
     }
 
+    /// Validates retained delegated history even after a judgment leaves a delegated stage.
+    pub(crate) fn validate_history(records: &[StoredCanonicalSource]) -> DelegatedLifecycleResult<()> {
+        validate_records(records).map(|_| ())
+    }
+
     /// Selects the executing worker's binding through verified Start/Post lineage.
     /// A Start received before Post is itself the binding source once Post arrives.
     ///
@@ -1251,6 +1256,14 @@ pub(crate) struct ValidatedDelegatedPrefix<'a> {
 impl<'a> ValidatedDelegatedPrefix<'a> {
     pub(crate) fn records(&self) -> &'a [StoredCanonicalSource] { self.records }
 
+    pub(crate) fn view(&self) -> DelegatedLifecycleResult<DurableDelegatedLifecycleView> {
+        let stream = ValidatedDelegatedStream {
+            replaced_injections: initial_review::replaced_injection_ids(self.records)?,
+            ..self.stream.clone()
+        };
+        stream.view(stream.final_state)
+    }
+
     pub(crate) fn executing_binding(&self, injection_id: &str) -> DelegatedLifecycleResult<&'a StoredCanonicalSource> {
         // Initial-review replacement selection has the same historical cutoff as the old full
         // projection. It is resolved only when this receipt actually requires a current actor.
@@ -1559,7 +1572,9 @@ fn validate_records_uncached(
             super::selective_verification::managed::input_review::validate_record(record, &records[..position])
                 .map_err(|_| DelegatedLifecycleError::PersistedLifecycleInvalid("검증 입력 검토가 올바르지 않습니다"))?;
         }
-        if super::selective_verification::managed::execution::is_record(record) {
+        if super::selective_verification::managed::execution::is_record(record)
+            || super::delegated_restriction_service::is_record(record)
+            || super::stage_transition::is_record(record) {
             let prefix = ValidatedDelegatedPrefix {
                 records: &records[..position],
                 stream: ValidatedDelegatedStream {
@@ -1570,8 +1585,16 @@ fn validate_records_uncached(
                     results: Rc::clone(&results), followups: Rc::clone(&followups),
                 },
             };
-            super::selective_verification::managed::execution::validate_record_from_prefix(record, &prefix)
-                .map_err(|_| DelegatedLifecycleError::PersistedLifecycleInvalid("잘못된 관리형 검증 실행입니다"))?;
+            if super::stage_transition::is_record(record) {
+                super::stage_transition::validate_record_from_prefix(record, &prefix, state)
+                    .map_err(|_| DelegatedLifecycleError::PersistedLifecycleInvalid("검토된 단계 전환이 올바르지 않습니다"))?;
+            } else if super::delegated_restriction_service::is_record(record) {
+                super::delegated_restriction_service::validate_record_from_prefix(record, &prefix)
+                    .map_err(|_| DelegatedLifecycleError::PersistedLifecycleInvalid("위임 작업에 대한 사용자 권한 철회가 올바르지 않습니다"))?;
+            } else {
+                super::selective_verification::managed::execution::validate_record_from_prefix(record, &prefix)
+                    .map_err(|_| DelegatedLifecycleError::PersistedLifecycleInvalid("관리형 검증 실행이 올바르지 않습니다"))?;
+            }
         }
         if super::runtime_recovery_service::decode(record)
             .map_err(|error| DelegatedLifecycleError::PersistedLifecycleInvalid(error.0))?
@@ -1688,6 +1711,9 @@ fn validate_records_uncached(
             ) {
                 // The dedicated canonical close gate validates the typed XUT1/XFT1 payload and complete
                 // reviewed prefix. It is a structural terminal barrier, not a delegated result.
+            } else if super::stage_transition::is_record(record) {
+                // Validated against the completed prefix above, including the exact current
+                // return. It is a new attempt, not acceptance of a replacement worker.
             } else if super::runtime_recovery_service::is_retry(record) {
                 super::runtime_recovery_service::validate_retry(record, &records[..position])
                     .map_err(|error| DelegatedLifecycleError::PersistedLifecycleInvalid(error.0))?;
@@ -2315,6 +2341,9 @@ pub(crate) fn has_exact_unjudged_return(
 }
 
 fn judgment_disposes_return(record: &StoredCanonicalSource, return_id: &str) -> bool {
+    if super::stage_transition::reviews_return(record, return_id) {
+        return true;
+    }
     if followup::reviews_result(record, return_id) {
         return true;
     }
@@ -2437,25 +2466,10 @@ pub(crate) fn validate_accepted_stage9_reporter(
             "Stage 9 close operations do not descend from the exact accepted reporter result",
         ));
     }
-    let mut accepted_stage8_judgments = records.iter().filter(|record| {
-        record.source().stage() == CanonicalStage::Verification
-            && matches!(
-                record.action(),
-                Some(PersistedCycleAction::Judgment(action))
-                    if action.kind() == JudgmentKind::AcceptedForReport
-                        && action.next() == NextDecision::Enter(CanonicalStage::ReportClose)
-            )
-    });
-    let stage8_judgment = accepted_stage8_judgments.next().ok_or(
-        DelegatedLifecycleError::PersistedLifecycleInvalid(
-            "accepted Stage 9 reporter has no exact accepted Stage 8 judgment",
-        ),
-    )?;
-    if accepted_stage8_judgments.next().is_some() {
-        return Err(DelegatedLifecycleError::PersistedLifecycleInvalid(
-            "accepted Stage 9 reporter has ambiguous accepted Stage 8 judgments",
-        ));
-    }
+    let injection_position = records.iter().position(|r| r.source().record_id() == injection_record_id)
+        .ok_or(DelegatedLifecycleError::PersistedStateMismatch)?;
+    let stage8_judgment = super::stage_transition::report_verification_basis(&records[..injection_position])
+        .map_err(|_| DelegatedLifecycleError::PersistedLifecycleInvalid("보고 활성화에 선택된 검증 근거가 없습니다"))?;
     let stage8_return_record_id =
         stage8_judgment.source().related_source_record_ids().first().ok_or(
             DelegatedLifecycleError::PersistedLifecycleInvalid(
@@ -2471,9 +2485,9 @@ pub(crate) fn validate_accepted_stage9_reporter(
         ))?;
     let stage8_outcome =
         validate_accepted_stage8_judgment(stage8_result, stage8_judgment, records)?;
-    if stage8_outcome != Stage8CheckMatrixOutcome::Pass {
+    if !stage8_outcome.requirements_satisfied() {
         return Err(DelegatedLifecycleError::PersistedLifecycleInvalid(
-            "accepted Stage 9 reporter does not descend from an exact Stage 8 PASS matrix",
+            "채택된 Stage 9 보고 담당이 정확한 Stage 8 PASS 검사표의 계보에 속하지 않습니다",
         ));
     }
     result.stage9_presentation_return().map_err(|_| {
@@ -3059,6 +3073,39 @@ fn validate_injection_authority(
         ));
     }
     let previous = find_record(records, injection.previous_judgment_record_id())?;
+    if super::stage_transition::is_record(previous) {
+        let data = super::stage_transition::decode(previous.source())
+            .map_err(|_| DelegatedLifecycleError::InvalidSource("전환 입력이 올바르지 않습니다"))?;
+        let context = super::stage_transition::instruction_context(&data)
+            .map_err(|_| DelegatedLifecycleError::InvalidSource("전환 맥락이 올바르지 않습니다"))?;
+        if !injection.cautions().contains(&context) {
+            return Err(DelegatedLifecycleError::InvalidSource("새 지시에 해당 전환 선택이 누락되었습니다"));
+        }
+    }
+    if injection.attempt().stage() == CanonicalStage::Correction
+        && injection.stage_work_input().starts_with("XAVI_STAGE7_WORK_INPUT_V2\n")
+    {
+        let work = super::stage_report_evidence_decoder::decode_stage7_work_input(injection.stage_work_input())
+            .map_err(|_| DelegatedLifecycleError::InvalidSource("전환 정정 입력이 올바르지 않습니다"))?;
+        let origin = find_record(records, work.correction_source().return_record_id())?;
+        let data = super::stage_transition::decode(origin.source())
+            .map_err(|_| DelegatedLifecycleError::InvalidSource("정정이 전환을 선택하지 않았습니다"))?;
+        let expected = super::stage_report_evidence_decoder::ResolvedStage7CorrectionSourceV1::from_transition(
+            super::stage_transition::SourceRef::of(origin),
+            data.request.findings.iter().map(|finding| finding.id.clone()).collect(),
+        ).map_err(|_| DelegatedLifecycleError::InvalidSource("전환 지적 사항이 없습니다"))?;
+        if !super::stage_transition::is_record(origin)
+            || data.request.target != 7
+            || records.iter().rev().find(|row| super::stage_transition::is_record(row))
+                .is_none_or(|latest| latest.source().record_id() != origin.source().record_id())
+            || data.approval.record_id != injection.approval_evidence_record_id()
+            || work.correction_source() != &expected
+            || !has_ancestor(records, previous.source().record_id(), origin.source().record_id())
+            || injection.stage_code_change_contract_version() != Some(ody_domain::project_report::StageCodeChangeVersion::V4)
+        {
+            return Err(DelegatedLifecycleError::InvalidSource("정정 지적 사항이 정확한 전환 권한 근거와 다릅니다"));
+        }
+    }
     if injection.attempt().stage() == CanonicalStage::Correction
         && let Some(original) =
             crate::services::delegation_recovery_service::recovery_injection_for_retry(
@@ -3890,7 +3937,7 @@ const fn prospective_stage8_pair_is_valid(
     matches!(
         (outcome, kind, next),
         (
-            Stage8CheckMatrixOutcome::Pass,
+            Stage8CheckMatrixOutcome::Pass | Stage8CheckMatrixOutcome::RequiredSetSatisfied,
             JudgmentKind::AcceptedForReport,
             NextDecision::Enter(CanonicalStage::ReportClose)
         ) | (
@@ -4424,8 +4471,7 @@ fn validate_persisted_delegated_judgment(
             "delegated judgment does not consume only its exact raw return",
         )
     })?;
-    if reservation.injection().stage_code_change_contract_version()
-        == Some(ody_domain::project_report::StageCodeChangeVersion::V3)
+    if reservation.injection().stage_code_change_contract_version().is_some_and(|version| version.is_stored_reference())
     {
         validate_typed_judgment_with_evidence(result, action.kind(), action.next(), prior)?;
     }

@@ -182,6 +182,8 @@ pub enum JudgmentKind {
     VerificationCorrectionRequired,
     /// A reviewed Stage 8 result requires a revised plan and fresh Stage 3 user approval.
     VerificationPlanRevisionRequired,
+    /// An evidence-bound review selects a new attempt without discarding earlier work.
+    StageTransitionReviewed,
 }
 
 impl JudgmentKind {
@@ -338,7 +340,11 @@ impl CycleState {
                 (attempt, transition_from_active(attempt, kind, next)?)
             }
             CycleStateView::ReportCloseOperations(attempt) => {
-                (attempt, transition_from_report_close(attempt, kind, next)?)
+                (attempt, if kind == JudgmentKind::StageTransitionReviewed {
+                    reviewed_stage_transition(attempt, next)?
+                } else {
+                    transition_from_report_close(attempt, kind, next)?
+                })
             }
             CycleStateView::InterruptHandoffPending(attempt) => {
                 let next_state = match (kind, next) {
@@ -557,6 +563,9 @@ fn transition_from_active(
     kind: JudgmentKind,
     next: NextDecision,
 ) -> Result<CycleState, TransitionError> {
+    if kind == JudgmentKind::StageTransitionReviewed {
+        return reviewed_stage_transition(attempt, next);
+    }
     if let Some(state) = cross_cutting_transition(attempt, kind, next) {
         return Ok(state);
     }
@@ -573,6 +582,23 @@ fn transition_from_active(
         | CanonicalStage::ReportClose => transition_from_delegated_stage(attempt, kind, next),
         CanonicalStage::FinalReport => transition_from_final_report(attempt, kind, next),
     }
+}
+
+// This table admits structure only. Application validation must prove the current owner,
+// settled work, original approval, retained artifacts and the exact transition payload.
+fn reviewed_stage_transition(
+    attempt: StageAttempt,
+    next: NextDecision,
+) -> Result<CycleState, TransitionError> {
+    let NextDecision::Enter(target) = next else {
+        return Err(TransitionError::InvalidJudgmentDecision);
+    };
+    if attempt.stage().number() < 4
+        || !matches!(target.number(), 2 | 4..=9)
+    {
+        return Err(TransitionError::InvalidJudgmentDecision);
+    }
+    enter_immediate(attempt, target)
 }
 
 fn cross_cutting_transition(

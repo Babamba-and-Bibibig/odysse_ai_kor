@@ -95,8 +95,18 @@ pub(super) fn prepare_reporter_handoff(
     let reporter_input = reader.freeze_stage9_reporter_input(
         triggering_cycle_id,
         canonical_cutoff,
-        reporter_contract_version,
+        if reporter_contract_version == Stage9ReporterContractVersion::V5 { Stage9ReporterContractVersion::V4 } else { reporter_contract_version },
     )?;
+    let reporter_input = if reporter_contract_version == Stage9ReporterContractVersion::V5 {
+        let database = bootstrap_root.join(".xavi/cycles").join(triggering_cycle_id).join("canonical.sqlite3");
+        let snapshot = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(&database, triggering_cycle_id)?;
+        let mut packet: serde_json::Value = serde_json::from_str(reporter_input.serialized_handoff())?;
+        packet["format_identifier"] = serde_json::json!("xavi.stage9-reporter-evidence.v5");
+        packet["report_reentry"] = ody_application::services::stage_transition::report_reentry_binding(
+            snapshot.records(), attempt_sequence.get())?;
+        FrozenStage9ReporterInput::new(reporter_contract_version,
+            "xavi.stage9-reporter-evidence.v5", serde_json::to_string(&packet)?)?
+    } else { reporter_input };
     if reporter_input.reporter_contract_version() != reporter_contract_version {
         return Err("확정된 Stage 9 보고 담당 입력이 요청한 계약 버전을 변경했습니다".into());
     }
@@ -231,6 +241,7 @@ fn materialize_reporter_handoff(
         Stage9ReporterContractVersion::V2 => "v2",
         Stage9ReporterContractVersion::V3 => "v3",
         Stage9ReporterContractVersion::V4 => "v4",
+        Stage9ReporterContractVersion::V5 => "v5",
     };
     let format_identifier = reporter_input.format_identifier();
     let stage_work_input = format!(
@@ -271,6 +282,7 @@ fn validate_prepared_reporter_handoff(
         Stage9ReporterContractVersion::V2 => "v2",
         Stage9ReporterContractVersion::V3 => "v3",
         Stage9ReporterContractVersion::V4 => "v4",
+        Stage9ReporterContractVersion::V5 => "v5",
     };
     let version_values = stage_work_input
         .lines()

@@ -212,6 +212,13 @@ impl CanonicalSourceCommit {
                     "종료 중단에는 전용 종료 관문이 필요합니다",
                 ));
             }
+            PersistedCycleAction::Judgment(judgment)
+                if judgment.kind() == JudgmentKind::StageTransitionReviewed =>
+            {
+                return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
+                    "검토된 단계 전환에는 전용 적용 관문이 필요합니다",
+                ));
+            }
             PersistedCycleAction::Judgment(_) => {}
         }
         if is_active_delegated_judgment(before, &action) {
@@ -222,6 +229,23 @@ impl CanonicalSourceCommit {
         if is_close_lifecycle_judgment(before, &action) {
             return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
                 "Stage 9 마감 또는 Stage 10 판단에는 마감 수명주기 적용 조건이 필요합니다",
+            ));
+        }
+        Self::with_action_internal(expected_previous_order, before, after, source, action)
+    }
+
+    pub(crate) fn stage_transition_with_action(
+        expected_previous_order: u64,
+        before: CycleState,
+        after: CycleState,
+        source: CanonicalSourceEnvelope,
+        action: PersistedCycleAction,
+    ) -> Result<Self, CanonicalCommitValidationError> {
+        if !matches!(&action, PersistedCycleAction::Judgment(j)
+            if j.kind() == JudgmentKind::StageTransitionReviewed)
+        {
+            return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
+                "단계 전환에는 해당 정형 판단이 필요합니다",
             ));
         }
         Self::with_action_internal(expected_previous_order, before, after, source, action)
@@ -327,11 +351,11 @@ impl CanonicalSourceCommit {
             PersistedCycleAction::Judgment(judgment)
                 if matches!(
                     judgment.kind(),
-                    JudgmentKind::InterruptReceived | JudgmentKind::UserTerminated | JudgmentKind::FailureTerminated
+                    JudgmentKind::InterruptReceived | JudgmentKind::UserTerminated | JudgmentKind::FailureTerminated | JudgmentKind::StageTransitionReviewed
                 )
         ) {
             return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
-                "위임 결과가 중단 또는 사용자 종료 경계를 대체할 수 없습니다",
+                "위임 결과는 중단 또는 사용자 종료 경계를 대체할 수 없습니다",
             ));
         }
         if !is_active_delegated_judgment(before, &action) {
@@ -699,6 +723,10 @@ fn validate_direct_lineage_with_authority(
     prior: &[StoredCanonicalSource],
     authority: Option<&RecoveryAuthority>,
 ) -> Result<(), CanonicalCommitValidationError> {
+    if crate::services::stage_transition::is_record(record) {
+        return crate::services::stage_transition::validate_record(record, prior)
+            .map_err(|_| lineage_mismatch("검토된 단계 전환이 올바르지 않습니다"));
+    }
     if crate::services::control_boundary_service::root_turn_recovery::is_record(record) {
         return crate::services::control_boundary_service::root_turn_recovery::record_is_exact(record, prior)
             .then_some(())
@@ -1999,9 +2027,13 @@ fn validate_judgment_source(
     source: &CanonicalSourceEnvelope,
     judgment: &PersistedJudgmentAction,
 ) -> Result<(), CanonicalCommitValidationError> {
+    if judgment.kind() == JudgmentKind::StageTransitionReviewed {
+        return crate::services::stage_transition::validate_source(before, source, judgment)
+            .map_err(|_| lineage_mismatch("단계 전환 원문이 올바르지 않습니다"));
+    }
     let attempt =
         before.attempt().ok_or(CanonicalCommitValidationError::SourceSemanticMismatch(
-            "판단 원문에는 활성 싸이클 시도가 필요합니다",
+            "판단 원문에는 활성 작업싸이클 시도가 필요합니다",
         ))?;
     if judgment.kind() == JudgmentKind::FailureTerminated {
         let evidence =
@@ -2193,6 +2225,14 @@ fn validate_control_source(
         return delegation_recovery_service::validate_recovery_source(before, source, &data)
             .map_err(|error| lineage_mismatch(error.0));
     }
+    if kind == PersistedControlKind::DelegatedRestriction {
+        if payload != crate::services::code_change_evidence::projection_from_hash(source.payload_hash())
+            || !(4..=9).contains(&source.stage().number()) || source.role() != CanonicalRole::Orchestra
+            || source.kind() != CanonicalSourceKind::RuntimeBoundary {
+            return Err(lineage_mismatch("권한 철회 원문이 정확한 루트 판단과 다릅니다"));
+        }
+        return Ok(());
+    }
     if kind == PersistedControlKind::VerificationInputReview {
         if payload != crate::services::code_change_evidence::projection_from_hash(source.payload_hash())
             || source.stage() != CanonicalStage::Verification || source.role() != CanonicalRole::Orchestra
@@ -2219,9 +2259,9 @@ fn validate_control_source(
         return validate_post_judgment_recovery_source(before, source, payload);
     }
     let expected = match kind {
-        PersistedControlKind::RootTurnRecovery => unreachable!("root turn recovery was validated above"),
-        PersistedControlKind::VerificationExecution | PersistedControlKind::VerificationInputReview => {
-            unreachable!("검증 실행은 해당 타입의 출처 검증기를 통해 반환됐습니다")
+        PersistedControlKind::RootTurnRecovery => unreachable!("루트 턴 복구는 위에서 검증되었습니다"),
+        PersistedControlKind::VerificationExecution | PersistedControlKind::VerificationInputReview | PersistedControlKind::DelegatedRestriction => {
+            unreachable!("검증 실행이 해당 정형 원문 검증기를 통해 반환되었습니다")
         }
         PersistedControlKind::CodeChangeEvidence => {
             if payload != crate::services::code_change_evidence::projection_from_hash(source.payload_hash()) {

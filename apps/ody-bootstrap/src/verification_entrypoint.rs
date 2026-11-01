@@ -293,6 +293,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         return Ok(());
     }
     let binding = DelegatedLifecycleService::executing_code_binding(records, injection_id)?;
+    ody_application::services::delegated_restriction_service::active(records, &injection)?.deny_program_start()?;
     let command = execution::command(&injection, records, check_id)?;
     managed::allow_start(&injection, records, check_id)?;
     let declared = control_boundary_service::verification_evidence_files(
@@ -390,7 +391,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
     let paths = execution::output_names(check_id).map(|name| {
         format!(".xavi/validation/{cycle}/stage8-attempt{}/{name}", injection.attempt().sequence())
     });
-    let spawn = || -> Result<std::process::Child> {
+    let spawn = || -> Result<(std::process::Child, Option<Box<dyn Error + Send + Sync>>)> {
         for path in &runtime {
             directory(root, Path::new(path))?;
         }
@@ -401,22 +402,24 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         let captured = verification_inputs::capture_resolved(project, &definition)?;
         managed::matches_snapshot(&injection, &captured.snapshot)?;
         let executable = captured.executables.get(check_id).ok_or("캡처된 실행파일이 없습니다")?;
-        Ok(verification_inputs::process_command(project, &command, executable)
-            .map_err(|error| format!("검증 검사 {check_id:?} command.cwd {:?}: {error}", command.cwd))?
-            .stdin(Stdio::null())
-            .stdout(Stdio::from(stdout))
-            .stderr(Stdio::from(stderr))
-            .spawn()?)
+        let mut process = verification_inputs::process_command(project, &command, executable)
+            .map_err(|error| format!("검증 검사 {check_id:?} command.cwd {:?}: {error}", command.cwd))?;
+        process.stdin(Stdio::null()).stdout(Stdio::from(stdout)).stderr(Stdio::from(stderr));
+        with_execution_boundary(root, &database, cycle, &injection, binding.source().record_id(), || {
+            let child = process.spawn()?;
+            let start_error = record(Event::Started { pid: child.id() }).err();
+            // Preserve the actual child even if its Started receipt could not be stored.
+            Ok((child, start_error))
+        })
     };
-    let mut child = match spawn() {
-        Ok(child) => child,
+    let (mut child, start_error) = match spawn() {
+        Ok(started) => started,
         Err(e) => {
             record(Event::NotStarted { error: e.to_string() })?;
             return Err(e);
         }
     };
     let pid = child.id();
-    let start_error = record(Event::Started { pid }).err();
     // Even if the Started append loses a race, this is still the one known child.
     // A failed wait remains unresolved; PID absence must never manufacture completion.
     let outcome = child.wait()?;
@@ -454,6 +457,34 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         "start_record_warning":start_error.map(|e|e.to_string())})
     );
     Ok(())
+}
+
+/// Shares the short control lock with withdrawal registration, never with child execution/wait.
+/// The closure may start once and must retain a real child even if recording its start fails.
+pub(crate) fn with_execution_boundary<T>(
+    root: &Path,
+    database: &Path,
+    cycle: &str,
+    injection: &ody_domain::canonical_delegation::CompleteDelegatedInjection,
+    binding_id: &str,
+    start: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    let store = ody_project_system::codex_hook::BashAdmissionStore::new(root, cycle)?;
+    let _lock = store.try_cycle_control_lock()?;
+    let latest = CanonicalEvidenceStoreFactory.load_snapshot(database, cycle)?;
+    let encoded = injection.encode();
+    let owner = latest.records().iter().find(|r| {
+        r.source().kind() == CanonicalSourceKind::InjectionBundle && r.source().payload() == encoded
+    }).ok_or("예약된 지시가 없습니다")?;
+    let binding = DelegatedLifecycleService::executing_code_binding(latest.records(), owner.source().record_id())?;
+    if binding.source().record_id() != binding_id {
+        return Err("시작 전에 예약된 실행 연결이 변경되었습니다".into());
+    }
+    ody_application::services::delegated_restriction_service::active(latest.records(), injection)?.deny_program_start()?;
+    if managed::is_managed(injection.stage_work_input()) {
+        managed::input_review::require_unchanged(injection, latest.records())?;
+    }
+    start()
 }
 
 /// Evidence assembly only reads exact declared files; symlink components are not evidence.

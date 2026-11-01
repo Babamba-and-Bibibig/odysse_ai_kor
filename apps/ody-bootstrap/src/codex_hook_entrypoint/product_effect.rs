@@ -129,8 +129,7 @@ pub(super) fn pre(
         ProductEffectActor::NonCurrent
     };
     let code_injection = delegate.as_ref().and_then(|view| view.injection())
-        .filter(|injection| code_stage && injection.stage_code_change_contract_version()
-            == Some(ody_domain::project_report::StageCodeChangeVersion::V3))
+        .filter(|injection| code_stage && injection.stage_code_change_contract_version().is_some_and(|version| version.is_stored_reference()))
         .map(|injection| injection.encode());
     let verification = state.attempt().is_some_and(|attempt| attempt.stage() == CanonicalStage::Verification);
     let mut declared = Vec::new();

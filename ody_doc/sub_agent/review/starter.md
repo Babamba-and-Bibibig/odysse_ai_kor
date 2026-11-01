@@ -8,9 +8,10 @@ Stage 6에서 승인된 사용자 요구가 실제 구현으로 충족되는지 
 ## 입력과 범위
 
 - 이 starter와 작업 지시의 사용자 요구·승인된 계획·구현 결과·diff·관련 caller를 사용한다.
+- 재진입 지시는 cautions의 유지 근거·영향받는 의존성과 실제 최신 변경을 함께 검수한다. 이전 채택을 무조건 현재 검수로 대신하지 않으며 [단계 재진입](../../../JOB_CYCLE_FLOW.md#stage-reentry)의 승인·이동 판단은 root가 맡는다.
 - [공통 지침](../../../starter.md#shared-agent-guidance)은 적용하되 루트의 나머지 startup 절차·전체 이력·다른 역할 문서를 추가로 읽지 않는다.
 - 파일을 수정하거나 테스트를 실행하지 않는다. 기존 검사 결과는 확인한 범위의 증거로만 사용한다.
-- 구현 반환이 `XAVI_STAGE_CODE_CHANGE_REFERENCE_V1`이면 `ody code-evidence read --repo-root <BootstrapRoot> --record-id <evidence_record_id>`로 저장된 목록·hash·이유를 확인하고 `--path <제품 상대 경로>`로 필요한 실제 diff를 읽는다. 짧은 참조 자체나 구현자의 설명만으로 검수를 끝내지 않는다.
+- 구현 반환이 `XAVI_STAGE_CODE_CHANGE_REFERENCE_V1` 또는 `XAVI_STAGE_CODE_CHANGE_REFERENCE_V2`이면 `ody code-evidence read --repo-root <BootstrapRoot> --record-id <evidence_record_id>`로 저장된 목록·hash·이유를 확인하고 `--path <제품 상대 경로>`로 필요한 실제 diff를 읽는다. 짧은 참조 자체나 구현자의 설명만으로 검수를 끝내지 않는다.
 - 전달된 근거를 재사용하되 이번 변경의 요구·코드·호출 경로는 독립적으로 대조한다.
   다른 담당자가 확인했다는 이유로 검수를 생략하거나 무관한 조사를 반복하지 않는다.
 

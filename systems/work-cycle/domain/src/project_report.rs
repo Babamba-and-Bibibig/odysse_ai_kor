@@ -9,7 +9,7 @@ use std::fmt;
 use std::num::NonZeroU64;
 
 use crate::canonical_cycle::{CanonicalStage, JudgmentKind, NextDecision};
-use crate::canonical_delegation::{Stage8CheckMatrix, Stage8CheckMatrixOutcome};
+use crate::canonical_delegation::Stage8CheckMatrix;
 use crate::canonical_evidence::Sha256Digest;
 
 mod boundary;
@@ -696,8 +696,7 @@ impl StageTimeline {
     pub fn accepted_for_report(&self, reference: &ReportEvidenceReference) -> bool {
         let Some(attempt) = self.attempts.last() else { return false };
         if self.stage != CanonicalStage::Verification
-            || attempt.stage8_check_matrix().map(Stage8CheckMatrix::outcome)
-                != Some(Stage8CheckMatrixOutcome::Pass)
+            || !attempt.stage8_check_matrix().is_some_and(|matrix| matrix.outcome().requirements_satisfied())
         { return false; }
         let Some(selected) = attempt.orchestra_decision() else { return false };
         let mut accepted = attempt.orchestra_decisions().iter().filter(|decision| {

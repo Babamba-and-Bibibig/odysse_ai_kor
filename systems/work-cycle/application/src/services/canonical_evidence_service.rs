@@ -400,6 +400,24 @@ impl CanonicalEvidenceService {
         self.finish_judgment_append(&command, transition)
     }
 
+    pub(crate) fn append_stage_transition(
+        &self,
+        state: CycleState,
+        expected_previous_order: u64,
+        source: CanonicalSourceEnvelope,
+        rationale: String,
+        target: ody_domain::canonical_cycle::CanonicalStage,
+    ) -> CanonicalEvidenceServiceResult<JudgmentAppend> {
+        let transition = state.apply_judgment(
+            JudgmentKind::StageTransitionReviewed, rationale, NextDecision::Enter(target),
+        )?;
+        let command = CanonicalSourceCommit::stage_transition_with_action(
+            expected_previous_order, state, transition.next_state(), source,
+            PersistedCycleAction::from_transition(&transition),
+        )?;
+        self.finish_judgment_append(&command, transition)
+    }
+
     pub(crate) fn append_stage4_timeout_correction(
         &self,
         state: CycleState,

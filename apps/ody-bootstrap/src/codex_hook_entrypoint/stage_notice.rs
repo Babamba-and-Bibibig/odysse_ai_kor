@@ -1,4 +1,4 @@
-//! Human-only stage labels; never an additional model message or execution authority.
+//! Shared stage labels; never a stage transition or execution authority.
 
 use super::*;
 use serde_json::Value;
@@ -107,16 +107,19 @@ pub(super) fn with_label(notice: &str, label: &str) -> String {
     format!("{notice}\n현재 단계: {label}")
 }
 
+pub(super) fn current_stage(state: CycleState) -> Option<CanonicalStage> {
+    state.attempt().map(|attempt| match state.view() {
+        CycleStateView::Waiting {
+            reason: WaitReason::UserApproval,
+            resume_at: CanonicalStage::UserApproval,
+            ..
+        } => CanonicalStage::UserApproval,
+        _ => attempt.stage(),
+    })
+}
+
 pub(super) fn state_label(state: CycleState) -> String {
-    if let Some(attempt) = state.attempt() {
-        let stage = match state.view() {
-            CycleStateView::Waiting {
-                reason: WaitReason::UserApproval,
-                resume_at: CanonicalStage::UserApproval,
-                ..
-            } => CanonicalStage::UserApproval,
-            _ => attempt.stage(),
-        };
+    if let Some(stage) = current_stage(state) {
         let phase = match state.view() {
             CycleStateView::Waiting { .. } => " · 대기",
             CycleStateView::Blocked(_) => " · 차단",
@@ -124,10 +127,9 @@ pub(super) fn state_label(state: CycleState) -> String {
             _ => "",
         };
         format!(
-            "Stage {}/10 · {} · 단계 실행 순번 {}{phase}",
+            "Stage {} ({}){phase}",
             stage.number(),
-            stage_work_name(stage),
-            attempt.sequence()
+            stage_work_name(stage)
         )
     } else {
         match state.view() {

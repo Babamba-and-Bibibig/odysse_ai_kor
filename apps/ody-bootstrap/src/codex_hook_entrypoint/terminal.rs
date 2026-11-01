@@ -23,7 +23,7 @@ use crate::project_history_entrypoint::{
 };
 
 use super::{
-    EntryResult, RootContext, captured_at, constrain_next_operation, open_control_read_only,
+    EntryResult, RootContext, captured_at, open_control_read_only,
     validate_root_authority,
 };
 
@@ -342,30 +342,36 @@ pub(super) fn route_stop_boundary_with_outcome(
                         None,
                     ));
                 }
-                let constraint = (|| -> EntryResult<_> {
-                    let store =
-                        ody_evidence_db::CanonicalEvidenceStoreFactory.open_read_only(database)?;
-                    let contract = NextOperationService::new(store).inspect(cycle_id)?;
-                    Ok(constrain_next_operation(
+                let constrained = (|| -> EntryResult<_> {
+                    let contract = NextOperationService::project_snapshot(cycle_id, &snapshot)?;
+                    super::constrain_next_operation_from_snapshot(
                         contract,
                         Path::new(root.bootstrap_root),
-                        database,
-                    )?
-                    .execution_constraint())
+                        &snapshot,
+                        None,
+                    )
                 })();
-                match constraint {
-                    Ok(Some(NextOperationExecutionConstraint::UnresolvedSubmitJudgment)) => {
-                        return close_failed_cycle(
-                            input,
-                            database,
-                            root,
-                            "판단 실행 효과가 미확정되어 안전하게 작업을 계속할 수 없습니다. 해당 명령을 다시 실행하지 않았습니다.",
-                        );
+                match constrained {
+                    Ok(contract) if contract.execution_constraint().is_some() => {
+                        if contract.execution_constraint()
+                            == Some(NextOperationExecutionConstraint::ProtectedOperationEffectUnknown)
+                            && contract.runtime_recovery_operation()
+                                .is_none_or(|recovery| recovery.operation().is_none())
+                        {
+                            return close_unresolved_protected_effect(input, database, root, &contract);
+                        }
+                        return Ok(StopBoundaryOutcome::new(CodexHookResponse::Block {
+                            reason: format!("{} {}",
+                                contract.unavailable_reason().unwrap_or("보호 명령의 실행 상태를 확인해야 합니다."),
+                                if contract.runtime_recovery_operation().is_some_and(|recovery| recovery.operation().is_some()) {
+                                    "현재 상태에 제공된 정식 RuntimeRecovery를 먼저 검토하세요."
+                                } else { "기존 실행·승인 대기를 유지합니다." }),
+                        }, None));
                     }
                     Err(error) => {
                         return Ok(StopBoundaryOutcome::new(
                             CodexHookResponse::Block { reason: format!(
-                                "Ody Stop 실행 제약 검사 실패: {error}; 싸이클 상태는 변경되지 않았습니다. 조회 실패만으로 미완료 응답 종료를 허용하지 않습니다. 원래 실행 효과를 보존하고 정식 복구 경로를 확인하세요."
+                                "Ody Stop 실행 제약 확인 실패: {error}; 싸이클 상태는 변경하지 않았습니다. 조회 실패만으로 미완료 응답 종료를 허용하지 않습니다. 원래 실행 효과를 보존하고 정식 복구 경로를 확인하세요."
                             ) },
                             None,
                         ));
@@ -498,6 +504,37 @@ pub(super) fn route_stop_boundary_with_outcome(
             "Ody 종료 연결 실패: {error}"
         ))),
     }
+}
+
+fn close_unresolved_protected_effect(
+    input: &CodexHookInput,
+    database: &Path,
+    root: &RootContext<'_>,
+    expected: &ody_application::services::next_operation_service::NextOperationContract,
+) -> EntryResult<StopBoundaryOutcome> {
+    let admissions = ody_project_system::codex_hook::BashAdmissionStore::new(root.bootstrap_root, root.cycle_id)?;
+    let _lock = match admissions.try_cycle_control_lock() {
+        Ok(lock) => lock,
+        Err(error) => return Ok(StopBoundaryOutcome::new(CodexHookResponse::Block {
+            reason: format!("보호 명령 상태를 종료에 결속하지 못했습니다: {error}. 기존 실행 상태를 보존하며 종료하지 않습니다."),
+        }, None)),
+    };
+    let snapshot = CanonicalEvidenceStoreFactory.load_snapshot(database, root.cycle_id)?;
+    let contract = NextOperationService::project_snapshot(root.cycle_id, &snapshot)?;
+    let contract = super::constrain_next_operation_from_snapshot(
+        contract, Path::new(root.bootstrap_root), &snapshot, None,
+    )?;
+    if contract.snapshot_head_order() != expected.snapshot_head_order()
+        || contract.snapshot_head_hash() != expected.snapshot_head_hash()
+        || contract.execution_constraint() != Some(NextOperationExecutionConstraint::ProtectedOperationEffectUnknown)
+        || contract.runtime_recovery_operation().is_some_and(|recovery| recovery.operation().is_some())
+    {
+        return Ok(StopBoundaryOutcome::new(CodexHookResponse::Block {
+            reason: "종료 검토 중 실행 근거가 달라졌습니다. 현재 상태와 허용된 복구를 다시 확인하며 이전 근거로 오류 종료하지 않습니다.".into(),
+        }, None));
+    }
+    close_failed_cycle(input, database, root,
+        "보호 명령의 실행 결과가 확정되지 않아 안전하게 진행할 수 없으며 현재 허용된 실행·복구가 없습니다. 원래 실행 근거와 오류를 보존하고 해당 효과를 다시 실행하지 않았습니다.")
 }
 
 pub(super) fn bind_terminal_history(

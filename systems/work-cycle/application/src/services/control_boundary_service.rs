@@ -650,7 +650,30 @@ impl ControlBoundaryService {
         }
     }
 
-    /// Appends one Stage 2 orchestra plan against its semantic Stage 1 judgment.
+    /// Validates a Stage 2 plan against one immutable snapshot without starting its append.
+    /// Exact stored replay is checked before prospective activation and current-authority rules.
+    ///
+    /// # Errors
+    /// Rejects a conflicting replay or an invalid plan source, activation, or authority.
+    pub fn validate_plan_from_snapshot(
+        cycle_id: &str,
+        source: &CanonicalSourceEnvelope,
+        records: &[StoredCanonicalSource],
+    ) -> ControlBoundaryResult<()> {
+        if source.cycle_id() != cycle_id {
+            return Err(ControlBoundaryError::InvalidControlSource);
+        }
+        if let Some(position) = existing_record_position(records, source.record_id()) {
+            if records[position].source() != source || !is_exact_orchestra_plan(&records[position]) {
+                return Err(ControlBoundaryError::InvalidControlSource);
+            }
+            replay_ordered_records(&records[..position])?;
+            return Ok(());
+        }
+        validate_new_plan(cycle_id, source, records).map(|_| ())
+    }
+
+    /// Appends one Stage 2 orchestra plan against its exact activating judgment.
     ///
     /// Exact record-ID replay reaches the canonical store before prospective lineage checks, while
     /// a new row commits at the physical head and relates only to the resolved semantic subject.
@@ -668,34 +691,10 @@ impl ControlBoundaryService {
             let state = replay_ordered_records(&records[..position])?;
             return Ok(self.evidence.append_source(state, position as u64, source.clone())?);
         }
-        let state = replay_ordered_records(&records)?;
-        let boundary = resolve_settled_control_suffix(&records)?;
-        let subject = boundary.semantic_subject();
-        let exact_subject = stage_two_plan_activation_is_exact(
-            &records,
-            boundary.semantic_position(),
-            subject,
-            CycleStateFingerprint::of(state),
-        );
-        let recovery = exact_recovery_authority(&records)?;
-        if !matches!(
-            state.view(),
-            CycleStateView::Active(attempt) if attempt.stage() == CanonicalStage::OrchestraPlan
-        ) || !exact_subject
-            || !foundation_authority_is_exact(&records)
-            || source.cycle_id() != cycle_id
-            || source.stage() != CanonicalStage::OrchestraPlan
-            || source.role() != CanonicalRole::Orchestra
-            || source.kind() != CanonicalSourceKind::OrchestraPlan
-            || source.related_source_record_ids() != [subject.source().record_id().to_owned()]
-            || DelegatedPlanAuthority::decode(source.payload()).is_err()
-            || !is_exact_root_provenance(source.runtime(), &recovery)
-        {
-            return Err(ControlBoundaryError::InvalidControlSource);
-        }
+        let (state, order) = validate_new_plan(cycle_id, source, &records)?;
         Ok(self.evidence.append_source(
             state,
-            boundary.physical_head().order().get(),
+            order,
             source.clone(),
         )?)
     }
@@ -2671,6 +2670,7 @@ fn identity_stream_matches(
                             || control.kind() == PersistedControlKind::DelegationRecovery
                             || control.kind() == PersistedControlKind::RuntimeRecovery
                             || control.kind() == PersistedControlKind::VerificationInputReview
+                            || control.kind() == PersistedControlKind::DelegatedRestriction
                 ) =>
             {
                 is_exact_root_provenance(runtime, &record_authority)
@@ -3210,6 +3210,35 @@ fn nondelegated_judgment_subject_is_exact(
     }
 }
 
+fn validate_new_plan(
+    cycle_id: &str,
+    source: &CanonicalSourceEnvelope,
+    records: &[StoredCanonicalSource],
+) -> ControlBoundaryResult<(CycleState, u64)> {
+    let _memo = super::delegated_lifecycle_service::DelegatedValidationMemoFrame::enter(records);
+    let state = replay_ordered_records(records)?;
+    let boundary = resolve_settled_control_suffix(records)?;
+    let subject = boundary.semantic_subject();
+    let recovery = exact_recovery_authority(records)?;
+    if !matches!(state.view(), CycleStateView::Active(attempt)
+        if attempt.stage() == CanonicalStage::OrchestraPlan)
+        || !stage_two_plan_activation_is_exact(
+            records, boundary.semantic_position(), subject, CycleStateFingerprint::of(state),
+        )
+        || !foundation_authority_is_exact(records)
+        || source.cycle_id() != cycle_id
+        || source.stage() != CanonicalStage::OrchestraPlan
+        || source.role() != CanonicalRole::Orchestra
+        || source.kind() != CanonicalSourceKind::OrchestraPlan
+        || source.related_source_record_ids() != [subject.source().record_id().to_owned()]
+        || DelegatedPlanAuthority::decode(source.payload()).is_err()
+        || !is_exact_root_provenance(source.runtime(), &recovery)
+    {
+        return Err(ControlBoundaryError::InvalidControlSource);
+    }
+    Ok((state, boundary.physical_head().order().get()))
+}
+
 fn stage_two_plan_activation_is_exact(
     records: &[StoredCanonicalSource],
     position: usize,
@@ -3225,6 +3254,11 @@ fn stage_two_plan_activation_is_exact(
                 && record.source().kind() == CanonicalSourceKind::OrchestraJudgment =>
         {
             match (record.source().stage(), action.kind(), action.next()) {
+                (
+                    _,
+                    JudgmentKind::StageTransitionReviewed,
+                    NextDecision::Enter(CanonicalStage::OrchestraPlan),
+                ) => super::stage_transition::validate_record(record, &records[..position]).is_ok(),
                 (
                     CanonicalStage::UserRequest,
                     JudgmentKind::RequestAccepted,
@@ -3245,6 +3279,16 @@ fn stage_two_plan_activation_is_exact(
                     JudgmentKind::PlanRevisionRequired,
                     NextDecision::RetryCurrent,
                 ) => plan_judgment_is_exact(records, position, record),
+                (
+                    CanonicalStage::Verification,
+                    JudgmentKind::VerificationPlanRevisionRequired,
+                    NextDecision::Enter(CanonicalStage::OrchestraPlan),
+                ) => {
+                    // Reuse the delegated return/judgment validator rather than accepting
+                    // a Stage 8 label or duplicating its authority and FAIL/UNRUN rules.
+                    let prefix = &records[..=position];
+                    DelegatedLifecycleService::validate_history(prefix).is_ok()
+                }
                 _ => false,
             }
         }

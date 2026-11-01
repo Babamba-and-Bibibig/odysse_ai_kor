@@ -9,11 +9,16 @@ pub(in crate::services::next_operation_service) fn for_operation(
 ) -> Vec<RequiredInput> {
     let Some(operation) = operation else { return Vec::new() };
     match operation {
+        NextOperation::ReviewStageTransition => vec![
+            record_id(),
+            stdin("transition_review_json",
+                "작업싸이클 전환 준비에서 나온 JSON: target, change_kind, reason, 실제 근거, current_assignment_review, retained_artifacts, affected_dependencies, remaining_work 및 뒤늦게 발견된 지적 사항. 참조와 상속된 제한은 이 정확한 스냅샷에서 도출됩니다"),
+        ],
         NextOperation::RuntimeRecovery => vec![
             record_id(),
             stdin(
                 "recovery_review_json",
-                "head_id, head_order, head_hash, stage, attempt_sequence, authority_id, 원래 injection_id(또는 null), method(Continue, RecoverReturn, RetryStage), rationale, source_evidence, execution_evidence, execution(NotStarted, Ended, Unresolved), effects, remaining_work, evidence_ids를 포함한 JSON입니다. RetryStage에는 미사용 예약, 반환을 사용할 수 없는 실제 실행 완료 저장 기록, 또는 같은 시도의 실제 FAIL을 PASS로 대체한다는 이유만으로 거부된 정확한 완료 후속 증명이 필요합니다. 채택 가능하지만 아직 편입되지 않은 반환에는 RetryStage 대신 RecoverReturn을 사용하세요. 하나의 interruption_record_id를 선택하고 execution이 Unresolved인 Continue는 원래 상위 세션에서 같은 담당의 후속 작업을 예약합니다. remaining_work는 정확한 계속 진행 지시이며 이미 관측된 효과와 미확정 도구 결과를 반영해야 합니다. 경과 시간·PID 부재·침묵은 완료 근거가 아닙니다",
+                "head_id, head_order, head_hash, stage, attempt_sequence, authority_id, 원래 injection_id(또는 null), method(Continue, RecoverReturn, RetryStage), rationale, source_evidence, execution_evidence, execution(NotStarted, Ended, Unresolved), effects, remaining_work, evidence_ids를 포함한 JSON. RetryStage에는 아직 소비되지 않은 예약, 또는 실제 실행 완료가 저장되었으나 반환을 사용할 수 없는 경우, 또는 같은 시도에서 PASS가 실제 FAIL을 대체한다는 이유만으로 거부된 정확한 완료 후속 증명이 필요합니다. 허용 가능한 미반영 반환에는 RetryStage가 아니라 RecoverReturn을 사용합니다. 선택된 interruption_record_id 하나와 execution Unresolved를 포함한 Continue는 원래 상위 세션에서 같은 담당의 후속 진행을 예약합니다. remaining_work는 정확한 계속 진행 지시이며 이미 관측된 효과와 알 수 없는 도구 결과를 반영해야 합니다. 경과 시간·PID 부재·침묵은 완료의 근거가 아닙니다",
             ),
         ],
         NextOperation::ResumeClarification => vec![
@@ -24,7 +29,7 @@ pub(in crate::services::next_operation_service) fn for_operation(
                 true,
                 "sha256",
                 &[
-                    "현재 UserPrompt 훅에서 정확한 답변 후보 해시를 복사하세요. 대기 중인 추가 확인에 대한 실제 답변만 선택하세요",
+                    "현재 UserPrompt 훅에서 정확한 후보 다이제스트를 복사하세요. 대기 중인 추가 확인에 대한 실제 답변만 선택하세요",
                 ],
             ),
         ],
@@ -45,7 +50,7 @@ pub(in crate::services::next_operation_service) fn for_operation(
                 "unsigned_integer",
                 &["전송 전에 권위 있는 계획 바이트에서 계산해야 합니다"],
             ),
-            stdin("plan_text", "터미널이 아닌 표준 입력의 정확한 UTF-8 오케스트라 계획 텍스트"),
+            stdin("plan_text", "터미널이 아닌 표준 입력으로 제공되는 정확한 UTF-8 오케스트라 계획 텍스트"),
         ],
         NextOperation::SubmitJudgment => vec![
             record_id(),
@@ -57,25 +62,25 @@ pub(in crate::services::next_operation_service) fn for_operation(
                     .collect(),
             ),
             required("rationale", RequiredInputOrigin::CallerGenerated, "utf8"),
-            stdin("exact_source_bytes", "판단 대상의 정확하고 비어 있지 않은 원문 바이트"),
+            stdin("exact_source_bytes", "판단 대상인 비어 있지 않은 정확한 원문 바이트"),
         ],
         NextOperation::ReserveDelegatedFollowup => vec![
             record_id(),
             stdin(
                 "review_json",
-                "비어 있지 않은 summary, rationale, instruction을 포함한 정확한 JSON입니다. 같은 배정과 역할을 유지하며 다음 반환은 전체 결과 상태여야 합니다",
+                "공백뿐이지 않은 summary, rationale, instruction을 포함한 정확한 JSON; 같은 배정과 역할을 유지하며 다음 반환은 전체 결과 스냅샷이어야 합니다",
             ),
         ],
         NextOperation::ReviewDelegatedDispatch => vec![
             record_id(),
             stdin(
                 "review_json",
-                "decision(Approve 또는 Revise)과 비어 있지 않은 summary, rationale을 포함한 JSON입니다. 준비된 정확한 지시를 읽고 목적·정보·범위·완료 조건·선행 조건을 검토하세요",
+                "decision(Approve 또는 Revise), 공백뿐이지 않은 summary와 rationale을 포함한 JSON; 정확한 준비 지시를 읽고 목적·정보·범위·완료 기준·선행 조건을 검토하세요",
             ),
         ],
         NextOperation::RecordDelegationOmission => vec![stdin(
             "omission_report_json",
-            "비어 있지 않은 missing_information, discovery_basis, impact, required_correction을 포함한 JSON입니다. 실제 누락을 설명하고 최종 반환을 계속 기다리세요",
+            "공백뿐이지 않은 missing_information, discovery_basis, impact, required_correction을 포함한 JSON; 실제 누락을 설명하고 최종 반환을 계속 기다리세요",
         )],
         NextOperation::LaunchReservedFollowup => Vec::new(),
         NextOperation::SubmitPlanDecision => vec![
@@ -92,12 +97,12 @@ pub(in crate::services::next_operation_service) fn for_operation(
                     RequiredInputOrigin::Known,
                     true,
                     "utf8",
-                    &["각 Revise 재제출을 포함해 이 싸이클에서 고유해야 합니다. 정확한 재생만 원래 기록 및 전달 식별자를 유지합니다"],
+                    &["각 Revise 재제출을 포함하여 이 작업싸이클 안에서 고유해야 합니다. 정확한 재현에만 원래 기록 ID와 dispatch ID를 유지합니다"],
                 ),
                 required(
                     "purpose",
                     RequiredInputOrigin::CallerGenerated,
-                    "위임 AI가 작성한 정확하고 비어 있지 않은 UTF-8 목적",
+                    "위임하는 AI가 작성한 공백뿐이지 않은 정확한 UTF-8 목적",
                 ),
                 constrained(
                     "logical_agent_id",
@@ -105,15 +110,15 @@ pub(in crate::services::next_operation_service) fn for_operation(
                     true,
                     "lowercase_agent_name",
                     &[
-                        "소문자 ASCII·숫자·밑줄만 허용합니다",
+                        "ASCII 소문자·숫자·밑줄만 허용합니다",
                         "위임된 논리 에이전트를 식별해야 합니다",
-                        "이 싸이클의 다른 시도에서 쓴 논리 에이전트 식별자를 재사용할 수 없습니다",
+                        "이 작업싸이클의 다른 시도에서 사용한 논리 에이전트 ID를 재사용하면 안 됩니다",
                     ],
                 ),
             ];
             inputs.push(repository_root(true));
             if current_stage != Some(CanonicalStage::ReportClose) {
-                let mut constraints = vec!["정확하고 비어 있지 않은 UTF-8 위임 작업 입력"];
+                let mut constraints = vec!["공백뿐이지 않은 정확한 UTF-8 위임 작업 입력"];
                 if current_stage == Some(CanonicalStage::Verification) {
                     constraints.push(crate::services::selective_verification::INPUT_GUIDANCE);
                     constraints.push(crate::services::control_boundary_service::VERIFICATION_EVIDENCE_PATH_CONTRACT);

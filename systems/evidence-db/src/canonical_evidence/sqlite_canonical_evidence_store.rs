@@ -1038,7 +1038,7 @@ fn validate_pending_control_gate(
                     compact_pending = false;
                     interruption_pending = Some(record.source().record_id());
                 }
-                PersistedControlKind::VerificationExecution | PersistedControlKind::VerificationInputReview | PersistedControlKind::CodeChangeEvidence
+                PersistedControlKind::DelegatedRestriction | PersistedControlKind::VerificationExecution | PersistedControlKind::VerificationInputReview | PersistedControlKind::CodeChangeEvidence
                 | PersistedControlKind::CycleAuthority
                 | PersistedControlKind::UserContinuation
                 | PersistedControlKind::RootTurnRecovery
@@ -1840,7 +1840,7 @@ fn source_kind_from_stored(
             Some(PersistedCycleAction::Control(control))
                 if matches!(
                     control.kind(),
-                    PersistedControlKind::VerificationExecution | PersistedControlKind::VerificationInputReview | PersistedControlKind::CodeChangeEvidence
+                    PersistedControlKind::DelegatedRestriction | PersistedControlKind::VerificationExecution | PersistedControlKind::VerificationInputReview | PersistedControlKind::CodeChangeEvidence
                         | PersistedControlKind::CycleAuthority
                         | PersistedControlKind::PreCompact
                         | PersistedControlKind::PostCompact

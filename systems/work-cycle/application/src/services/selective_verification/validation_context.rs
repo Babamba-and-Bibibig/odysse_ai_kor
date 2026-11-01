@@ -12,6 +12,7 @@ pub(crate) struct VerificationMemo {
     instructions: BTreeMap<usize, Rc<CompleteDelegatedInjection>>,
     plans: BTreeMap<usize, Option<Rc<Work>>>,
     receipts: BTreeMap<usize, Rc<Receipt>>,
+    transitions: BTreeMap<usize, Rc<crate::services::stage_transition::Transition>>,
     matrices: BTreeMap<(usize, usize), Rc<Stage8CheckMatrix>>,
     statuses: BTreeMap<(usize, String), Option<Rc<Receipt>>>,
     unresolved: BTreeMap<(usize, String), Option<String>>,
@@ -120,6 +121,17 @@ impl<'a> ValidationContext<'a> {
         if let Some(key) = key {
             self.memo.borrow_mut().receipts.insert(key, Rc::clone(&value));
         }
+        Ok(value)
+    }
+
+    /// Decode only; authority remains prefix-sensitive. Never cached beyond this borrowed frame.
+    pub(super) fn transition(&self, record: &StoredCanonicalSource) -> Result<Rc<crate::services::stage_transition::Transition>> {
+        let key = self.key(record);
+        if let Some(value) = key.and_then(|key| self.memo.borrow().transitions.get(&key).cloned()) {
+            return Ok(value);
+        }
+        let value = Rc::new(crate::services::stage_transition::decode(record.source())?);
+        if let Some(key) = key { self.memo.borrow_mut().transitions.insert(key, Rc::clone(&value)); }
         Ok(value)
     }
 

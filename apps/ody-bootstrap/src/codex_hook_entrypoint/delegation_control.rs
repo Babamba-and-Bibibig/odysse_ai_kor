@@ -207,6 +207,12 @@ pub(super) fn pre(args: &[String], input: &CodexHookInput) -> EntryResult<CodexH
         });
     }
     if tool.kind == ToolActivityKind::InterruptAgent && waiting {
+        if input.observed_runtime_agent_id().is_none()
+            && !matches!(view, DurableDelegatedLifecycleView::EarlyStopReceivedAwaitingPost(_))
+            && view.runtime_agent_id() == Some(target)
+            && ody_application::services::delegated_restriction_service::active(records, injection)?.interrupt_requested {
+            return Ok(CodexHookResponse::Continue.with_notice("저장된 사용자 철회에 따라 같은 담당의 중단을 요청합니다. 도구 응답은 프로세스 취소·실행 종료·최종 반환의 증거가 아니므로 원래 실행의 실제 관측과 반환을 확인하세요"));
+        }
         return Ok(CodexHookResponse::DenyPreTool {
             reason: "Ody 담당 조작 거부: 실제 최종 반환까지 기다려야 합니다. 누락 사실은 별도로 기록하고, 반환 검토 뒤 후속 지시를 사용하세요".into(),
         });

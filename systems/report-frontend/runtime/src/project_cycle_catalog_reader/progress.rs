@@ -42,6 +42,7 @@ impl ProjectCycleCatalogReader {
                         "stage8_matrix_result": attempt.stage8_check_matrix().map(|matrix| json!({
                             "outcome": match matrix.outcome() {
                                 Stage8CheckMatrixOutcome::Pass => "pass",
+                                Stage8CheckMatrixOutcome::RequiredSetSatisfied => "required-set-satisfied",
                                 Stage8CheckMatrixOutcome::Fail => "fail",
                                 Stage8CheckMatrixOutcome::Unrun => "unrun",
                             },

@@ -1,10 +1,12 @@
 //! Use case implementations.
 
 pub mod canonical_evidence_service;
+pub mod stage_transition;
 pub mod close_lifecycle_service;
 mod close_stream_validation;
 pub mod control_boundary_service;
 pub mod delegated_lifecycle_service;
+pub mod delegated_restriction_service;
 pub mod delegation_recovery_service;
 pub mod runtime_recovery_service;
 pub mod first_admission_service;

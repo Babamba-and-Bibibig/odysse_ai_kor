@@ -169,12 +169,13 @@ fn read_artifact(
     returned: &[u8],
     details: Option<&Value>,
 ) -> CliResult<(String, String)> {
-    if let Some(details) = details.filter(|value| value["schema"] == "xavi.stage8-report-evidence.v1") {
-        let artifacts = details["artifacts"].as_array().ok_or("산출물 연결이 없습니다")?;
+    if let Some(details) = details.filter(|value| matches!(value["schema"].as_str(),
+        Some("xavi.stage8-report-evidence.v1" | "xavi.stage8-check-matrix.v2"))) {
+        let artifacts = details["artifacts"].as_array().ok_or("산출물 연결 정보가 없습니다")?;
         let matches = artifacts.iter().filter(|artifact| artifact["path"].as_str() == Some(path))
             .collect::<Vec<_>>();
         if matches.len() != 1 {
-            return Err("산출물에는 기록된 경로와 해시의 연결이 정확히 하나여야 합니다".into());
+            return Err("산출물에는 기록된 경로-해시 연결이 정확히 하나 필요합니다".into());
         }
         let expected = matches[0]["sha256"].as_str().ok_or("산출물 해시가 없습니다")?;
         let bytes = std::fs::read(plain_file(root, path)?)?;
@@ -209,6 +210,7 @@ fn read_artifact(
     }
     Ok((String::from_utf8(bytes)?, digest))
 }
+
 
 fn plain_file(root: &Path, relative: &str) -> CliResult<PathBuf> {
     let mut path = root.to_path_buf();
