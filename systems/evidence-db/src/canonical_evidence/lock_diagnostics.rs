@@ -137,7 +137,7 @@ pub(super) fn record_error(context: &str, error: &Error) {
             "active_observations": peers,
             "unreadable_observations": skipped,
             "observations_truncated": truncated,
-            "interpretation": "관측 정보입니다. 자기 자신, 오래된 파일, 잠금 미소유자가 포함될 수 있습니다. 계측되지 않은 연결은 없습니다. 실행 효과나 재시도 권한을 뜻하지 않습니다.",
+            "interpretation": "Observations only; may include self, stale files and non-lock-holders. Uninstrumented connections are absent. Not execution-effect or retry authority.",
         });
         write_json(&current.directory.join("failures").join(format!("{}.json", unique_id())), &event);
     });

@@ -55,6 +55,8 @@ pub enum NextOperationExecutionConstraint {
 pub enum NextOperation {
     /// Review existing authority and artifacts before entering another stage attempt.
     ReviewStageTransition,
+    /// Review actual partial work for report-only continuation.
+    ReviewPartialReport,
     /// Submit an explicit current-root runtime recovery review at this exact head.
     RuntimeRecovery,
     /// Append the orchestra's plan evidence for the current attempt without advancing its state.
@@ -200,43 +202,43 @@ impl RequiredInput {
     }
 
     getter!(
-        "이 값을 제공할 때 사용하는 작업 수준 식별자를 반환합니다.",
+        "Returns the operation-level identifier used to supply this value.",
         name,
         &str,
         name.as_str()
     );
     getter!(
-        "값의 출처를 결정하는 근거 규칙을 반환합니다.",
+        "Returns the provenance rule that determines where the value must come from.",
         origin,
         RequiredInputOrigin,
         origin
     );
     getter!(
-        "값을 생략하면 작업 입력이 무효가 되는지 알립니다.",
+        "Reports whether omitting the value makes the operation input invalid.",
         required,
         bool,
         required
     );
     getter!(
-        "값에 필요한 구문 또는 인코딩 설명을 반환합니다.",
+        "Returns the required syntax or encoding description for the value.",
         format,
         &str,
         format.as_str()
     );
     getter!(
-        "빈 값 또는 공백만 있는 값이 금지되는지 알립니다.",
+        "Reports whether an empty or whitespace-only value is forbidden.",
         non_blank,
         bool,
         non_blank
     );
     getter!(
-        "값이 집합으로 제한되면 허용된 모든 리터럴 선택지를 반환합니다.",
+        "Returns the exhaustive literal choices when the value is restricted to a set.",
         allowed_values,
         &[String],
         allowed_values.as_slice()
     );
     getter!(
-        "형식과 허용 값 외에 적용되는 추가 검증 규칙을 반환합니다.",
+        "Returns the additional validation rules that apply beyond format and allowed values.",
         constraints,
         &[String],
         constraints.as_slice()
@@ -263,19 +265,19 @@ impl DecisionAlternative {
     }
 
     getter!(
-        "이 대안을 선택할 때 제출할 정확한 도메인 판단을 반환합니다.",
+        "Returns the exact domain judgment to submit when this alternative is selected.",
         judgment,
         JudgmentKind,
         judgment
     );
     getter!(
-        "해당 판단이 생성하는 정식 제어 흐름 결정을 반환합니다.",
+        "Returns the canonical control-flow decision produced by that judgment.",
         decision,
         NextDecision,
         decision
     );
     getter!(
-        "이 대안을 선택했을 때 예상되는 상태 효과를 반환합니다.",
+        "Returns the state effect projected for selecting this alternative.",
         effect,
         ExpectedEffect,
         effect
@@ -353,79 +355,79 @@ impl DelegationLaunchContract {
     }
 
     getter!(
-        "실행 시 사용해야 하는 저장된 예약 식별자를 반환합니다.",
+        "Returns the durable reservation identifier that the launch must consume.",
         dispatch_id,
         &str,
         dispatch_id.as_str()
     );
     getter!(
-        "예약된 주입의 저장 기록 식별자를 반환합니다.",
+        "Returns the durable record identifier for the reserved injection.",
         injection_record_id,
         &str,
         injection_record_id.as_str()
     );
     getter!(
-        "예약된 주입에 기록된 해시를 반환합니다.",
+        "Returns the digest recorded for the reserved injection.",
         injection_hash,
         Sha256Digest,
         injection_hash
     );
     getter!(
-        "위임받은 담당에게 배정된 논리 식별 정보를 반환합니다.",
+        "Returns the logical identity assigned to the delegated worker.",
         logical_agent_id,
         &str,
         logical_agent_id.as_str()
     );
     getter!(
-        "실행 상관관계에 필요한 논리 상위 식별 정보를 반환합니다.",
+        "Returns the logical parent identity required for runtime correlation.",
         expected_logical_parent_id,
         &str,
         expected_logical_parent_id.as_str()
     );
     getter!(
-        "승인된 정식 루트 턴을 소유한 실행 세션을 반환합니다.",
+        "Returns the runtime session that owns the admitted formal root turn.",
         expected_runtime_session_id,
         &str,
         expected_runtime_session_id.as_str()
     );
     getter!(
-        "위임을 시작해야 하는 승인된 정식 루트 턴을 반환합니다.",
+        "Returns the admitted formal root turn that must launch the delegation.",
         expected_runtime_turn_id,
         &str,
         expected_runtime_turn_id.as_str()
     );
     getter!(
-        "위임받은 담당이 맡아야 하는 정식 역할을 반환합니다.",
+        "Returns the canonical role the delegated worker must assume.",
         target_role,
         CanonicalRole,
         target_role
     );
     getter!(
-        "저장된 예약에서 복사한 불변 지시문 바이트를 반환합니다.",
+        "Returns the immutable prompt bytes copied from the durable reservation.",
         exact_prompt,
         &[u8],
         exact_prompt.as_slice()
     );
     getter!(
-        "위임 AI가 예약에 작성한 정확한 목적을 반환합니다.",
+        "Returns the exact purpose written by the delegating AI in the reservation.",
         purpose,
         &str,
         purpose.as_str()
     );
     getter!(
-        "정확한 위임 지시문 바이트 검증에 쓰는 해시를 반환합니다.",
+        "Returns the digest used to verify the exact delegated prompt bytes.",
         prompt_hash,
         Sha256Digest,
         prompt_hash
     );
     getter!(
-        "실행 검증에서 지시문 해시와 함께 쓰는 예상 바이트 길이를 반환합니다.",
+        "Returns the expected byte length used with the prompt digest for launch validation.",
         prompt_byte_length,
         usize,
         prompt_byte_length
     );
     getter!(
-        "이 실행에 예상되는 첫 공식 수명주기 경계를 반환합니다.",
+        "Returns the first official lifecycle boundary expected for this launch.",
         expected_boundary,
         OfficialBoundary,
         expected_boundary
@@ -461,6 +463,7 @@ pub struct NextOperationContract {
     pub(super) delegation_recovery: Option<crate::services::delegation_recovery_service::DelegationRecoveryContract>,
     pub(super) observed_timing: Option<serde_json::Value>,
     pub(super) verification_view: Option<serde_json::Value>,
+    pub(super) report_only: bool,
 }
 
 impl NextOperationContract {
@@ -478,7 +481,12 @@ impl NextOperationContract {
     /// Applies an outer execution constraint without changing canonical state or its head.
     #[must_use]
     pub fn with_execution_constraint(mut self, constraint: NextOperationExecutionConstraint) -> Self {
-        if self.operation.is_some_and(|operation| operation != NextOperation::RefreshStatus)
+        // An unavailable command does not erase an already observed protected execution.
+        // Terminal/handoff views and passive RefreshStatus retain their existing behavior.
+        if (self.operation.is_some_and(|operation| operation != NextOperation::RefreshStatus)
+            || (self.operation.is_none() && matches!(self.current_state,
+                CycleStateView::Active(_) | CycleStateView::Waiting { .. }
+                    | CycleStateView::Blocked(_) | CycleStateView::ReportCloseOperations(_))))
             && (constraint != NextOperationExecutionConstraint::UnresolvedSubmitJudgment
                 || self.operation == Some(NextOperation::SubmitJudgment))
         {
@@ -566,6 +574,7 @@ impl NextOperationContract {
             delegation_recovery: None,
             observed_timing: None,
             verification_view: None,
+            report_only: false,
         }
     }
 
@@ -583,7 +592,7 @@ impl NextOperationContract {
             "canonical_record_id",
             true,
             vec![source_id.to_owned()],
-            vec!["정확히 저장된 현재 계획 또는 미판정 반환을 사용하세요. 내용을 검토하고 명시적 판단과 근거를 제공하세요. 바이트를 다시 전송하지 마세요.".to_owned()],
+            vec!["Use the exact stored current plan or unjudged return; review its content and supply an explicit judgment and rationale. Do not retransmit its bytes.".to_owned()],
         ));
         self
     }
@@ -662,12 +671,32 @@ impl NextOperationContract {
         Some(review)
     }
 
+    /// A partial report is an explicit root choice, never an automatic wait/worker escape.
+    #[must_use]
+    pub fn partial_report_operation(&self) -> Option<Self> {
+        if self.execution_constraint.is_some()
+            || !matches!(self.current_state, CycleStateView::Active(_))
+            || !self.current_stage.is_some_and(|stage| stage.number() <= 7)
+            || !matches!(self.disposition, NextOperationDisposition::Ready | NextOperationDisposition::DecisionRequired)
+            || !matches!(self.operation, Some(NextOperation::AppendOrchestraPlan | NextOperation::SubmitJudgment
+                | NextOperation::ReserveDelegatedDispatch | NextOperation::SubmitPlanDecision)) { return None; }
+        let mut review = self.clone();
+        review.operation = Some(NextOperation::ReviewPartialReport);
+        review.disposition = NextOperationDisposition::DecisionRequired;
+        review.alternatives.clear(); review.boundary = None; review.launch = None; review.preparation = None;
+        review.followup_result_record_id = None; review.followup_launch = None; review.runtime_recovery_context = None;
+        review.delegation_recovery = None; review.omission_report_available = false;
+        review.effect = ExpectedEffect::JudgmentDependent;
+        review.inputs = super::resolver::inputs_for_operation(review.operation, review.current_stage, &[]);
+        Some(review)
+    }
+
     /// An optional transition preserves every pending/executing-effect constraint.
     #[must_use]
     pub fn stage_transition_operation(&self) -> Option<Self> {
-        if self.execution_constraint.is_some()
+        if self.report_only || self.execution_constraint.is_some()
             || !matches!(self.disposition, NextOperationDisposition::Ready | NextOperationDisposition::DecisionRequired)
-            || !self.current_stage.is_some_and(|stage| stage.number() >= 4)
+            || !self.current_stage.is_some_and(|stage| (4..=9).contains(&stage.number()))
             || !matches!(self.operation, Some(NextOperation::ReserveDelegatedDispatch
                 | NextOperation::LaunchReservedDelegation | NextOperation::SubmitJudgment
                 | NextOperation::RecordReportClose | NextOperation::JudgeStage9Close
@@ -737,55 +766,55 @@ impl NextOperationContract {
     }
 
     getter!(
-        "조회 상태의 정식 싸이클 식별자를 반환합니다.",
+        "Returns the canonical cycle identifier whose snapshot was projected.",
         cycle_id,
         &str,
         cycle_id.as_str()
     );
     getter!(
-        "상태에 포함된 마지막 근거 기록 순번을 반환하며 비어 있으면 0을 반환합니다.",
+        "Returns the order of the last evidence record included in the snapshot, or zero for an empty snapshot.",
         snapshot_head_order,
         u64,
         snapshot_head_order
     );
     getter!(
-        "조회된 최신 상태를 식별하는 해시를 반환합니다.",
+        "Returns the digest identifying the projected snapshot head.",
         snapshot_head_hash,
         Sha256Digest,
         snapshot_head_hash
     );
     getter!(
-        "조회 시 관측된 정식 상태 보기를 반환합니다.",
+        "Returns the canonical state view observed in the projected snapshot.",
         current_state,
         CycleStateView,
         current_state
     );
     getter!(
-        "현재 상태에 시도가 있으면 활성 정식 단계를 반환합니다.",
+        "Returns the active canonical stage when the current state contains an attempt.",
         current_stage,
         Option<CanonicalStage>,
         current_stage
     );
     getter!(
-        "현재 상태에 시도가 있으면 활성 시도 순번을 반환합니다.",
+        "Returns the active attempt sequence when the current state contains an attempt.",
         current_attempt,
         Option<NonZeroU64>,
         current_attempt
     );
     getter!(
-        "다음 공식 동작의 상위 가용성 분류를 반환합니다.",
+        "Returns the high-level availability classification for the next official action.",
         disposition,
         NextOperationDisposition,
         disposition
     );
     getter!(
-        "이 조회에 적용된 검증된 외부 실행 제약을 반환합니다.",
+        "Returns a verified outer execution constraint applied to this projection.",
         execution_constraint,
         Option<NextOperationExecutionConstraint>,
         execution_constraint
     );
     getter!(
-        "사용 가능한 경우 호출자가 실행할 수 있는 정확한 정식 작업을 반환합니다.",
+        "Returns the exact canonical operation a caller may execute, if one is available.",
         operation,
         Option<NextOperation>,
         operation
@@ -802,6 +831,7 @@ impl NextOperationContract {
             }
             Some(NextOperation::AppendOrchestraPlan)
             | Some(NextOperation::ReviewStageTransition)
+            | Some(NextOperation::ReviewPartialReport)
             | Some(NextOperation::RuntimeRecovery)
             | Some(NextOperation::SubmitJudgment)
             | Some(NextOperation::SubmitPlanDecision)
@@ -826,43 +856,43 @@ impl NextOperationContract {
         self.delegation_recovery.as_ref()
     }
     getter!(
-        "조회된 작업을 실행하기 위해 호출자가 제공해야 하는 값을 반환합니다.",
+        "Returns the caller-supplied values required to execute the projected operation.",
         inputs,
         &[RequiredInput],
         inputs.as_slice()
     );
     getter!(
-        "처리에 결정이 필요하면 허용되는 판단 선택지를 반환합니다.",
+        "Returns the admissible judgment choices when the disposition requires a decision.",
         alternatives,
         &[DecisionAlternative],
         alternatives.as_slice()
     );
     getter!(
-        "정식 진행을 계속하기 전에 기다리는 공식 외부 경계를 반환합니다.",
+        "Returns the official external boundary awaited before canonical progress can continue.",
         boundary,
         Option<OfficialBoundary>,
         boundary
     );
     getter!(
-        "작업 또는 결정 후 예상되는 정식 상태 효과를 반환합니다.",
+        "Returns the canonical state effect expected after the operation or decision.",
         effect,
         ExpectedEffect,
         effect
     );
     getter!(
-        "위임 실행에 필요한 예약 기반 불변 본문을 반환합니다.",
+        "Returns the immutable reservation-derived payload required for a delegated launch.",
         launch,
         Option<&DelegationLaunchContract>,
         launch.as_ref()
     );
     getter!(
-        "이 상태에서 지원되는 작업을 제시할 수 없는 이유를 반환합니다.",
+        "Returns the reason no supported operation can be projected from this snapshot.",
         unavailable_reason,
         Option<&str>,
         unavailable_reason.as_deref()
     );
     getter!(
-        "최신 위임 반환을 채택할 수 없는 이유를 반환합니다. 다른 대안은 가능할 수 있습니다.",
+        "Returns why the latest delegated return cannot be accepted; other alternatives may remain available.",
         return_validation_error,
         Option<&str>,
         return_validation_error.as_deref()

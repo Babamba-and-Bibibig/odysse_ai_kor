@@ -530,6 +530,8 @@ pub enum PersistedCycleAction {
 /// Provider-neutral control projections persisted beside, but never instead of, exact raw bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PersistedControlKind {
+    /// Current root review of observed Ody failure; no stage transition (tag 18).
+    OperationalFailureReview,
     /// Explicit user withdrawal for the same delegated attempt; no state transition (tag 17).
     DelegatedRestriction,
     /// Explicit root interpretation of new Stage 8 inputs (codec tag 16).
@@ -940,6 +942,11 @@ impl PersistedCycleAction {
                     .map_err(ReplayActionError::Transition)
             }
             Self::Judgment(action)
+                if action.kind == JudgmentKind::OperationalFailureTerminated
+                    && action.next == NextDecision::FinalClose => {
+                state.close_operational_failure(action.rationale.clone()).map(|t| t.next_state()).map_err(ReplayActionError::Transition)
+            }
+            Self::Judgment(action)
                 if action.kind == JudgmentKind::FailureTerminated
                     && action.next == NextDecision::FinalClose =>
             {
@@ -959,7 +966,7 @@ impl PersistedCycleAction {
                     .map_err(ReplayActionError::Transition)
             }
             Self::Judgment(action) => state
-                .apply_judgment(action.kind, action.rationale.clone(), action.next)
+                .replay_judgment(action.kind, action.rationale.clone(), action.next)
                 .map(|transition| transition.next_state())
                 .map_err(ReplayActionError::Transition),
             Self::WaitResume(action) => {
@@ -1026,7 +1033,7 @@ fn validate_control_projection(
     let valid =
         match kind {
             PersistedControlKind::CodeChangeEvidence | PersistedControlKind::VerificationExecution
-            | PersistedControlKind::VerificationInputReview | PersistedControlKind::DelegatedRestriction => payload.len() == 33 && payload[0] == 1,
+            | PersistedControlKind::VerificationInputReview | PersistedControlKind::DelegatedRestriction | PersistedControlKind::OperationalFailureReview => payload.len() == 33 && payload[0] == 1,
             PersistedControlKind::CycleAuthority | PersistedControlKind::UserContinuation
             | PersistedControlKind::RootTurnRecovery => {
                 RecoveryAuthority::decode(payload).is_ok()
@@ -1073,6 +1080,7 @@ fn validate_control_state(
     kind: PersistedControlKind,
 ) -> Result<(), EvidenceValidationError> {
     let valid = match kind {
+        PersistedControlKind::OperationalFailureReview => matches!(state.view(), CycleStateView::Active(_) | CycleStateView::Waiting { .. } | CycleStateView::Blocked(_) | CycleStateView::ReportCloseOperations(_)),
         PersistedControlKind::DelegatedRestriction => matches!(state.view(), CycleStateView::Active(a) if (4..=9).contains(&a.stage().number())),
         PersistedControlKind::VerificationInputReview => matches!(state.view(), CycleStateView::Active(a) if a.stage() == CanonicalStage::Verification),
         PersistedControlKind::RootTurnRecovery => matches!(state.view(),
@@ -1145,6 +1153,17 @@ pub struct PersistedJudgmentAction {
 }
 
 impl PersistedJudgmentAction {
+    /// Reconstructs the original judgment for exact stored redelivery, not new authority.
+    /// New append gates must still enforce the prospective direction policy.
+    pub fn replay_transition(&self, state: CycleState) -> Result<StateTransition, ReplayActionError> {
+        let attempt = state.attempt().ok_or(ReplayActionError::AttemptMismatch)?;
+        if attempt.stage() != self.expected_stage || attempt.sequence() != self.expected_attempt_sequence {
+            return Err(ReplayActionError::AttemptMismatch);
+        }
+        state.replay_judgment(self.kind, self.rationale.clone(), self.next)
+            .map_err(ReplayActionError::Transition)
+    }
+
     /// Returns the stage expected before replay.
     #[must_use]
     pub const fn expected_stage(&self) -> CanonicalStage {
@@ -1347,16 +1366,16 @@ impl fmt::Display for ReplayActionError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::AttemptMismatch => {
-                formatter.write_str("저장된 동작 시도가 상태와 다릅니다")
+                formatter.write_str("stored action attempt does not match state")
             }
             Self::Transition(error) => {
-                write!(formatter, "저장된 동작 전이 실패: {error}")
+                write!(formatter, "stored action transition failed: {error}")
             }
             Self::InvalidControlAction => {
-                formatter.write_str("저장된 제어 동작이 상태와 다릅니다")
+                formatter.write_str("stored control action does not match state")
             }
             Self::InvalidDelegatedDispatchAction => {
-                formatter.write_str("저장된 위임 전달 동작이 상태와 다릅니다")
+                formatter.write_str("stored delegated dispatch action does not match state")
             }
         }
     }
@@ -1392,27 +1411,27 @@ pub enum EvidenceValidationError {
 impl fmt::Display for EvidenceValidationError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::BlankField(field) => write!(formatter, "{field}는 비어 있을 수 없습니다"),
-            Self::NulByte(field) => write!(formatter, "{field}에 NUL 바이트가 포함될 수 없습니다"),
+            Self::BlankField(field) => write!(formatter, "{field} must not be blank"),
+            Self::NulByte(field) => write!(formatter, "{field} must not contain a NUL byte"),
             Self::InvalidDigestLength(length) => {
-                write!(formatter, "SHA-256 해시는 32바이트여야 합니다; 실제 {length}")
+                write!(formatter, "SHA-256 digest must be 32 bytes, got {length}")
             }
-            Self::PayloadHashMismatch => formatter.write_str("정확한 본문 해시 불일치"),
-            Self::EnvelopeHashMismatch => formatter.write_str("정식 봉투 해시 불일치"),
+            Self::PayloadHashMismatch => formatter.write_str("exact payload hash mismatch"),
+            Self::EnvelopeHashMismatch => formatter.write_str("canonical envelope hash mismatch"),
             Self::ProjectionSourceRequired => {
-                formatter.write_str("파생 조회 상태에는 원문 기록이 하나 이상 필요합니다")
+                formatter.write_str("derived projection requires at least one source record")
             }
             Self::InvalidWaitResumeClaim => {
-                formatter.write_str("대기 재개 주장이 대기 상태와 다릅니다")
+                formatter.write_str("wait-resume claim does not match the waiting state")
             }
             Self::InvalidControlAction => {
-                formatter.write_str("제어 동작에는 단계 시도와 정형 본문이 필요합니다")
+                formatter.write_str("control action requires a stage attempt and typed payload")
             }
             Self::InvalidDelegatedDispatchAction => {
-                formatter.write_str("위임 전달 동작에는 활성 정형 경계가 필요합니다")
+                formatter.write_str("delegated dispatch action requires an active typed boundary")
             }
             Self::InvalidActionEncoding => {
-                formatter.write_str("저장된 싸이클 동작의 v1 인코딩이 올바르지 않습니다")
+                formatter.write_str("stored cycle action has invalid v1 encoding")
             }
         }
     }
@@ -1513,7 +1532,7 @@ fn hash_string_list(hasher: &mut Sha256, tag: u8, values: &[String]) {
     hash_field(
         hasher,
         tag,
-        &u64::try_from(values.len()).expect("usize는 항상 u64 범위에 들어갑니다").to_be_bytes(),
+        &u64::try_from(values.len()).expect("usize always fits u64").to_be_bytes(),
     );
     for value in values {
         hash_field(hasher, tag.saturating_add(1), value.as_bytes());
@@ -1522,7 +1541,7 @@ fn hash_string_list(hasher: &mut Sha256, tag: u8, values: &[String]) {
 
 fn hash_field(hasher: &mut Sha256, tag: u8, value: &[u8]) {
     hasher.update([tag]);
-    hasher.update(u64::try_from(value.len()).expect("usize는 항상 u64 범위에 들어갑니다").to_be_bytes());
+    hasher.update(u64::try_from(value.len()).expect("usize always fits u64").to_be_bytes());
     hasher.update(value);
 }
 
@@ -1609,7 +1628,7 @@ fn decode_next_decision(
 
 fn encode_bytes(output: &mut Vec<u8>, value: &[u8]) {
     output.extend_from_slice(
-        &u64::try_from(value.len()).expect("usize는 항상 u64 범위에 들어갑니다").to_be_bytes(),
+        &u64::try_from(value.len()).expect("usize always fits u64").to_be_bytes(),
     );
     output.extend_from_slice(value);
 }
@@ -1714,6 +1733,7 @@ fn decode_wait_reason(code: u8) -> Result<WaitReason, EvidenceValidationError> {
 const fn control_kind_code(kind: PersistedControlKind) -> u8 {
     match kind {
         PersistedControlKind::DelegatedRestriction => 17,
+        PersistedControlKind::OperationalFailureReview => 18,
         PersistedControlKind::VerificationExecution => 14,
         PersistedControlKind::CodeChangeEvidence => 13,
         PersistedControlKind::UserContinuation => 12,
@@ -1736,6 +1756,7 @@ const fn control_kind_code(kind: PersistedControlKind) -> u8 {
 fn decode_control_kind(code: u8) -> Result<PersistedControlKind, EvidenceValidationError> {
     match code {
         17 => Ok(PersistedControlKind::DelegatedRestriction),
+        18 => Ok(PersistedControlKind::OperationalFailureReview),
         14 => Ok(PersistedControlKind::VerificationExecution),
         13 => Ok(PersistedControlKind::CodeChangeEvidence),
         12 => Ok(PersistedControlKind::UserContinuation),
@@ -1790,6 +1811,8 @@ const fn judgment_kind_code(kind: JudgmentKind) -> u8 {
         JudgmentKind::AcceptedForTest => 15,
         JudgmentKind::RetryCorrection => 16,
         JudgmentKind::AcceptedForReport => 17,
+        JudgmentKind::AcceptedIncompleteForReport => 35,
+        JudgmentKind::PartialWorkForReport => 36,
         JudgmentKind::RetryTest => 18,
         JudgmentKind::AcceptedForCloseOperations => 19,
         JudgmentKind::RetryReport => 20,
@@ -1803,6 +1826,7 @@ const fn judgment_kind_code(kind: JudgmentKind) -> u8 {
         JudgmentKind::FinalCloseReady => 28,
         JudgmentKind::UserTerminated => 29,
         JudgmentKind::FailureTerminated => 31,
+        JudgmentKind::OperationalFailureTerminated => 34,
         JudgmentKind::VerificationCorrectionRequired => 30,
         JudgmentKind::VerificationPlanRevisionRequired => 32,
         JudgmentKind::StageTransitionReviewed => 33,
@@ -1827,6 +1851,8 @@ fn decode_judgment_kind(code: u8) -> Result<JudgmentKind, EvidenceValidationErro
         15 => Ok(JudgmentKind::AcceptedForTest),
         16 => Ok(JudgmentKind::RetryCorrection),
         17 => Ok(JudgmentKind::AcceptedForReport),
+        35 => Ok(JudgmentKind::AcceptedIncompleteForReport),
+        36 => Ok(JudgmentKind::PartialWorkForReport),
         18 => Ok(JudgmentKind::RetryTest),
         19 => Ok(JudgmentKind::AcceptedForCloseOperations),
         20 => Ok(JudgmentKind::RetryReport),
@@ -1840,6 +1866,7 @@ fn decode_judgment_kind(code: u8) -> Result<JudgmentKind, EvidenceValidationErro
         28 => Ok(JudgmentKind::FinalCloseReady),
         29 => Ok(JudgmentKind::UserTerminated),
         31 => Ok(JudgmentKind::FailureTerminated),
+        34 => Ok(JudgmentKind::OperationalFailureTerminated),
         30 => Ok(JudgmentKind::VerificationCorrectionRequired),
         32 => Ok(JudgmentKind::VerificationPlanRevisionRequired),
         33 => Ok(JudgmentKind::StageTransitionReviewed),

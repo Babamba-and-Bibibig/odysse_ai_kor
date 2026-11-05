@@ -136,7 +136,7 @@ fn stage_from_code(code: u8) -> Result<CanonicalStage, RuntimeInterruptionCheckp
 }
 
 fn encode_bytes(output: &mut Vec<u8>, value: &[u8]) {
-    let length = u64::try_from(value.len()).expect("확인점 필드 길이가 u64 범위에 들어갑니다");
+    let length = u64::try_from(value.len()).expect("checkpoint field length fits u64");
     output.extend_from_slice(&length.to_be_bytes());
     output.extend_from_slice(value);
 }

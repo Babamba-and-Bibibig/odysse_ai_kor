@@ -54,9 +54,9 @@ impl SqliteRawEvidenceWriter {
     /// Rejects non-plain paths, unsafe sidecars, unsupported schema, and unavailable storage.
     pub fn open(path: impl AsRef<Path>) -> RawEvidenceWriteResult<Self> {
         let path = path.as_ref();
-        let parent = path.parent().ok_or("추적 데이터베이스에 상위 경로가 없습니다")?;
+        let parent = path.parent().ok_or("trace database has no parent")?;
         if std::fs::canonicalize(parent)? != parent || !parent.is_dir() {
-            return Err("추적 상위 경로는 기존 정식 디렉터리여야 합니다".into());
+            return Err("trace parent must be an existing canonical directory".into());
         }
         let mut created_connection = None;
         match std::fs::symlink_metadata(path) {
@@ -93,7 +93,7 @@ impl SqliteRawEvidenceWriter {
             current.connection.pragma_query_value(None, "schema_version", |row| row.get(0))?;
         #[cfg(unix)]
         if file_identity(path)? != current.file_identity {
-            return Err("writer를 여는 동안 원본 근거 데이터베이스가 교체됐습니다".into());
+            return Err("raw evidence database was replaced during writer open".into());
         }
         Ok(Self { path: path.to_path_buf(), connection: Mutex::new(current) })
     }
@@ -108,7 +108,7 @@ impl SqliteRawEvidenceWriter {
         connection.busy_timeout(Duration::from_secs(1))?;
         #[cfg(unix)]
         if file_identity(path)? != identity {
-            return Err("연결 중 원본 근거 데이터베이스가 교체됐습니다".into());
+            return Err("raw evidence database was replaced while connecting".into());
         }
         Ok(ValidatedConnection {
             connection,
@@ -122,11 +122,11 @@ impl SqliteRawEvidenceWriter {
         let mut current = self
             .connection
             .lock()
-            .map_err(|error| format!("SQLite 원본 근거 writer 잠금이 손상됐습니다: {error}"))?;
+            .map_err(|error| format!("SQLite raw evidence writer lock poisoned: {error}"))?;
         validate_storage_preflight(&self.path)?;
         #[cfg(unix)]
         if file_identity(&self.path)? != current.file_identity {
-            return Err("writer를 연 뒤 원본 근거 데이터베이스가 교체됐습니다".into());
+            return Err("raw evidence database was replaced after writer open".into());
         }
         // Without a durable file-identity check, retain the previous per-operation open.
         #[cfg(not(unix))]
@@ -201,7 +201,7 @@ impl RawEvidenceWriter for SqliteRawEvidenceWriter {
                 || hash.as_deref()
                     != Some(Sha256Digest::of_payload(body.as_bytes()).to_string().as_str())
             {
-                return Err("원본 이벤트 식별 정보가 저장된 사용 사실과 충돌합니다".into());
+                return Err("raw event identity conflicts with its stored consumed facts".into());
             }
             transaction.commit()?;
             return Ok(RawEvidenceAppend::Replayed(id));
@@ -222,7 +222,7 @@ impl RawEvidenceWriter for SqliteRawEvidenceWriter {
             |row| row.get(0),
         )?;
         if !exact {
-            return Err("원본 근거 추가 후 재조회가 다릅니다".into());
+            return Err("raw evidence append readback differs".into());
         }
         transaction.commit()?;
         Ok(RawEvidenceAppend::Appended(id))

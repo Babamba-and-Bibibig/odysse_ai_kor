@@ -63,22 +63,22 @@ impl OperationalTokenUsage {
     ) -> Result<Self, OperationalTokenUsageError> {
         if cached_input > input {
             return Err(OperationalTokenUsageError::InvalidRelationship(
-                "캐시 입력이 전체 입력을 초과합니다",
+                "cached input exceeds input",
             ));
         }
         if cache_write_input > input {
             return Err(OperationalTokenUsageError::InvalidRelationship(
-                "캐시 쓰기 입력이 전체 입력을 초과합니다",
+                "cache-write input exceeds input",
             ));
         }
         if reasoning_output > output {
             return Err(OperationalTokenUsageError::InvalidRelationship(
-                "추론 출력이 전체 출력을 초과합니다",
+                "reasoning output exceeds output",
             ));
         }
         if input.checked_add(output) != Some(total) {
             return Err(OperationalTokenUsageError::InvalidRelationship(
-                "합계가 입력과 출력의 합과 다릅니다",
+                "total does not equal input plus output",
             ));
         }
         Ok(Self { input, cached_input, cache_write_input, output, reasoning_output, total })
@@ -221,8 +221,8 @@ impl OperationalThreadParent {
         thread_id: impl Into<String>,
         task_name: impl Into<String>,
     ) -> Result<Self, OperationalTokenUsageError> {
-        let thread_id = checked_identifier("상위 스레드 식별 정보", thread_id.into())?;
-        let task_name = checked_identifier("작업 이름", task_name.into())?;
+        let thread_id = checked_identifier("parent thread identity", thread_id.into())?;
+        let task_name = checked_identifier("task name", task_name.into())?;
         Ok(Self { thread_id, task_name })
     }
 
@@ -264,10 +264,10 @@ impl OperationalTokenCheckpointBoundary {
             return Err(OperationalTokenUsageError::InvalidCheckpoint);
         }
         Ok(Self {
-            thread_id: checked_identifier("확인점 스레드 식별 정보", thread_id.into())?,
+            thread_id: checked_identifier("checkpoint thread identity", thread_id.into())?,
             parent,
             runtime_turn_id: checked_identifier(
-                "확인점 실행 턴 식별 정보",
+                "checkpoint runtime turn identity",
                 runtime_turn_id.into(),
             )?,
             usage_record_ordinal,
@@ -391,11 +391,11 @@ impl OperationalTokenUsageTarget {
     ) -> Result<Self, OperationalTokenUsageError> {
         Ok(Self::Root {
             runtime_session_id: checked_identifier(
-                "보고 루트 실행 세션 식별 정보",
+                "report root runtime session identity",
                 runtime_session_id.into(),
             )?,
             runtime_turn_id: checked_identifier(
-                "보고 루트 실행 턴 식별 정보",
+                "report root runtime turn identity",
                 runtime_turn_id.into(),
             )?,
         })
@@ -410,19 +410,19 @@ impl OperationalTokenUsageTarget {
     ) -> Result<Self, OperationalTokenUsageError> {
         Ok(Self::Child {
             root_runtime_session_id: checked_identifier(
-                "보고 하위 담당 루트 실행 세션 식별 정보",
+                "report child root runtime session identity",
                 root_runtime_session_id.into(),
             )?,
             runtime_agent_id: checked_identifier(
-                "보고 하위 담당 실행 에이전트 식별 정보",
+                "report child runtime agent identity",
                 runtime_agent_id.into(),
             )?,
             child_runtime_turn_id: checked_identifier(
-                "보고 하위 담당 실행 턴 식별 정보",
+                "report child runtime turn identity",
                 child_runtime_turn_id.into(),
             )?,
             logical_task_name: checked_identifier(
-                "보고 하위 담당 논리 작업 이름",
+                "report child logical task name",
                 logical_task_name.into(),
             )?,
         })
@@ -432,11 +432,11 @@ impl OperationalTokenUsageTarget {
         match self {
             Self::Root { runtime_session_id, runtime_turn_id } => {
                 checked_identifier(
-                    "보고 루트 실행 세션 식별 정보",
+                    "report root runtime session identity",
                     runtime_session_id.clone(),
                 )?;
                 checked_identifier(
-                    "보고 루트 실행 턴 식별 정보",
+                    "report root runtime turn identity",
                     runtime_turn_id.clone(),
                 )?;
             }
@@ -447,19 +447,19 @@ impl OperationalTokenUsageTarget {
                 logical_task_name,
             } => {
                 checked_identifier(
-                    "보고 하위 담당 루트 실행 세션 식별 정보",
+                    "report child root runtime session identity",
                     root_runtime_session_id.clone(),
                 )?;
                 checked_identifier(
-                    "보고 하위 담당 실행 에이전트 식별 정보",
+                    "report child runtime agent identity",
                     runtime_agent_id.clone(),
                 )?;
                 checked_identifier(
-                    "보고 하위 담당 실행 턴 식별 정보",
+                    "report child runtime turn identity",
                     child_runtime_turn_id.clone(),
                 )?;
                 checked_identifier(
-                    "보고 하위 담당 논리 작업 이름",
+                    "report child logical task name",
                     logical_task_name.clone(),
                 )?;
             }
@@ -502,7 +502,7 @@ impl OperationalTokenUsageAttribution {
         };
         if !matches_prefix {
             return Err(OperationalTokenUsageError::InvalidInterval(
-                "구간 귀속 대상이 다음 확인점과 다릅니다",
+                "interval attribution target differs from its next checkpoint",
             ));
         }
         Ok(Self { target, checkpoint_delta })
@@ -579,7 +579,7 @@ impl OperationalTokenExecutionInterval {
             || attributions.is_empty()
         {
             return Err(OperationalTokenUsageError::InvalidInterval(
-                "정확한 실행 구간 경계 또는 귀속 집합이 올바르지 않습니다",
+                "invalid exact execution interval boundary or attribution set",
             ));
         }
         let mut targets = HashSet::new();
@@ -590,14 +590,14 @@ impl OperationalTokenExecutionInterval {
             }
             if !targets.insert(attribution.target.clone()) {
                 return Err(OperationalTokenUsageError::InvalidInterval(
-                    "정확한 실행 구간에 대상이 중복됐습니다",
+                    "exact execution interval has a duplicate target",
                 ));
             }
             observed_aggregate = observed_aggregate.checked_add(attribution.usage())?;
         }
         if observed_aggregate != aggregate {
             return Err(OperationalTokenUsageError::InvalidInterval(
-                "정확한 실행 구간 집계가 귀속과 다릅니다",
+                "exact execution interval aggregate differs from its attributions",
             ));
         }
         Ok(Self {
@@ -623,7 +623,7 @@ impl OperationalTokenExecutionInterval {
     ) -> Result<Self, OperationalTokenUsageError> {
         if sequence == 0 || entry_anchor.cycle_order() >= cutoff_anchor.cycle_order() {
             return Err(OperationalTokenUsageError::InvalidInterval(
-                "제공 불가 실행 구간 경계가 올바르지 않습니다",
+                "invalid unavailable execution interval boundary",
             ));
         }
         Ok(Self {
@@ -731,7 +731,7 @@ impl OperationalTokenExecutionIntervals {
         }
         Ok(Self {
             logical_cycle_id: checked_identifier(
-                "작업 토큰 논리 싸이클 식별 정보",
+                "operational token logical cycle identity",
                 logical_cycle_id.into(),
             )?,
             intervals,
@@ -781,16 +781,16 @@ pub enum OperationalTokenUsageError {
 impl fmt::Display for OperationalTokenUsageError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::AggregationBasisMismatch => formatter.write_str("토큰 집계 기준 불일치"),
+            Self::AggregationBasisMismatch => formatter.write_str("token aggregation basis mismatch"),
             Self::InvalidIdentifier(field) => write!(formatter, "invalid {field}"),
-            Self::InvalidRelationship(detail) => write!(formatter, "토큰 관계가 올바르지 않습니다: {detail}"),
-            Self::CounterDecreased => formatter.write_str("토큰 계수가 감소했습니다"),
-            Self::ArithmeticOverflow => formatter.write_str("토큰 계수 범위 초과"),
-            Self::InvalidCheckpoint => formatter.write_str("정확한 토큰 확인점이 올바르지 않습니다"),
-            Self::InvalidCheckpointLink => formatter.write_str("토큰 확인점 연결이 올바르지 않습니다"),
-            Self::InvalidIntervalOrder => formatter.write_str("작업 토큰 구간 순서가 올바르지 않습니다"),
+            Self::InvalidRelationship(detail) => write!(formatter, "invalid token relationship: {detail}"),
+            Self::CounterDecreased => formatter.write_str("token counter decreased"),
+            Self::ArithmeticOverflow => formatter.write_str("token counter overflow"),
+            Self::InvalidCheckpoint => formatter.write_str("invalid exact token checkpoint"),
+            Self::InvalidCheckpointLink => formatter.write_str("invalid token checkpoint link"),
+            Self::InvalidIntervalOrder => formatter.write_str("invalid operational token interval order"),
             Self::InvalidInterval(detail) => {
-                write!(formatter, "작업 토큰 실행 구간이 올바르지 않습니다: {detail}")
+                write!(formatter, "invalid operational-token execution interval: {detail}")
             }
         }
     }

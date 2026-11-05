@@ -271,8 +271,8 @@ fn valid_first_admission_shape(input: &ProjectEventHashInputV1<'_>) -> bool {
 fn hash_fields(fields: &[&[u8]]) -> Sha256Digest {
     let mut bytes = Vec::new();
     for (index, field) in fields.iter().enumerate() {
-        bytes.extend_from_slice(&u16::try_from(index + 1).expect("필드 태그").to_be_bytes());
-        bytes.extend_from_slice(&u64::try_from(field.len()).expect("필드 길이").to_be_bytes());
+        bytes.extend_from_slice(&u16::try_from(index + 1).expect("field tag").to_be_bytes());
+        bytes.extend_from_slice(&u64::try_from(field.len()).expect("field length").to_be_bytes());
         bytes.extend_from_slice(field);
     }
     Sha256Digest::of_payload(&bytes)
@@ -280,7 +280,7 @@ fn hash_fields(fields: &[&[u8]]) -> Sha256Digest {
 fn encode_optional(value: Option<&[u8]>) -> Vec<u8> {
     let Some(value) = value else { return vec![0] };
     let mut bytes = vec![1];
-    bytes.extend_from_slice(&u64::try_from(value.len()).expect("선택 항목 길이").to_be_bytes());
+    bytes.extend_from_slice(&u64::try_from(value.len()).expect("optional length").to_be_bytes());
     bytes.extend_from_slice(value);
     bytes
 }

@@ -26,13 +26,13 @@ impl InitialReviewInput {
     /// Rejects malformed input, unknown decisions and empty review text.
     pub fn decode(bytes: &[u8]) -> DelegatedLifecycleResult<Self> {
         let value: Self =
-            serde_json::from_slice(bytes).map_err(|_| invalid("최초 검토 JSON이 올바르지 않습니다"))?;
+            serde_json::from_slice(bytes).map_err(|_| invalid("invalid initial review JSON"))?;
         value.decision()?;
         if [&value.summary, &value.rationale]
             .iter()
             .any(|s| s.trim().is_empty() || s.contains('\0'))
         {
-            return Err(invalid("최초 검토 요약과 근거는 비어 있을 수 없습니다"));
+            return Err(invalid("initial review summary and rationale must be nonblank"));
         }
         Ok(value)
     }
@@ -43,7 +43,7 @@ impl InitialReviewInput {
         match self.decision.as_str() {
             "Approve" => Ok(InitialReviewDecision::Approve),
             "Revise" => Ok(InitialReviewDecision::Revise),
-            _ => Err(invalid("최초 검토 결정은 Approve 또는 Revise여야 합니다")),
+            _ => Err(invalid("initial review decision must be Approve or Revise")),
         }
     }
 }
@@ -83,7 +83,7 @@ pub fn validate_source(
         || source.runtime().runtime_agent_id() != &ProvenanceRef::Unavailable
         || source.runtime().parent_logical_agent_id() != &ProvenanceRef::NotApplicable
     {
-        return Err(invalid("최초 검토가 원문 또는 활성 시도와 다릅니다"));
+        return Err(invalid("initial review differs from its source or active attempt"));
     }
     Ok(())
 }
@@ -112,11 +112,11 @@ fn validate_submission(
     let DurableDelegatedLifecycleView::DispatchReserved(reservation) =
         DelegatedLifecycleService::project_snapshot(prior, state)?
     else {
-        return Err(invalid("최초 검토에는 실행되지 않은 지시 자료가 필요합니다"));
+        return Err(invalid("initial review requires unexecuted instruction material"));
     };
     let injection = reservation.injection();
     let owner = latest_delegated_formal_owner(prior)
-        .ok_or_else(|| invalid("최초 검토에 현재 루트 권한이 없습니다"))?;
+        .ok_or_else(|| invalid("initial review lacks current root authority"))?;
     let runtime = source.runtime();
     if data.injection_id != reservation.injection_record_id()
         || data.injection_hash != reservation.injection_hash()
@@ -125,7 +125,7 @@ fn validate_submission(
         || runtime.runtime_turn_ref() != owner.runtime().runtime_turn_ref()
         || runtime.logical_agent_id().value() != Some(injection.expected_logical_parent_id())
     {
-        return Err(invalid("최초 검토가 현재 지시와 정식 루트의 검토가 아닙니다"));
+        return Err(invalid("initial review is not for the current instruction and formal root"));
     }
     let same_owner = runtime.runtime_session_ref().value()
         == Some(injection.expected_runtime_session_id())
@@ -141,7 +141,7 @@ fn validate_submission(
         })
     {
         return Err(invalid(
-            "최초 검토에는 수정된 자료 또는 정확한 권한 참조가 필요합니다",
+            "initial review requires revised material or exact authority references",
         ));
     }
     Ok(())
@@ -154,7 +154,7 @@ pub fn validate_record(
     record: &StoredCanonicalSource,
     prior: &[StoredCanonicalSource],
 ) -> DelegatedLifecycleResult<()> {
-    let data = decode(record)?.ok_or_else(|| invalid("최초 검토 제어가 필요합니다"))?;
+    let data = decode(record)?.ok_or_else(|| invalid("expected initial-review control"))?;
     let state = validate_records(prior)?.final_state;
     validate_submission(record.source(), &data, state, prior)
 }
@@ -176,12 +176,12 @@ impl DelegatedLifecycleService {
             .position(|r| r.source().record_id() == source.record_id())
             .unwrap_or(records.len());
         if end as u64 != expected_order {
-            return Err(invalid("최초 검토 순번이 오래됐습니다"));
+            return Err(invalid("stale initial review order"));
         }
         if let Some(stored) = records.get(end)
             && (stored.source() != &source || decode(stored)?.as_ref() != Some(&data))
         {
-            return Err(invalid("최초 검토 재생이 원문 또는 조회 상태를 변경했습니다"));
+            return Err(invalid("initial review replay changed its source or projection"));
         }
         validate_submission(&source, &data, state, &records[..end])?;
         Ok(self.evidence.append_control_action(
@@ -274,12 +274,12 @@ pub fn revision_refs<'a>(
     let required = injection.required_source_record_ids();
     let related = source.related_source_record_ids();
     if related.len() < required.len() || !related.iter().zip(&required).all(|(a, b)| a == b) {
-        return Err(invalid("지시 권한 참조가 저장된 입력과 다릅니다"));
+        return Err(invalid("instruction authority references differ from the stored input"));
     }
     match &related[required.len()..] {
         [] => Ok(None),
         [previous, review] => Ok(Some((previous, review))),
-        _ => Err(invalid("지시 개정은 이전 준비와 검토 하나를 참조해야 합니다")),
+        _ => Err(invalid("instruction revision must reference one prior preparation and review")),
     }
 }
 
@@ -314,13 +314,13 @@ pub fn select_injection<'a>(
             let old = injections
                 .iter()
                 .find(|r| r.source().record_id() == previous)
-                .ok_or_else(|| invalid("개정 이전 기록이 없습니다"))?;
+                .ok_or_else(|| invalid("revision predecessor missing"))?;
             let review = records
                 .iter()
                 .find(|r| r.source().record_id() == review_id)
-                .ok_or_else(|| invalid("개정 검토가 없습니다"))?;
+                .ok_or_else(|| invalid("revision review missing"))?;
             let data = decode(review)?
-                .ok_or_else(|| invalid("개정 참조가 최초 검토가 아닙니다"))?;
+                .ok_or_else(|| invalid("revision reference is not an initial review"))?;
             if data.decision != InitialReviewDecision::Revise
                 || data.injection_id != previous
                 || data.injection_hash != old.source().payload_hash()
@@ -329,7 +329,7 @@ pub fn select_injection<'a>(
                 || !replaced.insert(previous)
             {
                 return Err(invalid(
-                    "지시 개정 계보가 분기하거나 검토와 다릅니다",
+                    "instruction revision lineage branches or differs from its review",
                 ));
             }
         }
@@ -337,7 +337,7 @@ pub fn select_injection<'a>(
     let mut active = injections.into_iter().filter(|r| !replaced.contains(r.source().record_id()));
     let selected = active.next();
     if active.next().is_some() {
-        return Err(invalid("시도에 활성 지시 준비가 여러 개 있습니다"));
+        return Err(invalid("attempt has multiple active instruction preparations"));
     }
     Ok(selected)
 }
@@ -380,7 +380,7 @@ pub(super) fn validate_revision(
             let previous_injection =
                 CompleteDelegatedInjection::decode(previous.source().payload())?;
             let Some((review, data)) = latest_review(prior, previous_id)? else {
-                return Err(invalid("개정 검토가 없습니다"));
+                return Err(invalid("revision review missing"));
             };
             if previous.source().record_id() != previous_id || review.source().record_id() != review_id
                 || data.decision != InitialReviewDecision::Revise
@@ -390,10 +390,10 @@ pub(super) fn validate_revision(
                 || review.source().runtime().runtime_turn_ref() != source.runtime().runtime_turn_ref()
                 || prior.iter().any(|r| matches!(r.action(), Some(PersistedCycleAction::DelegatedDispatch(a)) if a.boundary().phase() == DelegatedDispatchPhase::PreToolUse)
                     && candidates.iter().any(|i| r.source().related_source_record_ids().first() == Some(&i.source().record_id().to_owned())))
-            { return Err(invalid("개정이 검토된 미실행 준비가 아닙니다")); }
+            { return Err(invalid("revision is not the reviewed unexecuted preparation")); }
             Ok(Some(previous_id.to_owned()))
         }
-        _ => Err(invalid("새 지시에는 현재 준비의 명시적인 Revise 검토가 필요합니다")),
+        _ => Err(invalid("new instruction needs the current preparation's explicit Revise review")),
     }
 }
 
@@ -409,15 +409,15 @@ pub fn validate_pre_authority(
     if allow_legacy && refs.len() == 1 {
         return Ok(());
     }
-    let injection_id = refs.first().ok_or_else(|| invalid("전달에 지시가 없습니다"))?;
+    let injection_id = refs.first().ok_or_else(|| invalid("dispatch lacks its instruction"))?;
     let authority = dispatch_authority(prior, injection_id)?
-        .ok_or_else(|| invalid("전달에 현재 발급된 지시 권한이 없습니다"))?;
+        .ok_or_else(|| invalid("dispatch lacks current issued instruction authority"))?;
     let mut expected = vec![injection_id.clone()];
     if authority.record_id() != injection_id {
         expected.push(authority.record_id().to_owned());
     }
     if refs != expected || source.runtime() != authority.runtime() {
-        return Err(invalid("전달이 정확한 지시 권한과 소유자를 사용하지 않습니다"));
+        return Err(invalid("dispatch does not consume the exact instruction authority and owner"));
     }
     Ok(())
 }

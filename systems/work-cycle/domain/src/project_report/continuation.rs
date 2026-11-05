@@ -22,15 +22,15 @@ pub(super) fn validate_first_class_continuations(
             segment
                 .cycle_segment_sequence()
                 .value()
-                .expect("정식 구간 순번을 검증했습니다")
+                .expect("first-class segment sequence was validated")
         });
         let project_cycle_sequence = segments[0]
             .project_cycle_sequence()
             .value()
-            .expect("정식 프로젝트 싸이클 순번을 검증했습니다");
+            .expect("first-class project cycle sequence was validated");
         if !project_cycle_sequences.insert(project_cycle_sequence.get()) {
             return Err(ProjectReportValidationError::DuplicateHierarchySequence(
-                "프로젝트 싸이클",
+                "project cycle",
                 project_cycle_sequence.get(),
             ));
         }
@@ -43,27 +43,27 @@ fn validate_cycle(segments: &[&CycleSegmentReport]) -> Result<(), ProjectReportV
     let expected_project_cycle_sequence = segments[0]
         .project_cycle_sequence()
         .value()
-        .expect("정식 프로젝트 싸이클 순번을 검증했습니다");
+        .expect("first-class project cycle sequence was validated");
     let mut expected_segment_sequence = 1_u64;
 
     for (index, segment) in segments.iter().enumerate() {
         if segment.project_cycle_sequence().value() != Some(expected_project_cycle_sequence) {
             return Err(ProjectReportValidationError::InvalidHierarchy(
-                "하나의 논리 싸이클에 충돌하는 프로젝트 싸이클 순번이 있습니다",
+                "one logical cycle has conflicting project cycle sequences",
             ));
         }
         if segment.cycle_segment_sequence().value().map(NonZeroU64::get)
             != Some(expected_segment_sequence)
         {
             return Err(ProjectReportValidationError::InvalidHierarchy(
-                "싸이클 구간 순번은 1부터 연속이어야 합니다",
+                "cycle segment sequences must be contiguous from one",
             ));
         }
 
         if index == 0 {
             if !matches!(segment.entrance(), SegmentEntrance::Origin) {
                 return Err(ProjectReportValidationError::InvalidHierarchy(
-                    "싸이클 구간 순번 1은 최초 구간이어야 합니다",
+                    "cycle segment sequence one must be the origin",
                 ));
             }
         } else {
@@ -72,15 +72,15 @@ fn validate_cycle(segments: &[&CycleSegmentReport]) -> Result<(), ProjectReportV
 
         expected_segment_sequence = expected_segment_sequence.checked_add(1).ok_or(
             ProjectReportValidationError::InvalidHierarchy(
-                "싸이클 구간 순번이 지원 범위를 초과합니다",
+                "cycle segment sequence exceeds the supported range",
             ),
         )?;
     }
 
-    if matches!(segments.last().expect("싸이클이 비어 있지 않습니다").exit(), SegmentExit::ContinuesTo { .. })
+    if matches!(segments.last().expect("cycle is nonempty").exit(), SegmentExit::ContinuesTo { .. })
     {
         return Err(ProjectReportValidationError::InvalidHierarchy(
-            "마지막 표시 싸이클 구간이 없는 후속 구간을 가리킵니다",
+            "last visible cycle segment points to an absent successor",
         ));
     }
     Ok(())
@@ -91,9 +91,9 @@ fn validate_adjacent_pair(
     current: &CycleSegmentReport,
 ) -> Result<(), ProjectReportValidationError> {
     let previous_id =
-        previous.input_identity().segment_id().expect("정식 구간 식별 정보를 검증했습니다");
+        previous.input_identity().segment_id().expect("first-class segment identity was validated");
     let current_id =
-        current.input_identity().segment_id().expect("정식 구간 식별 정보를 검증했습니다");
+        current.input_identity().segment_id().expect("first-class segment identity was validated");
 
     let entrance_matches = matches!(
         current.entrance(),
@@ -105,7 +105,7 @@ fn validate_adjacent_pair(
     );
     if !entrance_matches || !exit_matches {
         return Err(ProjectReportValidationError::InvalidHierarchy(
-            "이어진 구간에는 서로 대응하는 바로 이전 구간 식별 정보가 필요합니다",
+            "continued segments require reciprocal immediate-predecessor identities",
         ));
     }
 
@@ -116,13 +116,13 @@ fn validate_adjacent_pair(
     ) && (successor_id != current_id || successor_attempt != entry_attempt)
     {
         return Err(ProjectReportValidationError::InvalidHierarchy(
-            "이어진 구간 결과에는 서로 대응하는 대상 식별 정보와 시도가 필요합니다",
+            "continued segment result requires reciprocal destination identity and attempt",
         ));
     }
 
     if previous.cutoff().cycle_order() >= current.entry_anchor().cycle_order() {
         return Err(ProjectReportValidationError::InvalidHierarchy(
-            "이어진 구간 게시 범위는 정식 순서이며 겹치지 않아야 합니다",
+            "continued segment publication ranges must be canonically ordered and nonoverlapping",
         ));
     }
     Ok(())

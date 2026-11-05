@@ -7,7 +7,7 @@ use crate::services::delegated_lifecycle_service::validate_typed_judgment_with_e
 
 use super::super::{DecisionAlternative, ExpectedEffect, OfficialBoundary};
 
-const RATIONALE: &str = "검증된 다음 작업 조회 후보";
+const RATIONALE: &str = "validated next-operation projection candidate";
 
 pub(super) fn for_state(
     state: CycleState,
@@ -20,14 +20,14 @@ pub(super) fn for_state_with_records(
     state: CycleState, result: Option<&ResultReceivedUnjudged>,
     records: &[crate::ports::canonical_evidence_store::StoredCanonicalSource],
 ) -> Vec<DecisionAlternative> {
-    let stage = state.attempt().expect("활성 결정이 시도를 유지합니다").stage();
+    let stage = state.attempt().expect("active decision retains attempt").stage();
     candidates(stage)
         .iter()
         .filter_map(|&(kind, next)| {
-            let domain_valid = state.apply_judgment(kind, RATIONALE, next).is_ok();
+            if state.apply_judgment(kind, RATIONALE, next).is_err() { return None; }
             let matrix_valid = result
                 .is_none_or(|value| validate_typed_judgment_with_evidence(value, kind, next, records).is_ok());
-            (domain_valid && matrix_valid).then_some(DecisionAlternative::new(
+            matrix_valid.then_some(DecisionAlternative::new(
                 kind,
                 next,
                 effect(stage, next),
@@ -62,7 +62,6 @@ fn candidates(stage: CanonicalStage) -> &'static [(JudgmentKind, NextDecision)] 
         ],
         CanonicalStage::UserApproval => &[
             (J::Approved, N::Enter(CanonicalStage::ImplementationPlanning)),
-            (J::CorrectionRequiresStage2, N::Enter(CanonicalStage::OrchestraPlan)),
             (
                 J::ClarificationRequired,
                 N::Wait {
@@ -93,8 +92,7 @@ fn candidates(stage: CanonicalStage) -> &'static [(JudgmentKind, NextDecision)] 
         ],
         CanonicalStage::Verification => &[
             (J::AcceptedForReport, N::Enter(CanonicalStage::ReportClose)),
-            (J::VerificationCorrectionRequired, N::Enter(CanonicalStage::Correction)),
-            (J::VerificationPlanRevisionRequired, N::Enter(CanonicalStage::OrchestraPlan)),
+            (J::AcceptedIncompleteForReport, N::Enter(CanonicalStage::ReportClose)),
             (J::RetryTest, N::RetryCurrent),
         ],
         CanonicalStage::ReportClose => &[

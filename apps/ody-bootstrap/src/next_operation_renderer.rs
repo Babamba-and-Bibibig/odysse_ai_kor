@@ -103,8 +103,9 @@ pub(crate) fn render(contract: &NextOperationContract, context: RenderContext<'_
     let omission_report = contract.omission_report_operation();
     let runtime_recovery = contract.runtime_recovery_operation();
     let stage_transition = contract.stage_transition_operation();
+    let partial_report = contract.partial_report_operation();
     let mut stdin_delivery = std::collections::BTreeMap::new();
-    for operation in [Some(contract), initial_review.as_ref(), followup_review.as_ref(), omission_report.as_ref(), runtime_recovery.as_ref(), stage_transition.as_ref()].into_iter().flatten() {
+    for operation in [Some(contract), initial_review.as_ref(), followup_review.as_ref(), omission_report.as_ref(), runtime_recovery.as_ref(), stage_transition.as_ref(), partial_report.as_ref()].into_iter().flatten() {
         if operation.operation().is_some_and(is_mutating_operation) {
             let payload = operation.inputs().iter().any(|input| input.origin() == RequiredInputOrigin::StdinPayload);
             stdin_delivery.insert(if payload { "payload" } else { "empty" }, stdin_delivery_instructions(payload));
@@ -117,8 +118,8 @@ pub(crate) fn render(contract: &NextOperationContract, context: RenderContext<'_
         "{{\"schema\":\"xavi.next_operation.v1\",\
          \"snapshot\":{{\"cycle_id\":{},\"head_order\":{},\"head_hash\":{}}},\
          \"state\":{},\"stage\":{},\"attempt\":{},{},\"stdin_delivery_instructions\":{},\
-         \"project_shell_command_usage\":\"프로젝트 프로그램 명령에는 project_shell_command_prefix를 적용하세요. 공통 Ody 문서와 지시 파일은 절대 경로로 읽고 BootstrapRoot 상대 문서 읽기 앞에는 프로젝트 접두 명령을 붙이지 마세요. Git 문서 조회는 -C로 BootstrapRoot를 명시적으로 선택해야 합니다. 공식 Ody 실행파일/argv는 cd, 환경 래퍼, 리디렉션 없이 단독 명령으로 제출하세요. actionable에서는 해당 argv/argv_bindings를 직접 사용하세요. 별도 inline_input 객체는 full 뷰에만 있습니다.\",\
-         \"refresh_argv\":{},\"refresh_argv_bindings\":{},\"launch\":{},\"delegation_recovery\":{},\"initial_review\":{},\"followup_review\":{},\"followup_launch\":{},\"prepared_instruction\":{},\"omission_report\":{},\"delegated_review_argv\":{},\"runtime_recovery\":{},\"runtime_recovery_context\":{},\"stage_transition\":{},\"observed_timing\":{},\"verification_view\":{}}}",
+         \"project_shell_command_usage\":\"프로젝트 프로그램 명령에는 project_shell_command_prefix를 적용하세요. 공통 Ody 문서와 프롬프트 파일은 절대 경로로 읽으세요. BootstrapRoot 기준 상대 경로 문서 읽기에는 프로젝트 접두사를 붙이지 마세요. Git 문서 조회는 -C로 BootstrapRoot를 명시적으로 선택해야 합니다. 공식 Ody 실행 파일/argv는 cd, 환경 래퍼 또는 리디렉션 없이 단독 명령으로 제출하세요. actionable에서는 해당 argv/argv_bindings를 직접 사용하세요. 별도의 inline_input 객체는 full 보기에만 있습니다.\",\
+         \"refresh_argv\":{},\"refresh_argv_bindings\":{},\"launch\":{},\"delegation_recovery\":{},\"initial_review\":{},\"followup_review\":{},\"followup_launch\":{},\"prepared_instruction\":{},\"omission_report\":{},\"delegated_review_argv\":{},\"runtime_recovery\":{},\"runtime_recovery_context\":{},\"stage_transition\":{},\"partial_report\":{},\"observed_timing\":{},\"verification_view\":{}}}",
         json_string(contract.cycle_id()),
         contract.snapshot_head_order(),
         json_string(&contract.snapshot_head_hash().to_string()),
@@ -180,6 +181,7 @@ pub(crate) fn render(contract: &NextOperationContract, context: RenderContext<'_
         runtime_recovery.as_ref().map_or_else(|| "null".to_owned(), auxiliary),
         serde_json::json!(contract.runtime_recovery_context()).to_string(),
         stage_transition.as_ref().map_or_else(|| "null".to_owned(), auxiliary),
+        partial_report.as_ref().map_or_else(|| "null".to_owned(), auxiliary),
         serde_json::json!(contract.observed_timing()).to_string(),
         serde_json::json!(contract.verification_view()).to_string(),
     )
@@ -237,7 +239,7 @@ fn inline_input_metadata(command: &Command, binding: Option<&StdinBinding>) -> s
     }));
     serde_json::json!({"argv":argv,"argv_bindings":bindings,"source_argv_index":source_index,
         "input":binding.input(),"process_stdin":"empty EOF","tty":false,
-        "instructions":"Preferred for text within the host argv capacity: fill the semantic argv bindings and source_argv_index from the preserved UTF-8 text, shell-quote each complete argument, and submit once with empty stdin. Ody calculates and verifies hash/length from the authenticated argument. Do not implement SHA256, probe a PTY or send chunks for this path. For text exceeding the host argv capacity, use the existing argv/stdin transport. Never truncate or automatically retry a started mutation."})
+        "instructions":"호스트 argv 용량 안에 들어가는 텍스트에는 이 방식을 우선 사용하세요. 보존된 텍스트로 의미 기반 argv 바인딩과 source_argv_index를 채우되 UTF-8을 유지하고, 완전한 각 인수에 셸 인용을 적용한 뒤 빈 stdin으로 한 번 제출하세요. Ody가 인증된 인수에서 해시/길이를 계산하고 검증합니다. 이 경로에서는 SHA256을 직접 구현하거나 PTY를 탐색하거나 청크를 보내지 마세요. 호스트 argv 용량을 초과하는 텍스트에는 기존 argv/stdin 전송을 사용하세요. 절대 잘라내거나 이미 시작된 변경 작업을 자동 재시도하지 마세요."})
 }
 
 /// A display projection only: execution intent, authority and full inspection remain unchanged.
@@ -332,7 +334,7 @@ const fn execution_environment_metadata(operation: Option<NextOperation>) -> &'s
             "{\"consumer\":\"model\",\
              \"report_server\":{\"when\":\"report_exists\",\"address\":\"127.0.0.1\",\"lifecycle\":\"persistent\",\"action\":\"start_or_connect\"},\
              \"listener_restricted_environment\":{\"when\":\"report_exists_and_loopback_access_is_restricted\",\"request_on\":\"first_final_close_tool_call\",\"sandbox_permissions\":\"require_escalated\",\"request_user_tool_execution_permission\":true,\"automatically_grants_permission\":false,\"replaces_user_approval\":false},\
-             \"retry\":\"PreEffectRejected means FinalClose did not start: use a new tool call with approved permissions and the current operation. Never retry a completed FinalClose to change stored report access; exact replay preserves its result.\",\
+             \"retry\":\"PreEffectRejected는 FinalClose가 시작되지 않았다는 뜻입니다. 승인된 권한과 현재 작업으로 새 도구 호출을 사용하세요. 저장된 보고서 접근 결과를 바꾸려고 완료된 FinalClose를 재시도하지 마세요. 정확한 재실행은 기존 결과를 유지합니다.\",\
              \"prepare_before_tool_start\":[\"summary_bytes\",\"summary_sha256\",\"summary_byte_length\",\"pty_chunks\"],\
              \"preserve\":{\"admitted_formal_root_session_and_turn\":true},\
              \"approval_boundary\":{\"tool_execution_permission_is_distinct_from_canonical_stage3_plan_approval\":true,\"new_chat_marker_required\":false}}"
@@ -351,6 +353,7 @@ const fn completion_metadata(operation: Option<NextOperation>) -> &'static str {
         None
         | Some(NextOperation::AppendOrchestraPlan)
         | Some(NextOperation::ReviewStageTransition)
+        | Some(NextOperation::ReviewPartialReport)
         | Some(NextOperation::RuntimeRecovery)
         | Some(NextOperation::SubmitJudgment)
         | Some(NextOperation::SubmitPlanDecision)
@@ -512,6 +515,7 @@ pub(crate) const fn is_mutating_operation(operation: NextOperation) -> bool {
         operation,
         NextOperation::AppendOrchestraPlan
             | NextOperation::ReviewStageTransition
+            | NextOperation::ReviewPartialReport
             | NextOperation::RuntimeRecovery
             | NextOperation::SubmitJudgment
             | NextOperation::SubmitPlanDecision
@@ -577,9 +581,9 @@ fn append_operation_inputs(
 ) {
     match operation {
         NextOperation::RecordDelegationOmission => {}
-        NextOperation::RuntimeRecovery | NextOperation::ReviewStageTransition => {
+        NextOperation::RuntimeRecovery | NextOperation::ReviewStageTransition | NextOperation::ReviewPartialReport => {
             unresolved_options(command, contract, &[("--record-id", "record_id")]);
-            if operation == NextOperation::ReviewStageTransition {
+            if matches!(operation, NextOperation::ReviewStageTransition | NextOperation::ReviewPartialReport) {
                 command.literal("--input-json");
                 command.literal("stdin");
             }
@@ -776,6 +780,7 @@ fn refresh_command(contract: &NextOperationContract, context: RenderContext<'_>)
 const fn operation_subcommand(operation: NextOperation) -> &'static str {
     match operation {
         NextOperation::ReviewStageTransition => "transition",
+        NextOperation::ReviewPartialReport => "partial-report",
         NextOperation::AppendOrchestraPlan => "plan",
         NextOperation::SubmitJudgment => "judge",
         NextOperation::ResumeClarification => "clarify",
@@ -830,9 +835,9 @@ fn stdin_metadata(binding: Option<&StdinBinding>) -> String {
                     .map_or_else(|| "null".to_owned(), |value| value.to_string()),
                 binding.maximum_byte_length(),
                 json_string(if binding.input().is_some() {
-                    "Use stdin_delivery_instructions.payload in this next_operation."
+                    "stdin_delivery_instructions.payload를 사용하세요: 현재 next_operation."
                 } else {
-                    "Use stdin_delivery_instructions.empty in this next_operation."
+                    "stdin_delivery_instructions.empty를 사용하세요: 현재 next_operation."
                 }),
                 binding
                     .plan_sha256_option()
@@ -847,35 +852,35 @@ fn stdin_metadata(binding: Option<&StdinBinding>) -> String {
 
 fn stdin_delivery_instructions(payload: bool) -> &'static str {
     if payload {
-        "Prepare the complete stdin delivery frame before starting the command. \
-         Compute its length, hash and chunks from the preserved bytes inside tool code and keep \
-         them in tool variables; do not print or reconstruct the payload/chunk array through model \
-         responses. Once admitted, send the prepared finite sequence in one awaited tool-code loop, \
-         checking every result; an unexpected process exit is an error, never permission to restart \
-         the command or recursively retry transmission. \
-         Preserve exact bytes: do not add a newline or otherwise transform them. This exec tool's non-TTY mode provides \
-         empty stdin only. MacOsCanonicalPtyVEOF is the currently verified macOS canonical PTY \
-         mode and may be used only after verifying ICANON=true, PC_MAX_CANON>=1024, and VEOF \
-         control-character delivery (Ctrl-D in the verified configuration). For printable UTF-8 \
-         with LF/tab controls, split only at UTF-8 \
-         boundaries into chunks of at most 512 bytes. Send chunks sequentially. When a chunk has a \
-         non-empty suffix after its last LF, send that chunk and the flush VEOF together in the same \
-         write_stdin call. When a chunk ends in LF, send the chunk unchanged without VEOF. Use \
-         yield_time_ms=1 for payload writes and await each call before sending the next chunk; \
-         the receiver is still waiting for stdin, so do not add a completion wait per chunk. \
-         After all payload bytes are \
-         flushed, send one separate write_stdin call containing only VEOF with an empty canonical \
-         input buffer to signal EOF, then wait for that same native session to complete. Return only \
-         the exit/result needed for judgment; keep echoed payload and chunks in tool variables. The 4 MiB \
-         authenticated maximum is \
-         not a transport guarantee. If terminal controls, CR bytes, or environment behavior are \
-         uncertain, do not alter bytes or assume success. This mode has been verified only with one \
-         2227-byte Korean single-line payload and a 20020-byte Korean/LF payload with a non-LF tail \
-         on macOS; the latter used 40 sequential writes with yield_time_ms=1 and exact hash/bytes/EOF."
+        "명령을 시작하기 전에 완전한 stdin 전달 프레임을 준비하세요. \
+         도구 코드 안에서 보존된 바이트로 길이, 해시와 청크를 계산하고 \
+         도구 변수에 보관하세요. 모델 응답을 통해 페이로드/청크 배열을 출력하거나 \
+         재구성하지 마세요. 실행이 허용되면 준비된 유한 시퀀스를 하나의 대기되는 도구 코드 루프로 보내고 \
+         모든 결과를 확인하세요. 예상치 못한 프로세스 종료는 오류이며, 명령을 다시 시작하거나 \
+         전송을 재귀적으로 재시도해도 된다는 허가가 아닙니다. \
+         정확한 바이트를 보존하세요. 줄바꿈을 추가하거나 다른 방식으로 변환하지 마세요. 이 exec 도구의 비 TTY 모드는 \
+         빈 stdin만 제공합니다. MacOsCanonicalPtyVEOF는 현재 검증된 macOS 정규 PTY \
+         모드이며, ICANON=true, PC_MAX_CANON>=1024 및 VEOF \
+         제어 문자 전달을 확인한 뒤에만 사용할 수 있습니다(검증된 설정에서는 Ctrl-D). 출력 가능한 UTF-8 \
+         텍스트에 LF/탭 제어 문자가 있는 경우, UTF-8 \
+         경계에서만 나누어 최대 512바이트의 청크를 만드세요. 청크를 순서대로 보내세요. 청크의 \
+         마지막 LF 뒤에 비어 있지 않은 접미부가 있으면 해당 청크와 플러시용 VEOF를 같은 \
+         write_stdin 호출로 함께 보내세요. 청크가 LF로 끝나면 VEOF 없이 청크를 그대로 보내세요. \
+         yield_time_ms=1을 페이로드 쓰기에 사용하고, 각 호출이 끝나기를 기다린 뒤 다음 청크를 보내세요. \
+         수신기는 여전히 stdin을 기다리므로 청크마다 완료 대기를 추가하지 마세요. \
+         모든 페이로드 바이트가 \
+         플러시되면 별도의 write_stdin 호출을 한 번 보내되 VEOF만 포함하고 정규 \
+         입력 버퍼는 비워 두어 EOF를 알린 다음, 동일한 네이티브 세션이 완료되기를 기다리세요. \
+         판단에 필요한 종료 상태/결과만 반환하고, 에코된 페이로드와 청크는 도구 변수에 보관하세요. 인증된 최대 크기 4 MiB는 \
+         \
+         전송을 보장하지 않습니다. 터미널 제어, CR 바이트 또는 환경 동작이 \
+         불확실하면 바이트를 바꾸거나 성공을 가정하지 마세요. 이 모드는 다음 두 페이로드로만 검증되었습니다. \
+         2227바이트 한국어 한 줄 페이로드 하나와, LF가 아닌 꼬리를 가진 20020바이트 한국어/LF 페이로드 하나를 \
+         macOS에서 사용했습니다. 후자는 40회의 순차 쓰기에 yield_time_ms=1을 사용했으며 해시/바이트/EOF가 정확히 일치했습니다."
     } else {
-        "This is the exact-empty-input path: send no payload bytes and start the command with stdin \
-         already at EOF. The current exec tool's non-TTY mode is valid only for this empty-input \
-         path; do not apply the payload chunk/VEOF procedure."
+        "이것은 정확히 빈 입력을 사용하는 경로입니다. 페이로드 바이트를 보내지 말고 stdin이 \
+         이미 EOF인 상태로 명령을 시작하세요. 현재 exec 도구의 비 TTY 모드는 이 빈 입력 \
+         경로에만 유효합니다. 페이로드 청크/VEOF 절차를 적용하지 마세요."
     }
 }
 

@@ -18,26 +18,26 @@ type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 /// Resolves a plain path inside ProjectRoot, rejecting traversal and symlink aliases.
 pub fn project_path(root: &Path, relative: &str) -> Result<PathBuf> {
     if root.canonicalize()? != root || !root.is_dir() {
-        return Err("검증에는 정규화된 ProjectRoot가 필요합니다".into());
+        return Err("verification requires canonical ProjectRoot".into());
     }
     if relative == "." {
         return Ok(root.to_path_buf());
     }
     let mut path = root.to_path_buf();
     if relative.is_empty() {
-        return Err("검증 경로가 비어 있습니다".into());
+        return Err("empty verification path".into());
     }
     for part in Path::new(relative).components() {
         let Component::Normal(name) = part else {
-            return Err("검증 경로는 ProjectRoot 상대 경로여야 합니다".into());
+            return Err("verification path must be ProjectRoot-relative".into());
         };
         if name == ".git" || name == ".xavi" {
-            return Err("검증 입력은 시스템 저장소를 읽을 수 없습니다".into());
+            return Err("verification input cannot read system storage".into());
         }
         path.push(name);
         match fs::symlink_metadata(&path) {
             Ok(meta) if meta.file_type().is_symlink() => {
-                return Err("검증 입력은 프로젝트 심볼릭 링크를 따라갈 수 없습니다".into());
+                return Err("verification input cannot follow project symlinks".into());
             }
             Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -59,17 +59,17 @@ fn tool_bytes(path: &Path, cache: &mut ToolBytes) -> Result<(PathBuf, String, bo
         known.clone()
     } else {
         let before = fs::metadata(&resolved)?;
-        if !before.is_file() { return Err("도구 모음 입력이 일반 파일이 아닙니다".into()); }
+        if !before.is_file() { return Err("toolchain input is not a regular file".into()); }
         let bytes = fs::read(&resolved)?;
         let after = fs::metadata(&resolved)?;
         if before.len() != after.len() || before.modified()? != after.modified()? {
-            return Err("캡처 중 검증 실행파일이 바뀌었습니다".into());
+            return Err("verification executable changed during capture".into());
         }
         let identity = (digest(&bytes), after.permissions().readonly());
         cache.insert(resolved.clone(), identity.clone());
         identity
     };
-    if path.canonicalize()? != resolved { return Err("캡처 중 도구 모음 링크가 변경됐습니다".into()); }
+    if path.canonicalize()? != resolved { return Err("toolchain link changed during capture".into()); }
     Ok((resolved, hash, readonly))
 }
 
@@ -84,7 +84,7 @@ fn rust_toolchain(
     if program.file_name().is_none_or(|name| name != "cargo") {
         return Ok(serde_json::Value::Null);
     }
-    let rustup = program.parent().ok_or("Cargo에 부모 경로가 없습니다")?.join("rustup");
+    let rustup = program.parent().ok_or("Cargo has no parent")?.join("rustup");
     if !execution_tools::same_file(program, &rustup) {
         return Ok(serde_json::Value::Null);
     }
@@ -92,7 +92,7 @@ fn rust_toolchain(
     let Ok(host) = execution_tools::resolve(&std::env::current_dir()?, "rustup", Some(&host_path)) else {
         return Ok(serde_json::Value::Null);
     };
-    let bootstrap = root.parent().ok_or("ProjectRoot에 부모 경로가 없습니다")?;
+    let bootstrap = root.parent().ok_or("ProjectRoot has no parent")?;
     // Project/managed storage and the command's PATH cannot establish metadata authority.
     if [&host.invocation, &host.target].iter().any(|path| path.starts_with(bootstrap))
         || !execution_tools::same_file(program, &host.target)
@@ -117,7 +117,7 @@ fn rust_toolchain(
         }
         let output = query.output()?;
         if !output.status.success() {
-            return Err("호스트 Rustup 메타데이터를 사용할 수 없습니다; 설치나 검증을 시작하지 않았습니다".into());
+            return Err("host Rustup metadata is unavailable; no installation or verification was started".into());
         }
         Ok(output.stdout)
     };
@@ -141,7 +141,7 @@ fn rust_toolchain(
         let selected = metadata(&["which", tool])?;
         let selected = PathBuf::from(std::str::from_utf8(&selected)?.trim());
         if !selected.is_absolute() || !selected.is_file() {
-            return Err("Rustup이 설치된 실행파일을 반환하지 않았습니다".into());
+            return Err("Rustup returned no installed executable".into());
         }
         let (resolved, hash, _) = tool_bytes(&selected, cache)?;
         if tool == "rustc" {
@@ -179,7 +179,7 @@ fn file_bytes(root: &Path, path: &str, allow_missing: bool) -> Result<Option<Vec
     let mut files = crate::code_snapshot::capture(root, &[path.to_owned()])?;
     let bytes = files.remove(0).bytes()?;
     if bytes.is_none() && !allow_missing {
-        return Err(format!("필수 검증 입력이 없습니다: {path}").into());
+        return Err(format!("required verification input is absent: {path}").into());
     }
     Ok(bytes)
 }
@@ -188,27 +188,27 @@ fn file_bytes(root: &Path, path: &str, allow_missing: bool) -> Result<Option<Vec
 // Keep ordinary alias checks, but do not inspect storage that traversal always skips.
 fn exclusion_path(base: &Path, relative: &str) -> Result<PathBuf> {
     if relative == "." {
-        return Err("입력 트리 전체를 제외할 수 없습니다".into());
+        return Err("cannot exclude the whole input tree".into());
     }
     if relative.is_empty() || relative.contains('\0') {
-        return Err("트리 제외 경로가 비어 있거나 잘못됐습니다".into());
+        return Err("empty or invalid tree exclusion".into());
     }
     let mut path = base.to_path_buf();
     let mut storage = false;
     for part in Path::new(relative).components() {
         let Component::Normal(name) = part else {
-            return Err("트리 제외 경로는 상위 경로 탐색 없이 해당 트리 기준 상대 경로여야 합니다".into());
+            return Err("tree exclusion must be relative to its tree without traversal".into());
         };
         path.push(name);
         storage |= name == ".git" || name == ".xavi";
         if storage { continue; }
         match fs::symlink_metadata(&path) {
             Ok(meta) if meta.file_type().is_symlink() => {
-                return Err(format!("트리 제외 경로는 {path:?}의 심볼릭 링크를 따라갈 수 없습니다").into());
+                return Err(format!("tree exclusion cannot follow symlinks at {path:?}").into());
             }
             Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(format!("제외 대상 {path:?}을 검사할 수 없습니다: {e}").into()),
+            Err(e) => return Err(format!("cannot inspect exclusion target {path:?}: {e}").into()),
         }
     }
     Ok(path)
@@ -217,12 +217,12 @@ fn exclusion_path(base: &Path, relative: &str) -> Result<PathBuf> {
 fn tree(root: &Path, relative: &str, exclude: &[String]) -> Result<BTreeMap<String, String>> {
     let base = project_path(root, relative)?;
     if !base.is_dir() {
-        return Err(format!("검증 트리가 디렉터리가 아닙니다: {base:?}").into());
+        return Err(format!("verification tree is not a directory: {base:?}").into());
     }
     let mut exclusions = Vec::new();
     for (index, path) in exclude.iter().enumerate() {
         exclusions.push(exclusion_path(&base, path).map_err(|error| {
-            format!("tree.exclude[{index}] {path:?} (트리 기준 경로 {base:?}): {error}")
+            format!("tree.exclude[{index}] {path:?} (tree base {base:?}): {error}")
         })?);
     }
     fn visit(
@@ -233,7 +233,7 @@ fn tree(root: &Path, relative: &str, exclude: &[String]) -> Result<BTreeMap<Stri
     ) -> Result<()> {
         let mut entries = fs::read_dir(dir)
             .and_then(|entries| entries.collect::<std::io::Result<Vec<_>>>())
-            .map_err(|error| format!("트리 디렉터리 {dir:?}의 항목을 나열할 수 없습니다: {error}"))?;
+            .map_err(|error| format!("cannot enumerate tree directory {dir:?}: {error}"))?;
         entries.sort_by_key(|e| e.file_name());
         for entry in entries {
             let path = entry.path();
@@ -244,21 +244,21 @@ fn tree(root: &Path, relative: &str, exclude: &[String]) -> Result<BTreeMap<Stri
                 continue;
             }
             let meta = fs::symlink_metadata(&path)
-                .map_err(|error| format!("트리 항목 {path:?}을 검사할 수 없습니다: {error}"))?;
+                .map_err(|error| format!("cannot inspect tree entry {path:?}: {error}"))?;
             if meta.file_type().is_symlink() {
-                return Err(format!("입력 트리에 심볼릭 링크가 있습니다: {path:?}; 검토된 명시적 범위를 사용하세요").into());
+                return Err(format!("input tree contains a symlink at {path:?}; use a reviewed explicit scope").into());
             }
             if meta.is_dir() {
                 visit(root, &path, exclusions, out)?;
             } else if meta.is_file() {
                 let relative = path.strip_prefix(root)?.to_str()
-                    .ok_or_else(|| format!("UTF-8이 아닌 입력 경로: {path:?}"))?;
+                    .ok_or_else(|| format!("non-UTF8 input path at {path:?}"))?;
                 let bytes = file_bytes(root, relative, false)
-                    .map_err(|error| format!("트리 파일 {path:?}: {error}"))?
-                    .ok_or_else(|| format!("트리 입력이 사라졌습니다: {path:?}"))?;
+                    .map_err(|error| format!("tree file {path:?}: {error}"))?
+                    .ok_or_else(|| format!("tree input disappeared at {path:?}"))?;
                 out.insert(relative.to_owned(), digest(&bytes));
             } else {
-                return Err(format!("입력 트리에 일반 파일이 아닌 파일이 있습니다: {path:?}").into());
+                return Err(format!("input tree contains a non-regular file at {path:?}").into());
             }
         }
         Ok(())
@@ -275,7 +275,7 @@ fn dependency(root: &Path, dependency: &Dependency) -> Result<String> {
             InputSource::Section { path, .. } => ("section", path),
             InputSource::Tree { path, .. } => ("tree", path),
         };
-        format!("의존성 {:?} {kind}.path {path:?} (ProjectRoot {root:?}): {error}", dependency.id).into()
+        format!("dependency {:?} {kind}.path {path:?} (ProjectRoot {root:?}): {error}", dependency.id).into()
     })
 }
 
@@ -285,7 +285,7 @@ fn dependency_digest(root: &Path, dependency: &Dependency) -> Result<String> {
             .map(|bytes| serde_json::json!({"present":true,"sha256":digest(&bytes)}))
             .unwrap_or_else(|| serde_json::json!({"present":false})),
         InputSource::Section { path, begin, end } => {
-            let bytes = file_bytes(root, path, false)?.ok_or("구간 파일이 없습니다")?;
+            let bytes = file_bytes(root, path, false)?.ok_or("section file absent")?;
             let text = std::str::from_utf8(&bytes)?;
             let mut offset = 0;
             let mut starts = Vec::new();
@@ -301,7 +301,7 @@ fn dependency_digest(root: &Path, dependency: &Dependency) -> Result<String> {
                 offset += line.len();
             }
             if starts.len() != 1 || ends.len() != 1 || starts[0] >= ends[0] {
-                return Err("구간 구분선은 선언된 순서대로 각각 한 번 나타나야 합니다".into());
+                return Err("section delimiters must occur once in the declared order".into());
             }
             serde_json::json!({"sha256":digest(&bytes[starts[0]..ends[0]])})
         }
@@ -313,7 +313,7 @@ fn dependency_digest(root: &Path, dependency: &Dependency) -> Result<String> {
 /// Resolves the legacy absolute or ProjectRoot-relative executable spelling.
 pub fn executable(root: &Path, program: &str) -> Result<PathBuf> {
     let path = executable_path(root, program)?;
-    Ok(execution_tools::resolve(root, path.to_str().ok_or("실행파일 경로가 잘못됐습니다")?, None)?.invocation)
+    Ok(execution_tools::resolve(root, path.to_str().ok_or("invalid executable path")?, None)?.invocation)
 }
 
 fn executable_path(root: &Path, program: &str) -> Result<PathBuf> {
@@ -322,7 +322,7 @@ fn executable_path(root: &Path, program: &str) -> Result<PathBuf> {
             match component {
                 Component::Normal(name) if name != ".git" && name != ".xavi" => {}
                 Component::CurDir => {}
-                _ => return Err("검증 실행파일은 절대 경로 또는 ProjectRoot 상대 경로여야 합니다".into()),
+                _ => return Err("verification executable must be absolute or ProjectRoot-relative".into()),
             }
         }
     }
@@ -341,16 +341,16 @@ fn resolve_command_executable(root: &Path, command: &managed::Command) -> Result
     // Old immutable instructions/receipts must remain replayable even if spawn failed.
     if command.program.contains('\0') || command.cwd.contains('\0')
         || command.environment.iter().any(|(name, value)| name.contains(['=', '\0']) || value.contains('\0'))
-    { return Err("프로세스 실행용 실행파일/cwd/환경이 잘못됐습니다".into()); }
+    { return Err("invalid executable/cwd/environment for process execution".into()); }
     let cwd = project_path(root, &command.cwd)?;
-    if !cwd.is_dir() { return Err("검증 작업 디렉터리가 디렉터리가 아닙니다".into()); }
+    if !cwd.is_dir() { return Err("verification cwd is not a directory".into()); }
     if !command.program.contains('/') {
         if let Some(path) = command.environment.get("PATH") {
             return Ok(execution_tools::resolve(&cwd, &command.program, Some(path.as_ref()))?);
         }
     }
     let invocation = executable_path(root, &command.program)?;
-    Ok(execution_tools::resolve(&cwd, invocation.to_str().ok_or("실행파일 경로가 잘못됐습니다")?, None)?)
+    Ok(execution_tools::resolve(&cwd, invocation.to_str().ok_or("invalid executable path")?, None)?)
 }
 
 /// Builds the runner's process from a captured invocation; does not spawn or search PATH.
@@ -378,7 +378,7 @@ fn once(root: &Path, definition: &Definition) -> Result<CapturedInputs> {
         let inputs = dependencies
             .iter()
             .map(|d| Ok((d.id.clone(), dependency(root, d)
-                .map_err(|error| format!("검증 frozen {key:?}: {error}"))?)))
+                .map_err(|error| format!("verification frozen {key:?}: {error}"))?)))
             .collect::<Result<BTreeMap<_, _>>>()?;
         frozen.push(Input { key: key.clone(), sha256: digest(&serde_json::to_vec(&inputs)?) });
     }
@@ -392,19 +392,19 @@ fn once(root: &Path, definition: &Definition) -> Result<CapturedInputs> {
             .iter()
             .map(|d| {
                 Ok(Input { key: format!("dependency:{}", d.id), sha256: dependency(root, d)
-                    .map_err(|error| format!("검증 검사 {:?}: {error}", check.id))? })
+                    .map_err(|error| format!("verification check {:?}: {error}", check.id))? })
             })
             .collect::<Result<Vec<_>>>()?;
         let executable = command_executable(root, &check.command)
-            .map_err(|error| format!("검증 검사 {:?}: {error}", check.id))?;
+            .map_err(|error| format!("verification check {:?}: {error}", check.id))?;
         crate::codex_hook::workspace_scope::verification_executable(
-            root.parent().ok_or("ProjectRoot에 부모 경로가 없습니다")?, root, &executable,
-        ).map_err(|error| format!("검증 검사 {:?} command.program {:?} command.cwd {:?}: {error}",
+            root.parent().ok_or("ProjectRoot has no parent")?, root, &executable,
+        ).map_err(|error| format!("verification check {:?} command.program {:?} command.cwd {:?}: {error}",
             check.id, check.command.program, check.command.cwd))?;
         let program = &executable.invocation;
         // Record the resolved tool bytes as well as the invoked spelling (e.g. a Cargo proxy).
         let resolved = &executable.target;
-        let tool_error = |error: &dyn std::fmt::Display| format!("검증 검사 {:?} 실행파일 {program:?} (대상 {resolved:?}): {error}", check.id);
+        let tool_error = |error: &dyn std::fmt::Display| format!("verification check {:?} executable {program:?} (target {resolved:?}): {error}", check.id);
         let (_, bytes_hash, readonly) = tool_bytes(resolved, &mut byte_cache).map_err(|error| tool_error(&error))?;
         executable.check_target().map_err(|error| tool_error(&error))?;
         let offset = usize::from(check.command.args.first().is_some_and(|a| a.starts_with('+')));
@@ -461,7 +461,7 @@ pub fn capture_resolved(root: &Path, definition: &Definition) -> Result<Captured
     let first = once(root, definition)?;
     let second = once(root, definition)?;
     if second.snapshot != first.snapshot || second.executables != first.executables {
-        return Err("스냅샷 캡처 중 검증 입력이 바뀌었습니다".into());
+        return Err("verification inputs changed during snapshot capture".into());
     }
     Ok(second)
 }

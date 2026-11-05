@@ -31,7 +31,7 @@ impl OmissionReportInput {
     /// Rejects malformed JSON and missing, blank, or NUL-containing fields.
     pub fn decode(bytes: &[u8]) -> DelegatedLifecycleResult<Self> {
         let value: Self =
-            serde_json::from_slice(bytes).map_err(|_| invalid("누락 보고 JSON이 올바르지 않습니다"))?;
+            serde_json::from_slice(bytes).map_err(|_| invalid("invalid omission report JSON"))?;
         if [
             &value.missing_information,
             &value.discovery_basis,
@@ -41,7 +41,7 @@ impl OmissionReportInput {
         .iter()
         .any(|v| v.trim().is_empty() || v.contains('\0'))
         {
-            return Err(invalid("누락 보고 필드는 비어 있을 수 없습니다"));
+            return Err(invalid("omission report fields must be nonblank"));
         }
         Ok(value)
     }
@@ -76,7 +76,7 @@ fn assignment(
     view: &DurableDelegatedLifecycleView,
 ) -> DelegatedLifecycleResult<Value> {
     let injection =
-        view.injection().ok_or_else(|| invalid("준비된 위임 지시가 없습니다"))?;
+        view.injection().ok_or_else(|| invalid("no delegated instruction is prepared"))?;
     let payload = injection.encode();
     let source = records
         .iter()
@@ -84,7 +84,7 @@ fn assignment(
             r.source().kind() == CanonicalSourceKind::InjectionBundle
                 && r.source().payload() == payload
         })
-        .ok_or_else(|| invalid("선택된 지시 원문이 없습니다"))?
+        .ok_or_else(|| invalid("selected instruction source is missing"))?
         .source();
     let mut instruction = json!({"injection_record_id":source.record_id(), "followup_review_id":null, "followup_pre_id":null});
     // Each Pre is validated against the preceding final return and its single explicit review.
@@ -117,16 +117,16 @@ pub fn prepare_omission(
     OmissionReportInput::decode(body)?;
     let view = DelegatedLifecycleService::project_snapshot(records, state)?;
     let owner = latest_delegated_formal_owner(records)
-        .ok_or_else(|| invalid("누락 보고에 정식 루트 권한이 없습니다"))?;
+        .ok_or_else(|| invalid("omission report lacks formal root authority"))?;
     if owner.runtime().runtime_session_ref().value() != Some(actor.session_id.as_str())
         || owner.runtime().runtime_turn_ref().value() != Some(actor.turn_id.as_str())
         || actor.tool_use_id.trim().is_empty()
     {
-        return Err(invalid("누락 보고 주체가 승인된 현재 루트가 아닙니다"));
+        return Err(invalid("omission report actor is not the admitted current root"));
     }
     let assignment = assignment(records, &view)?;
     let cycle = view.injection().unwrap().cycle_id();
-    let head = records.last().ok_or_else(|| invalid("누락 보고에 정식 최신 상태가 없습니다"))?;
+    let head = records.last().ok_or_else(|| invalid("omission report has no canonical head"))?;
     let metadata = json!({"producer":"xavi_omission_report", "actor":actor,
         "authority_source_id":owner.record_id(), "assignment":assignment,
         "head_order":head.order().get(), "head_hash":head.source().envelope_hash().to_string(),
@@ -139,7 +139,7 @@ pub fn prepare_omission(
         role_name: "Orchestra".to_owned(),
         summary: "위임 지시의 누락 정보 보고".to_owned(),
         body: std::str::from_utf8(body)
-            .map_err(|_| invalid("누락 본문이 UTF-8이 아닙니다"))?
+            .map_err(|_| invalid("omission body is not UTF-8"))?
             .to_owned(),
         metadata_json: metadata.to_string(),
         received_at: received_at.to_owned(),
@@ -154,17 +154,17 @@ pub fn validate_omission(
     row: &RawEvidenceRecord,
 ) -> DelegatedLifecycleResult<Value> {
     let metadata: Value = serde_json::from_str(&row.metadata_json_raw)
-        .map_err(|_| invalid("누락 메타데이터 형식이 잘못됐습니다"))?;
+        .map_err(|_| invalid("omission metadata is malformed"))?;
     let order = metadata["head_order"]
         .as_u64()
         .and_then(|v| usize::try_from(v).ok())
-        .ok_or_else(|| invalid("누락 최신 상태 순번이 없습니다"))?;
+        .ok_or_else(|| invalid("omission head order is missing"))?;
     let prior = records
         .get(..order)
-        .ok_or_else(|| invalid("누락 최신 상태가 정식 상태 범위 밖입니다"))?;
+        .ok_or_else(|| invalid("omission head is outside the canonical snapshot"))?;
     let state = validate_records(prior)?.final_state;
     let actor: OmissionActor = serde_json::from_value(metadata["actor"].clone())
-        .map_err(|_| invalid("누락 주체 형식이 잘못됐습니다"))?;
+        .map_err(|_| invalid("omission actor is malformed"))?;
     let expected = prepare_omission(prior, state, &actor, row.body.as_bytes(), &row.created_at)?;
     if row.kind_raw != expected.kind
         || row.event_id != expected.event_id
@@ -176,7 +176,7 @@ pub fn validate_omission(
             != Some(Sha256Digest::of_payload(row.body.as_bytes()).to_string().as_str())
     {
         return Err(invalid(
-            "누락 본문·해시·주체·정식 계보가 저장된 근거와 다릅니다",
+            "omission body, digest, actor or canonical lineage differs from stored evidence",
         ));
     }
     Ok(json!({"event_id":row.event_id,"row_id":row.row_id,"body":row.body,"provenance":metadata}))
@@ -202,7 +202,7 @@ pub fn inspect(
             if value.attempt() == injection.attempt() {
                 instructions.push(json!({"record_id":record.source().record_id(), "kind":"InitialInstruction",
                     "related_source_record_ids":record.source().related_source_record_ids(), "purpose":value.purpose(),
-                    "exact_prompt":std::str::from_utf8(value.exact_prompt()).map_err(|_|invalid("지시가 UTF-8이 아닙니다"))?}));
+                    "exact_prompt":std::str::from_utf8(value.exact_prompt()).map_err(|_|invalid("instruction is not UTF-8"))?}));
             }
         }
         if let Some(data) = initial_review::decode(record)?
@@ -226,7 +226,7 @@ pub fn inspect(
         }) {
             instructions.push(json!({"record_id":record.source().record_id(),"kind":"InterruptedContinuation",
                 "interruption_record_id":pending.interruption_id(),"instruction":pending.instruction(),
-                "exact_review":std::str::from_utf8(record.source().payload()).map_err(|_|invalid("계속 진행 검토가 UTF-8이 아닙니다"))?}));
+                "exact_review":std::str::from_utf8(record.source().payload()).map_err(|_|invalid("continuation review is not UTF-8"))?}));
         }
     }
     let result = match &view {
@@ -238,7 +238,7 @@ pub fn inspect(
         Ok::<_, DelegatedLifecycleError>(json!({"record_id":result.return_record_id(),
             "sha256":Sha256Digest::of_payload(result.exact_payload()).to_string(),
             "byte_length":result.exact_payload().len(),
-            "exact_payload":std::str::from_utf8(result.exact_payload()).map_err(|_|invalid("최종 반환이 UTF-8이 아닙니다"))?}))
+            "exact_payload":std::str::from_utf8(result.exact_payload()).map_err(|_|invalid("final return is not UTF-8"))?}))
     }).transpose()?;
     let waiting = view.awaiting_final_return();
     Ok(json!({"schema":"xavi.delegated_review.v1","assignment":current,"instructions":instructions,

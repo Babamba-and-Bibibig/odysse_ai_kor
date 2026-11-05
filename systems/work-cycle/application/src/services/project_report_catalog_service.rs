@@ -72,7 +72,7 @@ impl ProjectDevelopmentReportService {
             accepted_stage9_result.stage9_presentation_return().map_err(|error| {
                 CycleCatalogReadError::new(
                     CycleCatalogReadErrorKind::Integrity,
-                    format!("채택된 Stage 9 보고 담당 출력이 올바르지 않습니다: {error}"),
+                    format!("accepted Stage 9 reporter output is invalid: {error}"),
                 )
             })?;
         self.reader.read_report(
@@ -97,7 +97,7 @@ fn require_bound_reporter_contract<'a>(
     let version = version.ok_or_else(|| {
         CycleCatalogReadError::new(
             CycleCatalogReadErrorKind::Integrity,
-            "채택된 Stage 9 보고 담당 결과에 정확히 연결된 계약 버전이 없습니다",
+            "accepted Stage 9 reporter result has no exact bound contract version",
         )
     })?;
     if stored_reporter_format_identifier.trim().is_empty()
@@ -105,7 +105,7 @@ fn require_bound_reporter_contract<'a>(
     {
         return Err(CycleCatalogReadError::new(
             CycleCatalogReadErrorKind::Integrity,
-            "채택된 Stage 9 보고 담당 결과에 저장된 형식 또는 인계 연결이 없습니다",
+            "accepted Stage 9 reporter result has no stored format or handoff binding",
         ));
     }
     Ok((version, stored_reporter_format_identifier, stored_reporter_handoff))
@@ -157,7 +157,7 @@ impl From<ProjectReportValidationError> for ProjectReportCatalogError {
 impl fmt::Display for ProjectReportCatalogError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Reader(error) => write!(formatter, "프로젝트 싸이클 catalog read failed: {error}"),
+            Self::Reader(error) => write!(formatter, "project cycle catalog read failed: {error}"),
             Self::Validation(error) => {
                 write!(formatter, "project report catalog is invalid: {error}")
             }

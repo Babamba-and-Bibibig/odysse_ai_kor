@@ -1,5 +1,6 @@
 //! Composition root for project identity, trace inspection, and canonical-cycle commands.
 
+
 mod canonical_cycle_entrypoint;
 mod code_evidence_entrypoint;
 mod codex_hook_entrypoint;
@@ -7,6 +8,7 @@ mod cycle_create_entrypoint;
 mod cycle_summary;
 mod delegated_prompt_file;
 mod delegated_restriction_entrypoint;
+mod operational_failure_entrypoint;
 mod next_operation_renderer;
 mod project_context;
 mod project_history_entrypoint;
@@ -101,7 +103,7 @@ pub(crate) fn is_help_request(args: &[String]) -> bool {
     match args {
         [value] => flag(value),
         [group, value] => matches!(group.as_str(), "cycle" | "memory" | "hook" | "report" | "project" | "trace" | "project-docs" | "verification" | "delegation" | "assist" | "output" | "code-evidence") && flag(value),
-        [group, command, value] => group == "memory" && matches!(command.as_str(), "save" | "list" | "read") && flag(value),
+        [group, command, value] => group == "memory" && matches!(command.as_str(), "save" | "list" | "read" | "restore") && flag(value),
         _ => false,
     }
 }
@@ -212,7 +214,7 @@ fn print_help() {
          \n  hook setup --repo-root <path> --installation-id <64hex> --candidate-sha256 <64hex> [--restart-pointer <db#cycle>]\
          \n  hook status --repo-root <path>\
          \n  hook disable|rollback --repo-root <path>\
-         \n  memory save|list|read --repo-root <path> --session-id <id> [--task <name>] [--input-json <notes>] [--query <text>] [--id <hash>] [--sections remaining,next_action|all] [--scope <saved-scope|all(list-only)>]\
+         \n  memory save|list|read|restore --repo-root <path> --session-id <id> [--task <name>] [--input-json <notes>] [--query <text>] [--id <hash>] [--sections remaining,next_action|all] [--scope <saved-scope|all(list-only)>] [--batch-id <hash> --cursor <entry:page>]\
          \n  project-docs status|finish --repo-root <path> --cycle-id <id> --session-id <id> --turn-id <id> [--input-json <document-review>]\
          \n  cycle status --db <path> --cycle-id <id> [--repo-root <path>] [--format actionable|full] [--known-work-input-sha256 <64hex>]\
          \n  cycle transition --db <path> --cycle-id <id> [--repo-root <path>]\
@@ -222,7 +224,7 @@ fn print_help() {
          \n  cycle prompt --db <path> --cycle-id <id> --snapshot-head-order <n>\
          \n    --snapshot-head-hash <64hex> --dispatch-id <id> --injection-record-id <id>\
          \n    --prompt-sha256 <64hex> --prompt-byte-length <n> [--repo-root <BootstrapRoot>] [--format reference|fields]\
-         \n    fields는 검증된 지시 필드를 JSON으로 출력합니다. 기본 형식은 --repo-root가 있으면 파일 참조를, 없으면 정확한 바이트를 출력합니다.\
+         \n    fields는 검증된 프롬프트 필드를 JSON으로 출력합니다. 기본값은 --repo-root가 있으면 파일 참조를, 없으면 정확한 바이트를 출력합니다.\
          \n  assist page|select|delegation|commands|verification|definition|diagnostic|case-append (--input-json <observed-data> | --input-stdin true) --max-bytes <total-output-budget> [--offset <UTF-8-byte-offset> --sha256 <original-hash>]\
          \n  output read --repo-root <BootstrapRoot> --id <supplied-reference> --max-bytes <total-output-budget> [--offset <UTF-8-byte-offset> --sha256 <original-hash>]\
          \n  trace list --cycle-id <id> [--db <path>]\
@@ -262,7 +264,7 @@ impl CliOptions {
     }
 
     pub(crate) fn required(&self, key: &str) -> Result<&str, Box<dyn Error + Send + Sync>> {
-        self.value(key).ok_or_else(|| format!("missing --{key}").into())
+        self.value(key).ok_or_else(|| format!("--{key}가 없습니다").into())
     }
 
     pub(crate) fn required_non_blank(

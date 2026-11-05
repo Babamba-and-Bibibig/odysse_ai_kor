@@ -214,7 +214,7 @@ fn insert_canonical_anchor_projection(
         project_event_id,
     } = row.columns()
     else {
-        unreachable!("선택된 정식 기준점 조회 상태")
+        unreachable!("selected canonical-anchor projection")
     };
     execute_one(
         connection,
@@ -248,9 +248,9 @@ pub(super) fn execute_one(
 ) -> ProjectHistoryStoreResult<()> {
     let changed = connection
         .execute(sql, parameters)
-        .map_err(|error| storage_error(format!("조회 상태 행을 삽입할 수 없습니다: {error}")))?;
+        .map_err(|error| storage_error(format!("projection row cannot be inserted: {error}")))?;
     if changed != 1 {
-        return Err(integrity_error("조회 상태 삽입이 정확히 한 행에 적용되지 않았습니다"));
+        return Err(integrity_error("projection insert did not affect exactly one row"));
     }
     Ok(())
 }

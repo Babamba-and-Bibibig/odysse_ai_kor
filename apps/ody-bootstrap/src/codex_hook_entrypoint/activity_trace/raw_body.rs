@@ -12,9 +12,9 @@ pub(super) fn decode(body: &str, metadata: &Value) -> EntryResult<Vec<u8>> {
             "utf8" => Ok(body.as_bytes().to_vec()),
             "json_bytes" => Ok(serde_json::from_str(body)?),
             "base64" => Ok(STANDARD.decode(body)?),
-            _ => Err("알 수 없는 원본 본문 인코딩입니다".into()),
+            _ => Err("unknown raw body encoding".into()),
         },
-        _ => Err("원본 본문 인코딩이 올바르지 않습니다".into()),
+        _ => Err("invalid raw body encoding".into()),
     }
 }
 
@@ -23,7 +23,7 @@ pub(super) fn encode_as(bytes: &[u8], encoding: Option<&str>) -> EntryResult<Str
         None | Some("utf8") => Ok(std::str::from_utf8(bytes)?.to_owned()),
         Some("json_bytes") => Ok(serde_json::to_string(bytes)?),
         Some("base64") => Ok(STANDARD.encode(bytes)),
-        _ => Err("알 수 없는 원본 본문 인코딩입니다".into()),
+        _ => Err("unknown raw body encoding".into()),
     }
 }
 

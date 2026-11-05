@@ -629,7 +629,7 @@ fn validate_text(field: &'static str, value: &str) -> Result<(), ControlValidati
 }
 fn put_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
     out.extend_from_slice(
-        &u32::try_from(bytes.len()).expect("제어 본문 길이는 u32 범위여야 합니다").to_be_bytes(),
+        &u32::try_from(bytes.len()).expect("control payload length must fit u32").to_be_bytes(),
     );
     out.extend_from_slice(bytes);
 }

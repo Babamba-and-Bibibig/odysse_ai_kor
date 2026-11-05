@@ -117,7 +117,9 @@ pub(super) fn context(args: &[String]) -> CliResult<()> {
         ]);
         context["instruction_content"] = json!("references");
         context["review_instruction"] = json!(
-            "이 결과를 전달 전에 검토한 정확한 지시와 비교하세요. 해당 내용이 없으면 판단 전에 full_context_argv를 읽으세요. 지시 참조는 내용 검토를 대신하지 않습니다."
+            "이 결과를 디스패치 전에 이미 검토한 정확한 지시 내용과 비교하세요. \
+             해당 내용을 사용할 수 없다면 판단 전에 full_context_argv를 읽으세요. \
+             프롬프트 참조는 내용 검토를 대신할 수 없습니다."
         );
     }
     println!("{context}");
@@ -163,7 +165,8 @@ pub(crate) fn reference_instruction_prompts(
             prompt.len(),
         );
         instruction["prompt_file"]["read_instruction"] = json!(
-            "전달 전에 검토한 최초 지시 내용을 재사용하세요. 내용이 없으면 판단 전에 full_context_argv로 복원하세요."
+            "디스패치 전에 이미 검토한 최초 지시 내용을 재사용하세요. \
+             해당 내용을 사용할 수 없다면 판단 전에 full_context_argv로 복원하세요."
         );
     }
     Ok(())

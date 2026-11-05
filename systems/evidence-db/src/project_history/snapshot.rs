@@ -50,19 +50,19 @@ pub(super) fn read_project_ids_from(
              ORDER BY project_id",
         )
         .map_err(|error| {
-            storage_error(format!("프로젝트 식별 정보 질의를 준비할 수 없습니다: {error}"))
+            storage_error(format!("project identity query cannot prepare: {error}"))
         })?;
     statement
         .query_map([], |row| row.get(0))
-        .map_err(|error| storage_error(format!("프로젝트 식별 정보를 읽을 수 없습니다: {error}")))?
+        .map_err(|error| storage_error(format!("project identities cannot be read: {error}")))?
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| storage_error(format!("프로젝트 식별 정보를 해독할 수 없습니다: {error}")))
+        .map_err(|error| storage_error(format!("project identity cannot be decoded: {error}")))
 }
 
 pub(super) fn validate_all_projects(connection: &Connection) -> ProjectHistoryStoreResult<()> {
     let project_ids = read_project_ids_from(connection)?;
     if project_ids.len() > 1 {
-        return Err(integrity_error("하나의 프로젝트 이력 데이터베이스에 여러 프로젝트가 있습니다"));
+        return Err(integrity_error("one project-history database contains multiple projects"));
     }
     for project_id in project_ids {
         read_project_snapshot_from(connection, &project_id)?;
@@ -90,7 +90,7 @@ pub(super) fn read_events(
                     payload, payload_hash, event_hash, envelope
              FROM project_events WHERE project_id = ?1 ORDER BY project_order",
         )
-        .map_err(|error| storage_error(format!("프로젝트 이벤트를 준비할 수 없습니다: {error}")))?;
+        .map_err(|error| storage_error(format!("project events cannot prepare: {error}")))?;
     statement
         .query_map([project_id], |row| {
             Ok(EventRow {
@@ -111,9 +111,9 @@ pub(super) fn read_events(
                 envelope: row.get(16)?,
             })
         })
-        .map_err(|error| storage_error(format!("프로젝트 이벤트를 읽을 수 없습니다: {error}")))?
+        .map_err(|error| storage_error(format!("project events cannot be read: {error}")))?
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| storage_error(format!("프로젝트 이벤트를 해독할 수 없습니다: {error}")))
+        .map_err(|error| storage_error(format!("project event cannot be decoded: {error}")))
 }
 
 pub(super) fn read_head(
@@ -135,7 +135,7 @@ pub(super) fn read_head(
             },
         )
         .optional()
-        .map_err(|error| storage_error(format!("프로젝트 최신 상태를 읽을 수 없습니다: {error}")))
+        .map_err(|error| storage_error(format!("project head cannot be read: {error}")))
 }
 
 pub(super) fn validate_origin_event_columns(
@@ -145,7 +145,7 @@ pub(super) fn validate_origin_event_columns(
     let inputs = bundle.events().collect::<Vec<_>>();
     let hashes = bundle.event_hashes();
     if rows.len() != inputs.len() {
-        return Err(integrity_error("프로젝트 이벤트 열 개수가 정확한 봉투와 다릅니다"));
+        return Err(integrity_error("project event column count differs from exact envelopes"));
     }
     for (index, (row, input)) in rows.iter().zip(inputs).enumerate() {
         let exact = row.event_id == input.event_id
@@ -163,7 +163,7 @@ pub(super) fn validate_origin_event_columns(
             && digest(&row.payload_hash)? == Sha256Digest::of_payload(input.payload)
             && digest(&row.event_hash)? == hashes[index];
         if !exact {
-            return Err(integrity_error("프로젝트 이벤트 열이 정확한 봉투 재생과 다릅니다"));
+            return Err(integrity_error("project event columns differ from exact envelope replay"));
         }
     }
     Ok(())
@@ -210,9 +210,9 @@ pub(super) fn insert_event_rows(
                     envelope,
                 ],
             )
-            .map_err(|error| storage_error(format!("프로젝트 이벤트를 삽입할 수 없습니다: {error}")))?;
+            .map_err(|error| storage_error(format!("project event cannot be inserted: {error}")))?;
         if changed != 1 {
-            return Err(integrity_error("프로젝트 이벤트 삽입이 한 행에 적용되지 않았습니다"));
+            return Err(integrity_error("project event insert did not affect one row"));
         }
     }
     Ok(())
@@ -254,10 +254,10 @@ pub(super) fn insert_lifecycle_event_row(
             ],
         )
         .map_err(|error| {
-            storage_error(format!("후속 프로젝트 이벤트를 삽입할 수 없습니다: {error}"))
+            storage_error(format!("later project event cannot be inserted: {error}"))
         })?;
     if changed != 1 {
-        return Err(integrity_error("후속 프로젝트 이벤트 삽입이 한 행에 적용되지 않았습니다"));
+        return Err(integrity_error("later project event insert did not affect one row"));
     }
     Ok(())
 }
@@ -280,5 +280,5 @@ fn provenance_parts(value: &ProvenanceRef) -> (i64, Option<String>) {
 
 pub(super) fn digest(bytes: &[u8]) -> ProjectHistoryStoreResult<Sha256Digest> {
     Sha256Digest::try_from_slice(bytes)
-        .map_err(|error| integrity_error(format!("저장된 해시가 올바르지 않습니다: {error}")))
+        .map_err(|error| integrity_error(format!("stored digest is invalid: {error}")))
 }

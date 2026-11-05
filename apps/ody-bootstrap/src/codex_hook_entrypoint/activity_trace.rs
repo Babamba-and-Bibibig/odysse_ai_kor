@@ -67,7 +67,7 @@ pub(super) fn observe_unconfirmed_decision_in_phase(
     }
     let Ok(command) = parse_single_shell_command(tool.command()) else { return Ok(None) };
     let executable = current_hook_executable()?;
-    if bash_command_target(&command, path_text(&executable, "설치된 실행 파일")?)
+    if bash_command_target(&command, path_text(&executable, "installed executable")?)
         != BashCommandTarget::PublicMutation
     {
         return Ok(None);
@@ -115,7 +115,7 @@ pub(super) fn observe_unconfirmed_decision_in_phase(
         user_turn_id: Some(tool.turn_id().to_owned()),
         kind: "XaviPreToolDecision".to_owned(),
         role_name: "Unconfirmed".to_owned(),
-        summary: "Ody 실행 전 거부 · 정식 담당 미확정, 대상만 확인".to_owned(),
+        summary: "Ody 실행 전 거부 · 정식 actor 미확정, 대상만 확인".to_owned(),
         body: json!({"decision":"deny", "reason":reason}).to_string(),
         metadata_json: metadata.to_string(),
         received_at: captured_at(),
@@ -239,6 +239,7 @@ pub(super) fn tool_notice_with_closeout(
             Some(("code-evidence", "read")) => "수정 전후 코드 조회",
             Some(("memory", "save")) => "단기기억 저장",
             Some(("memory", "list" | "read")) => "저장된 작업 기억 조회",
+            Some(("memory", "restore")) => "단기기억 복원·전달된 기억 정리",
             Some(("cycle", "status")) => "현재 단계와 허용 작업 조회",
             Some(("cycle", "context" | "prompt")) => "정식 지시·반환 근거 조회",
             Some(("cycle", "verify")) => "저장된 작업 기록의 무결성 확인",
@@ -314,14 +315,14 @@ pub(super) fn tool_notice_with_closeout(
         // Protected commands may carry one-use admission tokens and full source text.
         // Show their actual operation; retain arguments only in the original trace.
         let operation = argv.iter().skip(1).take(2).filter(|word| !word.starts_with('-')).cloned().collect::<Vec<_>>().join(" ");
-        notice.push_str(&format!("\n명령(요약): ody {operation} (인수 원문은 이 호출의 추적 기록)"));
+        notice.push_str(&format!("\n명령(요약): ody {operation} (인수 원문은 이 호출의 trace)"));
     } else if command.is_some_and(|command| command.contains("--admission-token")) {
-        notice.push_str("\n명령(요약): 보호 실행 명령 (일회 실행 토큰 생략; 원문은 이 호출의 추적 기록)");
+        notice.push_str("\n명령(요약): 보호 실행 명령 (일회 실행 토큰 생략; 원문은 이 호출의 trace)");
     } else if let Some(command) = command {
         let summary = command.lines().next().unwrap_or_default();
         let short = summary.chars().take(160).collect::<String>();
         let omitted = short.len() != command.len();
-        notice.push_str(&format!("\n명령(요약): {short}{}", if omitted { " … (원문은 이 호출의 추적 기록)" } else { "" }));
+        notice.push_str(&format!("\n명령(요약): {short}{}", if omitted { " … (원문은 이 호출의 trace)" } else { "" }));
     } else {
         for key in ["file_path", "path", "pattern", "target", "task_name"] {
             if let Some(value) = tool.input.get(key).and_then(Value::as_str) {
@@ -450,7 +451,7 @@ fn record_unlinked_conversation(path: &Path, mut event: RawEvidenceInput) -> Ent
         if let Some(old) = writer.observed_event(&event.cycle_id, &event.event_id)? {
             let mut legacy: Value = serde_json::from_str(&event.metadata_json)?;
             for key in ["actor_status", "authority_source_id", "cwd", "runtime_agent_id"] {
-                legacy.as_object_mut().ok_or("영수증 메타데이터가 객체가 아닙니다")?.remove(key);
+                legacy.as_object_mut().ok_or("receipt metadata is not an object")?.remove(key);
             }
             let old_metadata: Value = serde_json::from_str(&old.metadata_json_raw)?;
             let old_role = if event.kind == "UserPromptSubmit" { "User" } else { "Orchestra" };
@@ -619,7 +620,7 @@ impl ActivityTrace {
             return Ok(None);
         }
         let bootstrap = self.path.parent().and_then(Path::parent)
-            .ok_or("활동 추적에 BootstrapRoot가 없습니다")?;
+            .ok_or("activity trace lacks BootstrapRoot")?;
         let project = bootstrap.join("project");
         let snapshot = reads.snapshot(&self.database, &self.cycle)?;
         project_documents::closeout_observation(&RootContext {
@@ -1027,6 +1028,12 @@ fn command_source_notice(record: &StoredCanonicalSource) -> Option<String> {
         }
         (JudgmentKind::AcceptedForTest, NextDecision::Enter(CanonicalStage::Verification)) => {
             "수정 결과 채택 — 검사 준비"
+        }
+        (JudgmentKind::AcceptedIncompleteForReport, NextDecision::Enter(CanonicalStage::ReportClose)) => {
+            "검사 실패·미실행 결과 채택 — 보고 준비"
+        }
+        (JudgmentKind::PartialWorkForReport, NextDecision::Enter(CanonicalStage::ReportClose)) => {
+            "부분 수행·미수행 근거 검토 — 보고 전용 작업 준비"
         }
         (JudgmentKind::AcceptedForReport, NextDecision::Enter(CanonicalStage::ReportClose)) => {
             "검사 결과 채택 — 보고 준비"

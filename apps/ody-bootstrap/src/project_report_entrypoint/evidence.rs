@@ -90,13 +90,13 @@ fn select_reference<'a>(
                         }
                         if selected.is_some_and(|(prior, _, _)| prior != reference) {
                             return Err(
-                                "게시본에 충돌하는 근거 참조가 있습니다".into()
+                                "publication contains conflicting evidence references".into()
                             );
                         }
                         selected = Some((
                             reference,
                             attempt,
-                            stage["stage"].as_u64().ok_or("단계가 없습니다")?,
+                            stage["stage"].as_u64().ok_or("missing stage")?,
                         ));
                     }
                 }
@@ -111,14 +111,14 @@ fn read_reference(
     cycle: &str,
     reference: &Value,
 ) -> CliResult<StoredCanonicalSource> {
-    let id = reference["record_id"].as_str().ok_or("원문 식별 정보가 없습니다")?;
-    let record = store.read_source(cycle, id)?.ok_or("참조된 원문을 사용할 수 없습니다")?;
+    let id = reference["record_id"].as_str().ok_or("missing source identity")?;
+    let record = store.read_source(cycle, id)?.ok_or("referenced source is unavailable")?;
     let payload_hash = record.source().payload_hash().to_string();
     if reference["record_order"].as_u64() != Some(record.order().get())
         || reference["source_ref"].as_str() != Some(record.source().source_ref())
         || reference["payload_sha256"].as_str() != Some(payload_hash.as_str())
     {
-        return Err("원문이 변경 불가능한 게시본 참조와 다릅니다".into());
+        return Err("source differs from immutable publication reference".into());
     }
     Ok(record)
 }
@@ -133,13 +133,13 @@ fn verification_artifacts(
     let declared = (|| -> CliResult<(Vec<String>, Option<Value>)> {
         let reference = attempt
             .pointer("/orchestration_exchange/injection/reference")
-            .ok_or("주입 참조를 사용할 수 없습니다")?;
+            .ok_or("injection reference is unavailable")?;
         let record = read_reference(store, cycle, reference)?;
         let injection = CompleteDelegatedInjection::decode(record.source().payload())?;
         if injection.attempt().stage().number() != 8
             || Some(injection.attempt().sequence().get()) != attempt["sequence"].as_u64()
         {
-            return Err("검증 입력 식별 정보가 일치하지 않습니다".into());
+            return Err("verification input identity mismatch".into());
         }
         let paths = verification_evidence_files(
             injection.stage_work_input(),
@@ -171,24 +171,24 @@ fn read_artifact(
 ) -> CliResult<(String, String)> {
     if let Some(details) = details.filter(|value| matches!(value["schema"].as_str(),
         Some("xavi.stage8-report-evidence.v1" | "xavi.stage8-check-matrix.v2"))) {
-        let artifacts = details["artifacts"].as_array().ok_or("산출물 연결 정보가 없습니다")?;
+        let artifacts = details["artifacts"].as_array().ok_or("missing artifact bindings")?;
         let matches = artifacts.iter().filter(|artifact| artifact["path"].as_str() == Some(path))
             .collect::<Vec<_>>();
         if matches.len() != 1 {
-            return Err("산출물에는 기록된 경로-해시 연결이 정확히 하나 필요합니다".into());
+            return Err("artifact requires exactly one recorded path-to-digest binding".into());
         }
-        let expected = matches[0]["sha256"].as_str().ok_or("산출물 해시가 없습니다")?;
+        let expected = matches[0]["sha256"].as_str().ok_or("missing artifact digest")?;
         let bytes = std::fs::read(plain_file(root, path)?)?;
         let digest = Sha256Digest::of_payload(&bytes).to_string();
         if expected != digest {
-            return Err("산출물이 기록된 해시와 다릅니다".into());
+            return Err("artifact differs from its recorded digest".into());
         }
         return Ok((String::from_utf8(bytes)?, digest));
     }
     let returned = std::str::from_utf8(returned)?;
     // Declarations authorize the path; the actual return must bind the retained bytes too.
     if !returned.contains(&format!("`{path}`")) {
-        return Err("반환이 선언된 산출물을 명시적으로 식별하지 않습니다".into());
+        return Err("return does not explicitly identify the declared artifact".into());
     }
     let bytes = std::fs::read(plain_file(root, path)?)?;
     let digest = Sha256Digest::of_payload(&bytes).to_string();
@@ -206,7 +206,7 @@ fn read_artifact(
         .collect::<std::collections::BTreeSet<_>>();
     // Legacy prose has no typed file-to-digest mapping. Multiple distinct digests are ambiguous.
     if hashes.len() != 1 || !hashes.contains(digest.as_str()) {
-        return Err("산출물 바이트에 명확히 기록된 단일 해시가 없습니다".into());
+        return Err("artifact bytes lack one unambiguous recorded digest".into());
     }
     Ok((String::from_utf8(bytes)?, digest))
 }
@@ -216,15 +216,15 @@ fn plain_file(root: &Path, relative: &str) -> CliResult<PathBuf> {
     let mut path = root.to_path_buf();
     for component in Path::new(relative).components() {
         let Component::Normal(part) = component else {
-            return Err("근거 경로가 상대 경로가 아닙니다".into());
+            return Err("non-relative evidence path".into());
         };
         path.push(part);
         if std::fs::symlink_metadata(&path)?.file_type().is_symlink() {
-            return Err("근거 경로에 심볼릭 링크가 있습니다".into());
+            return Err("evidence path contains a symbolic link".into());
         }
     }
     if !std::fs::metadata(&path)?.is_file() {
-        return Err("근거가 일반 파일이 아닙니다".into());
+        return Err("evidence is not a regular file".into());
     }
     Ok(path)
 }

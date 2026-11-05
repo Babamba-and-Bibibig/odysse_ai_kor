@@ -42,7 +42,8 @@ impl SqliteProjectHistoryStore {
                 match cleanup {
                     Ok(()) => Err(error),
                     Err(cleanup_error) => Err(storage_error(format!(
-                        "{error}; 새로 예약된 프로젝트 이력 파일을 제거하지 못했습니다: {cleanup_error}"
+                        "{error}; newly reserved project-history file could not be removed: \
+                         {cleanup_error}"
                     ))),
                 }
             }
@@ -69,7 +70,7 @@ impl SqliteProjectHistoryStore {
 
     fn connection(&self) -> ProjectHistoryStoreResult<MutexGuard<'_, Connection>> {
         self.connection.lock().map_err(|error| {
-            storage_error(format!("프로젝트 이력 저장소 잠금이 손상됐습니다: {error}"))
+            storage_error(format!("project-history store lock is poisoned: {error}"))
         })
     }
 }
@@ -79,11 +80,11 @@ impl ProjectHistoryReader for SqliteProjectHistoryStore {
         let mut connection = self.connection()?;
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Deferred)
-            .map_err(|error| storage_error(format!("읽기 트랜잭션을 시작할 수 없습니다: {error}")))?;
+            .map_err(|error| storage_error(format!("read transaction cannot begin: {error}")))?;
         let result = read_project_ids_from(&transaction)?;
         transaction
             .commit()
-            .map_err(|error| storage_error(format!("읽기 트랜잭션을 확정할 수 없습니다: {error}")))?;
+            .map_err(|error| storage_error(format!("read transaction cannot commit: {error}")))?;
         Ok(result)
     }
 
@@ -94,11 +95,11 @@ impl ProjectHistoryReader for SqliteProjectHistoryStore {
         let mut connection = self.connection()?;
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Deferred)
-            .map_err(|error| storage_error(format!("읽기 트랜잭션을 시작할 수 없습니다: {error}")))?;
+            .map_err(|error| storage_error(format!("read transaction cannot begin: {error}")))?;
         let result = read_first_admission_from(&transaction, project_id)?;
         transaction
             .commit()
-            .map_err(|error| storage_error(format!("읽기 트랜잭션을 확정할 수 없습니다: {error}")))?;
+            .map_err(|error| storage_error(format!("read transaction cannot commit: {error}")))?;
         Ok(result)
     }
 
@@ -109,11 +110,11 @@ impl ProjectHistoryReader for SqliteProjectHistoryStore {
         let mut connection = self.connection()?;
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Deferred)
-            .map_err(|error| storage_error(format!("읽기 트랜잭션을 시작할 수 없습니다: {error}")))?;
+            .map_err(|error| storage_error(format!("read transaction cannot begin: {error}")))?;
         let result = read_lifecycle_from(&transaction, project_id)?;
         transaction
             .commit()
-            .map_err(|error| storage_error(format!("읽기 트랜잭션을 확정할 수 없습니다: {error}")))?;
+            .map_err(|error| storage_error(format!("read transaction cannot commit: {error}")))?;
         Ok(result)
     }
 }
@@ -126,14 +127,14 @@ impl ProjectHistoryStore for SqliteProjectHistoryStore {
         let mut connection = self.connection()?;
         let transaction =
             connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(
-                |error| storage_error(format!("최초 실행 승인 트랜잭션을 시작할 수 없습니다: {error}")),
+                |error| storage_error(format!("first-admission transaction cannot begin: {error}")),
             )?;
         validate_all_projects(&transaction)?;
         let project_ids = read_project_ids_from(&transaction)?;
         if project_ids.first().is_some_and(|stored| stored != bundle.project_id()) {
             return Err(ProjectHistoryStoreError::new(
                 ProjectHistoryStoreErrorKind::StaleHead,
-                "프로젝트 이력 데이터베이스가 이미 다른 프로젝트에 연결됐습니다",
+                "project-history database is already bound to a different project",
             ));
         }
         let stored = read_first_admission_from(&transaction, bundle.project_id())?;
@@ -151,10 +152,10 @@ impl ProjectHistoryStore for SqliteProjectHistoryStore {
         };
         let readback = read_first_admission_from(&transaction, expected.project_id())?;
         if readback.complete_bundle() != Some(&expected) {
-            return Err(integrity_error("최초 실행 승인 트랜잭션 재조회가 다릅니다"));
+            return Err(integrity_error("first-admission transactional readback differs"));
         }
         transaction.commit().map_err(|error| {
-            storage_error(format!("최초 실행 승인 트랜잭션을 확정할 수 없습니다: {error}"))
+            storage_error(format!("first-admission transaction cannot commit: {error}"))
         })?;
         Ok(FirstAdmissionCommitReceipt::new(receipt_disposition, expected))
     }
@@ -166,7 +167,7 @@ impl ProjectHistoryStore for SqliteProjectHistoryStore {
         let mut connection = self.connection()?;
         let transaction =
             connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(
-                |error| storage_error(format!("수명주기 트랜잭션을 시작할 수 없습니다: {error}")),
+                |error| storage_error(format!("lifecycle transaction cannot begin: {error}")),
             )?;
         validate_all_projects(&transaction)?;
         let current = read_lifecycle_from(&transaction, event.project_id())?;
@@ -176,12 +177,12 @@ impl ProjectHistoryStore for SqliteProjectHistoryStore {
             if stored.encode() != event.encode() {
                 return Err(ProjectHistoryStoreError::new(
                     ProjectHistoryStoreErrorKind::ConflictingReplay,
-                    "저장된 수명주기 이벤트 식별 정보에 다른 불변 바이트가 있습니다",
+                    "stored lifecycle event identity has different immutable bytes",
                 ));
             }
             let stored = stored.clone();
             transaction.commit().map_err(|error| {
-                storage_error(format!("수명주기 재생 트랜잭션을 확정할 수 없습니다: {error}"))
+                storage_error(format!("lifecycle replay transaction cannot commit: {error}"))
             })?;
             return Ok(LifecycleCommitReceipt::new(
                 LifecycleCommitDisposition::AlreadyPresent,
@@ -195,7 +196,7 @@ impl ProjectHistoryStore for SqliteProjectHistoryStore {
         {
             return Err(ProjectHistoryStoreError::new(
                 ProjectHistoryStoreErrorKind::StaleHead,
-                "수명주기 이벤트의 이전 기록이 현재 저장된 최신 상태와 다릅니다",
+                "lifecycle event predecessor differs from the current durable head",
             ));
         }
         let next = current
@@ -203,25 +204,25 @@ impl ProjectHistoryStore for SqliteProjectHistoryStore {
             .map_err(|error| {
                 ProjectHistoryStoreError::new(
                     ProjectHistoryStoreErrorKind::IllegalTransition,
-                    format!("수명주기 이벤트를 적용할 수 없습니다: {error}"),
+                    format!("lifecycle event cannot be reduced: {error}"),
                 )
             })?
             .into_lifecycle();
         let before_rows =
             ProjectHistoryProjectionRowsV1::from_lifecycle(&current).map_err(|error| {
-                integrity_error(format!("현재 조회 상태가 올바르지 않습니다: {error}"))
+                integrity_error(format!("current projections are invalid: {error}"))
             })?;
         if event.kind() == ody_domain::project_history::LifecycleEventKindV1::ReportRevisionOpened {
             super::schema::enable_report_revisions(&transaction)?;
         }
         let after_rows = ProjectHistoryProjectionRowsV1::from_lifecycle(&next)
-            .map_err(|error| integrity_error(format!("다음 조회 상태가 올바르지 않습니다: {error}")))?;
+            .map_err(|error| integrity_error(format!("next projections are invalid: {error}")))?;
         if !before_rows
             .rows()
             .iter()
             .all(|row| after_rows.rows().iter().any(|candidate| candidate == row))
         {
-            return Err(integrity_error("수명주기 이벤트가 불변 조회 상태를 교체하게 됩니다"));
+            return Err(integrity_error("lifecycle event would replace an immutable projection"));
         }
         insert_lifecycle_event_row(&transaction, event)?;
         for row in after_rows
@@ -240,12 +241,12 @@ impl ProjectHistoryStore for SqliteProjectHistoryStore {
             .find(|stored| stored.event_id() == event.event_id())
             .filter(|stored| stored.encode() == event.encode())
             .cloned()
-            .ok_or_else(|| integrity_error("수명주기 트랜잭션 재조회가 다릅니다"))?;
+            .ok_or_else(|| integrity_error("lifecycle transactional readback differs"))?;
         if readback != next {
-            return Err(integrity_error("수명주기 집계 재조회가 다릅니다"));
+            return Err(integrity_error("lifecycle aggregate readback differs"));
         }
         transaction.commit().map_err(|error| {
-            storage_error(format!("수명주기 트랜잭션을 확정할 수 없습니다: {error}"))
+            storage_error(format!("lifecycle transaction cannot commit: {error}"))
         })?;
         Ok(LifecycleCommitReceipt::new(LifecycleCommitDisposition::Appended, stored, readback))
     }

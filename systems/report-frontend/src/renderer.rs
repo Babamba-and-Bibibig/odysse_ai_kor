@@ -161,14 +161,14 @@ impl fmt::Display for ReportFrontendError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ProjectIdentityMismatch => formatter.write_str(
-                "보고서 화면 입력이 정확한 단일 프로젝트 식별 정보를 지정하지 않습니다",
+                "report frontend inputs do not name one exact project identity",
             ),
             Self::AmbiguousCycleSummary(cycle_id) => write!(
                 formatter,
-                "보고서 화면 목록에 싸이클 {cycle_id:?}의 모호한 요약이 있습니다"
+                "report frontend catalog contains an ambiguous summary for cycle {cycle_id:?}"
             ),
             Self::Formatting => {
-                formatter.write_str("보고서 화면의 결정적 데이터 형식화 실패")
+                formatter.write_str("report frontend deterministic data formatting failed")
             }
         }
     }

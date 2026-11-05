@@ -17,11 +17,11 @@ pub(super) fn publication_inputs(
 ) -> Stage9Result<Vec<Stage9PublicationInputV1>> {
     let (mut first_class, legacy) = report_segments(report)?;
     if !legacy.is_empty() {
-        return Err("정식 Stage 9 게시본 입력에는 기존 형식의 범위가 없어야 합니다".into());
+        return Err("formal Stage 9 publication inputs must not contain legacy ranges".into());
     }
     let triggering_cycle_id = report.stage9_boundary().triggering_cycle_id();
     if first_class.values().any(|segment| segment.logical_cycle_id() != triggering_cycle_id) {
-        return Err("정식 Stage 9 보고서에 해당 싸이클이 아닌 정식 구간이 있습니다".into());
+        return Err("formal Stage 9 report contains a non-triggering first-class segment".into());
     }
     let mut inputs = Vec::new();
     for segment in lifecycle
@@ -32,11 +32,11 @@ pub(super) fn publication_inputs(
     {
         let report_segment = first_class
             .remove(segment.segment_id())
-            .ok_or("프로젝트 이력 구간이 보고 입력 집합에 없습니다")?;
+            .ok_or("project-history segment is absent from the report input set")?;
         inputs.push(publication_input(report_segment)?);
     }
     if !first_class.is_empty() {
-        return Err("보고서에 프로젝트 이력에 없는 정식 구간이 있습니다".into());
+        return Err("report contains a first-class segment absent from project history".into());
     }
     Ok(inputs)
 }
@@ -53,7 +53,7 @@ fn report_segments(
     {
         if let Some(segment_id) = segment.input_identity().segment_id() {
             if first_class.insert(segment_id.to_owned(), segment).is_some() {
-                return Err("보고서에 정식 구간이 중복됐습니다".into());
+                return Err("report contains a duplicate first-class segment".into());
             }
         } else {
             legacy.push(segment);

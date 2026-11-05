@@ -197,7 +197,7 @@ impl DispatchPreTimeoutRecovery {
         let last_error = std::str::from_utf8(&exact_checkpoint)
             .map_err(|_| {
                 DelegatedLifecycleError::InvalidSource(
-                    "전달 Pre 제한 시간 확인점은 정확한 UTF-8 제공자 오류 바이트여야 합니다",
+                    "dispatch Pre timeout checkpoint must be exact UTF-8 provider error bytes",
                 )
             })?
             .to_owned();
@@ -260,13 +260,13 @@ impl OperationalInterruptionJudgment {
         let mut reader = OperationalJudgmentReader::new(bytes);
         if reader.read_exact(4)? != OPERATIONAL_INTERRUPTION_JUDGMENT_MAGIC {
             return Err(DelegatedLifecycleError::PersistedLifecycleInvalid(
-                "작업 중단 판단에 정확한 정형 v1 본문이 없습니다",
+                "operational interruption judgment has no exact typed v1 payload",
             ));
         }
         let checkpoint =
             RuntimeInterruptionCheckpoint::decode(&reader.read_bytes()?).map_err(|_| {
                 DelegatedLifecycleError::PersistedLifecycleInvalid(
-                    "작업 중단 확인점 형식이 잘못됐습니다",
+                    "operational interruption checkpoint is malformed",
                 )
             })?;
         let kind = operational_judgment_kind_from_code(reader.read_u8()?)?;
@@ -274,13 +274,13 @@ impl OperationalInterruptionJudgment {
         let rationale = reader.read_string()?;
         if !reader.is_finished() {
             return Err(DelegatedLifecycleError::PersistedLifecycleInvalid(
-                "작업 중단 판단 뒤에 남는 바이트가 있습니다",
+                "operational interruption judgment has trailing bytes",
             ));
         }
         let expected = Self::from_checkpoint(checkpoint);
         if expected.kind != kind || expected.next != next || expected.rationale != rationale {
             return Err(DelegatedLifecycleError::PersistedLifecycleInvalid(
-                "작업 중단 결정 또는 근거가 결정적이지 않습니다",
+                "operational interruption decision or rationale is not deterministic",
             ));
         }
         Ok(expected)
@@ -458,7 +458,7 @@ impl DelegatedLifecycleService {
                 .find(|record| record.source().record_id() == *id)
                 .map(StoredCanonicalSource::source)),
             _ => Err(DelegatedLifecycleError::PersistedLifecycleInvalid(
-                "활동 실행 턴의 위임 소유권이 모호합니다",
+                "activity runtime turn has ambiguous delegated ownership",
             )),
         }
     }
@@ -492,7 +492,7 @@ impl DelegatedLifecycleService {
             }
             _ => {
                 return Err(DelegatedLifecycleError::LifecycleConflict(
-                    "전달에는 다른 저장 주입이 없는 시도가 필요합니다",
+                    "dispatch requires an attempt with no different persisted injection",
                 ));
             }
         }
@@ -537,7 +537,7 @@ impl DelegatedLifecycleService {
             }
             _ => {
                 return Err(DelegatedLifecycleError::LifecycleConflict(
-                    "선택된 Pre에는 저장된 전달 예약 하나가 필요합니다",
+                    "selected Pre requires one durable dispatch reservation",
                 ));
             }
         };
@@ -580,7 +580,7 @@ impl DelegatedLifecycleService {
             }
             _ => {
                 return Err(DelegatedLifecycleError::LifecycleConflict(
-                    "선택된 Post에는 저장된 미대응 Pre 하나가 필요합니다",
+                    "selected Post requires one durable unmatched Pre",
                 ));
             }
         };
@@ -631,7 +631,7 @@ impl DelegatedLifecycleService {
             }
             _ => {
                 return Err(DelegatedLifecycleError::LifecycleConflict(
-                    "조기 실행 Start에는 Post를 기다리는 저장된 선택 Pre 하나가 필요합니다",
+                    "early runtime Start requires one durable selected Pre awaiting Post",
                 ));
             }
         };
@@ -647,7 +647,7 @@ impl DelegatedLifecycleService {
                 && existing.runtime_agent_id() == started.boundary().runtime_agent_id()
         }) {
             return Err(DelegatedLifecycleError::LifecycleConflict(
-                "하나의 싸이클은 여러 위임 전달에서 실행 에이전트 UUID를 재사용할 수 없습니다",
+                "one cycle cannot reuse a runtime agent UUID across delegated dispatches",
             ));
         }
         validate_runtime_start_source(&source, &started)?;
@@ -685,7 +685,7 @@ impl DelegatedLifecycleService {
             }
             _ => {
                 return Err(DelegatedLifecycleError::LifecycleConflict(
-                    "조기 실행 Stop에는 Post를 기다리는 저장된 선택 Pre 하나가 필요합니다",
+                    "early runtime Stop requires one durable selected Pre awaiting Post",
                 ));
             }
         };
@@ -702,7 +702,7 @@ impl DelegatedLifecycleService {
                 && existing.runtime_agent_id() == stopped.boundary().runtime_agent_id()
         }) {
             return Err(DelegatedLifecycleError::LifecycleConflict(
-                "하나의 싸이클은 여러 위임 전달에서 실행 에이전트 UUID를 재사용할 수 없습니다",
+                "one cycle cannot reuse a runtime agent UUID across delegated dispatches",
             ));
         }
         validate_early_stop_source(&source, &stopped)?;
@@ -741,14 +741,14 @@ impl DelegatedLifecycleService {
                     RuntimeBoundDispatch::decode(bound.pending_dispatch(), source.payload())?;
                 if decoded != bound {
                     return Err(DelegatedLifecycleError::LifecycleConflict(
-                        "실행 연결 재생이 저장된 연결과 다릅니다",
+                        "runtime binding replay differs from the durable binding",
                     ));
                 }
                 decoded
             }
             _ => {
                 return Err(DelegatedLifecycleError::LifecycleConflict(
-                    "실행 연결에는 저장된 미대응 연관 Post 하나가 필요합니다",
+                    "runtime binding requires one durable unmatched correlated Post",
                 ));
             }
         };
@@ -758,7 +758,7 @@ impl DelegatedLifecycleService {
                 && existing.runtime_agent_id() == bound.runtime_agent_id()
         }) {
             return Err(DelegatedLifecycleError::LifecycleConflict(
-                "하나의 싸이클은 같은 실행 에이전트 UUID를 여러 전달에 연결할 수 없습니다",
+                "one cycle cannot bind the same runtime agent UUID to multiple dispatches",
             ));
         }
         if let Some(stopped) = validated.early_stops.iter().find(|stopped| {
@@ -768,7 +768,7 @@ impl DelegatedLifecycleService {
                 stopped.bind_runtime(bound.pending_dispatch(), bound.binding_record_id())?;
             if !same_bound_identity(&expected, &bound) {
                 return Err(DelegatedLifecycleError::LifecycleConflict(
-                    "실행 연결이 저장된 조기 Stop 식별 정보와 다릅니다",
+                    "runtime binding differs from the durable early Stop identity",
                 ));
             }
         }
@@ -813,14 +813,14 @@ impl DelegatedLifecycleService {
                 let decoded = receive_from_source(result.bound(), &source)?;
                 if decoded != result {
                     return Err(DelegatedLifecycleError::LifecycleConflict(
-                        "담당 반환 재생이 저장된 원본 반환과 다릅니다",
+                        "agent return replay differs from the durable raw return",
                     ));
                 }
                 decoded
             }
             _ => {
                 return Err(DelegatedLifecycleError::LifecycleConflict(
-                    "담당 반환에는 일치하는 저장 실행 연결이 필요합니다",
+                    "agent return requires a matching durable runtime binding",
                 ));
             }
         };
@@ -848,10 +848,18 @@ impl DelegatedLifecycleService {
     ) -> DelegatedLifecycleResult<JudgmentAppend> {
         let rationale = rationale.into();
         let records = self.evidence.read_cycle(source.cycle_id())?;
+        if let Some(stored) = records.iter().find(|r| r.source().record_id() == source.record_id()) {
+            if stored.source() == &source && stored.before_state() == CycleStateFingerprint::of(state)
+                && matches!(stored.action(), Some(PersistedCycleAction::Judgment(a))
+                    if a.kind() == kind && a.rationale() == rationale && a.next() == next) {
+                return Ok(self.evidence.append_delegated_judgment(
+                    state, expected_previous_order, source, kind, rationale, next)?);
+            }
+        }
         let view = Self::phase_for_mutation(state, expected_previous_order, &source, &records)?;
         let DurableDelegatedLifecycleView::ResultReceivedUnjudged(result) = view else {
             return Err(DelegatedLifecycleError::LifecycleConflict(
-                "오케스트라 판단에는 정확한 미판정 반환 하나가 필요합니다",
+                "orchestra judgment requires one exact unjudged return",
             ));
         };
         validate_judgment_source(&source, &result, kind == JudgmentKind::RetryReport, &records)?;
@@ -896,13 +904,13 @@ impl DelegatedLifecycleService {
         }
         if position == records.len() && validated.last_order != expected_previous_order {
             return Err(DelegatedLifecycleError::LifecycleConflict(
-                "예상 이전 순번이 정식 대체 이전 기록과 다릅니다",
+                "expected previous order does not match the formal supersession prefix",
             ));
         }
         let view = validated.view(state)?;
         let boundary = operational_boundary(&view)?;
         let continuation = prefix.last().ok_or(DelegatedLifecycleError::InvalidSource(
-            "위임 복구 재시작에 정확한 사용자 계속 진행이 없습니다",
+            "delegated recovery restart lacks its exact user continuation",
         ))?;
         let kind = retry_judgment_kind(boundary.injection.attempt().stage())?;
         let rationale =
@@ -955,7 +963,7 @@ impl DelegatedLifecycleService {
         }
         if validated.last_order != expected_previous_order {
             return Err(DelegatedLifecycleError::LifecycleConflict(
-                "예상 이전 순번이 전달 제한 시간 이전 기록과 다릅니다",
+                "expected previous order does not match the dispatch timeout prefix",
             ));
         }
         let view = validated.view(state)?;
@@ -1005,7 +1013,7 @@ impl DelegatedLifecycleService {
         }
         if validated.last_order != expected_previous_order {
             return Err(DelegatedLifecycleError::LifecycleConflict(
-                "예상 이전 순번이 전달 제한 시간 사전 점검과 다릅니다",
+                "expected previous order does not match the dispatch timeout preflight",
             ));
         }
         let view = validated.view(state)?;
@@ -1131,7 +1139,7 @@ impl ValidatedDelegatedStream {
         let [] = reservations.as_slice() else {
             let [reservation] = reservations.as_slice() else {
                 return Err(DelegatedLifecycleError::PersistedLifecycleInvalid(
-                    "현재 시도의 전달 예약이 모호합니다",
+                    "current attempt has ambiguous dispatch reservations",
                 ));
             };
             let pre_observations = self
@@ -1145,7 +1153,7 @@ impl ValidatedDelegatedStream {
             let [] = pre_observations.as_slice() else {
                 let [observed] = pre_observations.as_slice() else {
                     return Err(DelegatedLifecycleError::PersistedLifecycleInvalid(
-                        "현재 시도의 선택된 Pre 경계가 모호합니다",
+                        "current attempt has ambiguous selected Pre boundaries",
                     ));
                 };
                 let pending_dispatches = self
@@ -1156,7 +1164,7 @@ impl ValidatedDelegatedStream {
                 let [] = pending_dispatches.as_slice() else {
                     let [pending] = pending_dispatches.as_slice() else {
                         return Err(DelegatedLifecycleError::PersistedLifecycleInvalid(
-                            "현재 시도의 연관된 Post 경계가 모호합니다",
+                            "current attempt has ambiguous correlated Post boundaries",
                         ));
                     };
                     let bindings = self
@@ -1169,7 +1177,7 @@ impl ValidatedDelegatedStream {
                     let [] = bindings.as_slice() else {
                         let [bound] = bindings.as_slice() else {
                             return Err(DelegatedLifecycleError::PersistedLifecycleInvalid(
-                                "현재 시도의 실행 연결이 모호합니다",
+                                "current attempt has ambiguous runtime bindings",
                             ));
                         };
                         let results = self
@@ -1185,7 +1193,7 @@ impl ValidatedDelegatedStream {
                                 (*result).clone(),
                             )),
                             _ => Err(DelegatedLifecycleError::PersistedLifecycleInvalid(
-                                "현재 시도의 원본 반환이 모호합니다",
+                                "current attempt has ambiguous raw returns",
                             )),
                         };
                     };
@@ -1222,7 +1230,7 @@ impl ValidatedDelegatedStream {
                         ))
                     }
                     _ => Err(DelegatedLifecycleError::PersistedLifecycleInvalid(
-                        "현재 시도의 조기 실행 경계가 모호합니다",
+                        "current attempt has ambiguous early runtime boundaries",
                     )),
                 };
             };
@@ -1235,7 +1243,7 @@ impl ValidatedDelegatedStream {
                 .collect::<Vec<_>>();
             if !bindings.is_empty() {
                 return Err(DelegatedLifecycleError::PersistedLifecycleInvalid(
-                    "저장된 선택 Pre/Post 상관관계 없이 실행 연결이 존재합니다",
+                    "runtime binding exists without durable selected Pre/Post correlation",
                 ));
             }
             return Ok(DurableDelegatedLifecycleView::DispatchReserved(
@@ -1288,16 +1296,16 @@ fn executing_binding_from_validated<'a>(
             pending.bound().clone()
         }
         _ => return Err(DelegatedLifecycleError::InvalidSource(
-            "코드 근거에는 현재 실행 중인 담당이 필요합니다",
+            "code evidence requires the currently executing delegate",
         )),
     };
     if bound.reservation().injection_record_id() != injection_id {
         return Err(DelegatedLifecycleError::InvalidSource(
-            "코드 근거가 다른 지시를 선택했습니다",
+            "code evidence selected another instruction",
         ));
     }
     records.iter().find(|row| row.source().record_id() == bound.binding_record_id())
-        .ok_or(DelegatedLifecycleError::InvalidSource("코드 근거 binding이 없습니다"))
+        .ok_or(DelegatedLifecycleError::InvalidSource("code evidence binding is missing"))
 }
 
 #[derive(Default)]
@@ -1561,20 +1569,20 @@ fn validate_records_uncached(
         bindings: Rc::default(), results: Rc::default(), followups: Rc::default(),
     }, |previous| (*previous).clone());
     let first_unvalidated = usize::try_from(last_order)
-        .map_err(|_| DelegatedLifecycleError::PersistedLifecycleInvalid("prefix 순서 값이 범위를 초과했습니다"))?;
+        .map_err(|_| DelegatedLifecycleError::PersistedLifecycleInvalid("prefix order overflow"))?;
 
     for (position, record) in records.iter().enumerate().skip(first_unvalidated) {
         if super::code_change_evidence::is_record(record) {
             super::code_change_evidence::validate_record(record, &records[..position])
-                .map_err(|_| DelegatedLifecycleError::PersistedLifecycleInvalid("유효하지 않은 프로그램 생성 코드 근거입니다"))?;
+                .map_err(|_| DelegatedLifecycleError::PersistedLifecycleInvalid("invalid program code evidence"))?;
         }
         if super::selective_verification::managed::input_review::is_record(record) {
             super::selective_verification::managed::input_review::validate_record(record, &records[..position])
-                .map_err(|_| DelegatedLifecycleError::PersistedLifecycleInvalid("검증 입력 검토가 올바르지 않습니다"))?;
+                .map_err(|_| DelegatedLifecycleError::PersistedLifecycleInvalid("invalid verification input review"))?;
         }
         if super::selective_verification::managed::execution::is_record(record)
             || super::delegated_restriction_service::is_record(record)
-            || super::stage_transition::is_record(record) {
+            || super::stage_transition::is_record(record) || super::partial_report::is_record(record) {
             let prefix = ValidatedDelegatedPrefix {
                 records: &records[..position],
                 stream: ValidatedDelegatedStream {
@@ -1585,15 +1593,18 @@ fn validate_records_uncached(
                     results: Rc::clone(&results), followups: Rc::clone(&followups),
                 },
             };
-            if super::stage_transition::is_record(record) {
+            if super::partial_report::is_record(record) {
+                super::partial_report::validate_record_from_prefix(record, &prefix, state)
+                    .map_err(|_| DelegatedLifecycleError::PersistedLifecycleInvalid("invalid partial-report entry"))?;
+            } else if super::stage_transition::is_record(record) {
                 super::stage_transition::validate_record_from_prefix(record, &prefix, state)
-                    .map_err(|_| DelegatedLifecycleError::PersistedLifecycleInvalid("검토된 단계 전환이 올바르지 않습니다"))?;
+                    .map_err(|_| DelegatedLifecycleError::PersistedLifecycleInvalid("invalid reviewed stage transition"))?;
             } else if super::delegated_restriction_service::is_record(record) {
                 super::delegated_restriction_service::validate_record_from_prefix(record, &prefix)
-                    .map_err(|_| DelegatedLifecycleError::PersistedLifecycleInvalid("위임 작업에 대한 사용자 권한 철회가 올바르지 않습니다"))?;
+                    .map_err(|_| DelegatedLifecycleError::PersistedLifecycleInvalid("invalid delegated user withdrawal"))?;
             } else {
                 super::selective_verification::managed::execution::validate_record_from_prefix(record, &prefix)
-                    .map_err(|_| DelegatedLifecycleError::PersistedLifecycleInvalid("관리형 검증 실행이 올바르지 않습니다"))?;
+                    .map_err(|_| DelegatedLifecycleError::PersistedLifecycleInvalid("invalid managed verification execution"))?;
             }
         }
         if super::runtime_recovery_service::decode(record)
@@ -1617,7 +1628,7 @@ fn validate_records_uncached(
         }
         let expected_order = last_order
             .checked_add(1)
-            .ok_or(DelegatedLifecycleError::PersistedLifecycleInvalid("싸이클 순번이 범위를 초과했습니다"))?;
+            .ok_or(DelegatedLifecycleError::PersistedLifecycleInvalid("cycle order overflow"))?;
         if record.order().get() != expected_order
             || record.before_state() != CycleStateFingerprint::of(state)
         {
@@ -1690,7 +1701,7 @@ fn validate_records_uncached(
             if followups.iter().any(|p| {
                 !p.complete() && p.bound().reservation().injection().attempt().matches_state(state)
             }) && !matches!(record.action(), Some(PersistedCycleAction::Judgment(action))
-                    if matches!(action.kind(), JudgmentKind::InterruptReceived | JudgmentKind::UserTerminated | JudgmentKind::FailureTerminated))
+                    if matches!(action.kind(), JudgmentKind::InterruptReceived | JudgmentKind::UserTerminated | JudgmentKind::FailureTerminated | JudgmentKind::OperationalFailureTerminated))
                 && !OperationalInterruptionJudgment::has_codec_magic(record.source().payload())
                 && !super::runtime_recovery_service::is_retry(record)
             {
@@ -1711,7 +1722,7 @@ fn validate_records_uncached(
             ) {
                 // The dedicated canonical close gate validates the typed XUT1/XFT1 payload and complete
                 // reviewed prefix. It is a structural terminal barrier, not a delegated result.
-            } else if super::stage_transition::is_record(record) {
+            } else if super::stage_transition::is_record(record) || super::partial_report::is_record(record) {
                 // Validated against the completed prefix above, including the exact current
                 // return. It is a new attempt, not acceptance of a replacement worker.
             } else if super::runtime_recovery_service::is_retry(record) {
@@ -2210,7 +2221,7 @@ fn validate_persisted_formal_supersession_judgment(
         ));
     }
     let continuation = prior.last().ok_or(DelegatedLifecycleError::PersistedLifecycleInvalid(
-        "위임 복구 재시작에 정확한 사용자 계속 진행이 없습니다",
+        "delegated recovery restart lacks its exact user continuation",
     ))?;
     let kind = retry_judgment_kind(attempt.stage())?;
     let rationale = recovery_restart_rationale(&boundary, continuation.source().record_id(), kind);
@@ -2341,6 +2352,7 @@ pub(crate) fn has_exact_unjudged_return(
 }
 
 fn judgment_disposes_return(record: &StoredCanonicalSource, return_id: &str) -> bool {
+    if super::partial_report::is_record(record) && super::partial_report::decode(record.source()).is_ok_and(|d| d.request.reviewed_return.as_deref() == Some(return_id)) { return true; }
     if super::stage_transition::reviews_return(record, return_id) {
         return true;
     }
@@ -2415,7 +2427,7 @@ pub(crate) fn validate_accepted_stage9_reporter(
     injection_record_id: &str,
     return_record_id: &str,
     judgment_record_id: &str,
-) -> DelegatedLifecycleResult<(AcceptedStage9ReporterProof, Stage8CheckMatrixOutcome)> {
+) -> DelegatedLifecycleResult<(AcceptedStage9ReporterProof, Option<Stage8CheckMatrixOutcome>)> {
     let validated = validate_records(records)?;
     let CycleStateView::ReportCloseOperations(attempt) = final_state.view() else {
         return Err(DelegatedLifecycleError::PersistedStateMismatch);
@@ -2469,27 +2481,39 @@ pub(crate) fn validate_accepted_stage9_reporter(
     let injection_position = records.iter().position(|r| r.source().record_id() == injection_record_id)
         .ok_or(DelegatedLifecycleError::PersistedStateMismatch)?;
     let stage8_judgment = super::stage_transition::report_verification_basis(&records[..injection_position])
-        .map_err(|_| DelegatedLifecycleError::PersistedLifecycleInvalid("보고 활성화에 선택된 검증 근거가 없습니다"))?;
-    let stage8_return_record_id =
-        stage8_judgment.source().related_source_record_ids().first().ok_or(
-            DelegatedLifecycleError::PersistedLifecycleInvalid(
-                "accepted Stage 8 judgment has no exact raw return",
-            ),
-        )?;
-    let stage8_result = validated
-        .results
-        .iter()
-        .find(|result| result.return_record_id() == stage8_return_record_id.as_str())
-        .ok_or(DelegatedLifecycleError::PersistedLifecycleInvalid(
-            "accepted Stage 8 judgment has no replayed exact raw return",
-        ))?;
-    let stage8_outcome =
-        validate_accepted_stage8_judgment(stage8_result, stage8_judgment, records)?;
-    if !stage8_outcome.requirements_satisfied() {
-        return Err(DelegatedLifecycleError::PersistedLifecycleInvalid(
-            "채택된 Stage 9 보고 담당이 정확한 Stage 8 PASS 검사표의 계보에 속하지 않습니다",
-        ));
-    }
+        .map_err(|_| DelegatedLifecycleError::PersistedLifecycleInvalid("report activation lacks its selected reporting basis"))?;
+    let stage8_outcome = if super::partial_report::is_record(stage8_judgment) {
+        super::partial_report::validate_injection(reservation.injection(), &records[..injection_position])?;
+        None
+    } else {
+        let stage8_return_record_id =
+            stage8_judgment.source().related_source_record_ids().first().ok_or(
+                DelegatedLifecycleError::PersistedLifecycleInvalid(
+                    "accepted Stage 8 judgment has no exact raw return",
+                ),
+            )?;
+        let stage8_result = validated
+            .results
+            .iter()
+            .find(|result| result.return_record_id() == stage8_return_record_id.as_str())
+            .ok_or(DelegatedLifecycleError::PersistedLifecycleInvalid(
+                "accepted Stage 8 judgment has no replayed exact raw return",
+            ))?;
+        let stage8_outcome =
+            validate_accepted_stage8_judgment(stage8_result, stage8_judgment, records)?;
+        let Some(PersistedCycleAction::Judgment(stage8_action)) = stage8_judgment.action() else {
+            return Err(DelegatedLifecycleError::PersistedStateMismatch);
+        };
+        if !stage8_outcome.accepts_report_judgment(stage8_action.kind(), stage8_action.next())
+            || (stage8_action.kind() == JudgmentKind::AcceptedIncompleteForReport
+                && reservation.injection().stage9_reporter_contract_version()
+                    != Some(ody_domain::canonical_delegation::Stage9ReporterContractVersion::V6)) {
+            return Err(DelegatedLifecycleError::PersistedLifecycleInvalid(
+                "accepted Stage 9 reporter differs from its exact Stage 8 report basis or version",
+            ));
+        }
+        Some(stage8_outcome)
+    };
     result.stage9_presentation_return().map_err(|_| {
         DelegatedLifecycleError::PersistedLifecycleInvalid(
             "accepted Stage 9 reporter lacks its exact developer-presentation sequence",
@@ -2511,7 +2535,7 @@ pub(crate) fn validate_accepted_stage9_reporter(
 pub(crate) fn validate_current_accepted_stage9_reporter(
     records: &[StoredCanonicalSource],
     state: CycleState,
-) -> DelegatedLifecycleResult<(AcceptedStage9ReporterProof, Stage8CheckMatrixOutcome)> {
+) -> DelegatedLifecycleResult<(AcceptedStage9ReporterProof, Option<Stage8CheckMatrixOutcome>)> {
     let validated = validate_records(records)?;
     let CycleStateView::ReportCloseOperations(attempt) = state.view() else {
         return Err(DelegatedLifecycleError::PersistedStateMismatch);
@@ -2833,7 +2857,7 @@ fn collect_binding(
         let expected = stopped.bind_runtime(pending, bound.binding_record_id())?;
         if !same_bound_identity(&expected, &bound) {
             return Err(DelegatedLifecycleError::PersistedLifecycleInvalid(
-                "실행 연결이 저장된 조기 Stop 식별 정보와 다릅니다",
+                "runtime binding differs from the durable early Stop identity",
             ));
         }
     }
@@ -2913,7 +2937,7 @@ fn validate_injection_source(
 
     validate_injection_authority(injection, records, reviewed_revision.is_some())?;
     super::selective_verification::validate_injection(injection, records)
-        .map_err(|_| DelegatedLifecycleError::InvalidSource("선택 검증 계획의 범위, 기준점, 소유자 또는 PASS 근거가 유효하지 않습니다"))?;
+        .map_err(|_| DelegatedLifecycleError::InvalidSource("selective verification plan has invalid scope, cutoff, owner or PASS evidence"))?;
     if !latest_delegated_formal_owner(records).is_none_or(|owner| {
         owner.runtime().runtime_session_ref().value()
             == Some(injection.expected_runtime_session_id())
@@ -2940,6 +2964,13 @@ fn latest_delegated_formal_owner_record(
                 || super::control_boundary_service::root_turn_recovery::record_is_exact(record, &records[..*position])
         })
         .map(|(_, record)| record)
+        .or_else(|| {
+            // Preapproval reporting has a real intake root but no Stage3 handoff.
+            // Only the validated dedicated entry opens this report-only owner path.
+            records.iter().any(super::partial_report::is_record)
+                .then(|| super::control_boundary_service::root_turn_recovery::latest_root(records))
+                .flatten()
+        })
 }
 
 fn latest_delegated_formal_owner(
@@ -3031,12 +3062,15 @@ fn validate_injection_authority(
     records: &[StoredCanonicalSource],
     reviewed_revision: bool,
 ) -> DelegatedLifecycleResult<()> {
+    if matches!(injection.authority(), ody_domain::canonical_delegation::DelegatedInjectionAuthority::ReportOnly { .. }) {
+        return super::partial_report::validate_injection(injection, records);
+    }
     if !crate::services::control_boundary_service::foundation_authority_is_exact(records) {
         return Err(DelegatedLifecycleError::InvalidSource(
             "delegated injection requires the exact Stage 1 through Stage 3 authority chain",
         ));
     }
-    let approval = find_record(records, injection.approval_evidence_record_id())?;
+    let approval = find_record(records, injection.approval_evidence_record_id().ok_or(DelegatedLifecycleError::InvalidSource("product approval absent"))?)?;
     if !is_exact_approval(approval) {
         return Err(DelegatedLifecycleError::InvalidSource(
             "approval evidence is not the exact Stage 3 user-approval wait resume",
@@ -3053,57 +3087,67 @@ fn validate_injection_authority(
             "approval wait-resume action has no durable scope authority",
         ))?,
     )?;
-    if approval_authority.approved_scope() != injection.approved_scope() {
+    if approval_authority.approved_scope() != injection.approved_scope().ok_or(DelegatedLifecycleError::InvalidSource("product approval absent"))? {
         return Err(DelegatedLifecycleError::InvalidSource(
             "injected scope differs from the exact user-approval authority payload",
         ));
     }
-    let plan = find_record(records, injection.orchestra_plan_record_id())?;
+    let plan = find_record(records, injection.orchestra_plan_record_id().ok_or(DelegatedLifecycleError::InvalidSource("product approval absent"))?)?;
     if !is_exact_plan(plan) {
         return Err(DelegatedLifecycleError::InvalidSource(
             "plan reference is not exact Stage 2 orchestra authority evidence",
         ));
     }
     let plan_authority = DelegatedPlanAuthority::decode(plan.source().payload())?;
-    if plan_authority.orchestra_plan() != injection.orchestra_plan()
-        || plan_authority.orchestra_plan_revision() != injection.orchestra_plan_revision()
+    if plan_authority.orchestra_plan() != injection.orchestra_plan().ok_or(DelegatedLifecycleError::InvalidSource("product approval absent"))?
+        || plan_authority.orchestra_plan_revision() != injection.orchestra_plan_revision().ok_or(DelegatedLifecycleError::InvalidSource("product approval absent"))?
     {
         return Err(DelegatedLifecycleError::InvalidSource(
             "injected plan or revision differs from the exact orchestra-plan authority payload",
         ));
     }
+    if injection.attempt().stage() == CanonicalStage::ReportClose {
+        let basis = super::stage_transition::report_verification_basis(records)
+            .map_err(|_| DelegatedLifecycleError::InvalidSource("report injection lacks its Stage 8 basis"))?;
+        let incomplete = matches!(basis.action(), Some(PersistedCycleAction::Judgment(action))
+            if action.kind() == JudgmentKind::AcceptedIncompleteForReport);
+        if incomplete != (injection.stage9_reporter_contract_version()
+            == Some(ody_domain::canonical_delegation::Stage9ReporterContractVersion::V6)) {
+            return Err(DelegatedLifecycleError::InvalidSource("report injection version differs from its Stage 8 basis"));
+        }
+    }
     let previous = find_record(records, injection.previous_judgment_record_id())?;
     if super::stage_transition::is_record(previous) {
         let data = super::stage_transition::decode(previous.source())
-            .map_err(|_| DelegatedLifecycleError::InvalidSource("전환 입력이 올바르지 않습니다"))?;
+            .map_err(|_| DelegatedLifecycleError::InvalidSource("invalid transition input"))?;
         let context = super::stage_transition::instruction_context(&data)
-            .map_err(|_| DelegatedLifecycleError::InvalidSource("전환 맥락이 올바르지 않습니다"))?;
+            .map_err(|_| DelegatedLifecycleError::InvalidSource("invalid transition context"))?;
         if !injection.cautions().contains(&context) {
-            return Err(DelegatedLifecycleError::InvalidSource("새 지시에 해당 전환 선택이 누락되었습니다"));
+            return Err(DelegatedLifecycleError::InvalidSource("new instruction omitted its transition selection"));
         }
     }
     if injection.attempt().stage() == CanonicalStage::Correction
         && injection.stage_work_input().starts_with("XAVI_STAGE7_WORK_INPUT_V2\n")
     {
         let work = super::stage_report_evidence_decoder::decode_stage7_work_input(injection.stage_work_input())
-            .map_err(|_| DelegatedLifecycleError::InvalidSource("전환 정정 입력이 올바르지 않습니다"))?;
+            .map_err(|_| DelegatedLifecycleError::InvalidSource("invalid transition correction input"))?;
         let origin = find_record(records, work.correction_source().return_record_id())?;
         let data = super::stage_transition::decode(origin.source())
-            .map_err(|_| DelegatedLifecycleError::InvalidSource("정정이 전환을 선택하지 않았습니다"))?;
+            .map_err(|_| DelegatedLifecycleError::InvalidSource("correction did not select a transition"))?;
         let expected = super::stage_report_evidence_decoder::ResolvedStage7CorrectionSourceV1::from_transition(
             super::stage_transition::SourceRef::of(origin),
             data.request.findings.iter().map(|finding| finding.id.clone()).collect(),
-        ).map_err(|_| DelegatedLifecycleError::InvalidSource("전환 지적 사항이 없습니다"))?;
+        ).map_err(|_| DelegatedLifecycleError::InvalidSource("transition findings absent"))?;
         if !super::stage_transition::is_record(origin)
             || data.request.target != 7
             || records.iter().rev().find(|row| super::stage_transition::is_record(row))
                 .is_none_or(|latest| latest.source().record_id() != origin.source().record_id())
-            || data.approval.record_id != injection.approval_evidence_record_id()
+            || data.approval.record_id != injection.approval_evidence_record_id().ok_or(DelegatedLifecycleError::InvalidSource("product approval absent"))?
             || work.correction_source() != &expected
             || !has_ancestor(records, previous.source().record_id(), origin.source().record_id())
             || injection.stage_code_change_contract_version() != Some(ody_domain::project_report::StageCodeChangeVersion::V4)
         {
-            return Err(DelegatedLifecycleError::InvalidSource("정정 지적 사항이 정확한 전환 권한 근거와 다릅니다"));
+            return Err(DelegatedLifecycleError::InvalidSource("correction findings differ from exact transition authority"));
         }
     }
     if injection.attempt().stage() == CanonicalStage::Correction
@@ -3138,17 +3182,17 @@ fn validate_injection_authority(
         || !has_ancestor(
             records,
             injection.previous_judgment_record_id(),
-            injection.approval_evidence_record_id(),
+            injection.approval_evidence_record_id().ok_or(DelegatedLifecycleError::InvalidSource("product approval absent"))?,
         )
         || !has_ancestor(
             records,
             injection.previous_judgment_record_id(),
-            injection.orchestra_plan_record_id(),
+            injection.orchestra_plan_record_id().ok_or(DelegatedLifecycleError::InvalidSource("product approval absent"))?,
         )
         || !has_ancestor(
             records,
-            injection.approval_evidence_record_id(),
-            injection.orchestra_plan_record_id(),
+            injection.approval_evidence_record_id().ok_or(DelegatedLifecycleError::InvalidSource("product approval absent"))?,
+            injection.orchestra_plan_record_id().ok_or(DelegatedLifecycleError::InvalidSource("product approval absent"))?,
         )
     {
         return Err(DelegatedLifecycleError::InvalidSource(
@@ -3168,8 +3212,8 @@ fn validate_injection_authority(
     .ok_or(DelegatedLifecycleError::InvalidSource(
         "previous judgment has no exact orchestra plan ancestor",
     ))?;
-    if latest_approval.source().record_id() != injection.approval_evidence_record_id()
-        || latest_plan.source().record_id() != injection.orchestra_plan_record_id()
+    if latest_approval.source().record_id() != injection.approval_evidence_record_id().ok_or(DelegatedLifecycleError::InvalidSource("product approval absent"))?
+        || latest_plan.source().record_id() != injection.orchestra_plan_record_id().ok_or(DelegatedLifecycleError::InvalidSource("product approval absent"))?
     {
         return Err(DelegatedLifecycleError::InvalidSource(
             "injection does not name the latest approved plan authority in its judgment ancestry",
@@ -3720,7 +3764,7 @@ fn validate_accepted_report_evidence(
                 if injection.declares_stage_code_change_set_contract() => {
                 super::code_change_evidence::decode_return(&injection, &records.iter().collect::<Vec<_>>(),
                     return_record.source().payload(), source_reference).map_err(|_| {
-                    DelegatedLifecycleError::LifecycleConflict("이전에 채택한 코드 근거를 정확히 해석할 수 없습니다")
+                    DelegatedLifecycleError::LifecycleConflict("prior accepted code evidence cannot resolve exactly")
                 })?;
             }
             CanonicalStage::Review if injection.declares_stage_review_finding_set_contract() => {
@@ -3790,10 +3834,10 @@ pub(super) fn validate_accepted_stage8_judgment(
     records: &[StoredCanonicalSource],
 ) -> DelegatedLifecycleResult<Stage8CheckMatrixOutcome> {
     let Some(PersistedCycleAction::Judgment(action)) = judgment.action() else {
-        return Err(DelegatedLifecycleError::PersistedLifecycleInvalid("수락된 판단이 없습니다"));
+        return Err(DelegatedLifecycleError::PersistedLifecycleInvalid("accepted judgment absent"));
     };
     let position = records.iter().position(|r| r == judgment).ok_or(
-        DelegatedLifecycleError::PersistedLifecycleInvalid("수락된 판단이 이 정식 기록에 없습니다"))?;
+        DelegatedLifecycleError::PersistedLifecycleInvalid("accepted judgment is not in this canonical stream"))?;
     validate_typed_stage8_judgment(result, action.kind(), action.next(), &records[..position])
 }
 
@@ -3824,10 +3868,13 @@ fn validate_prospective_stage8_judgment(
     next: NextDecision,
     records: &[StoredCanonicalSource],
 ) -> DelegatedLifecycleResult<()> {
+    ody_domain::canonical_cycle::validate_forward_decision(Some(CanonicalStage::Verification), next)
+        .map_err(|_| DelegatedLifecycleError::LifecycleConflict(
+            "new Stage 8 decisions must preserve the current role or report original results; earlier-stage work remains unperformed"))?;
     if super::selective_verification::managed::is_managed(result.bound().reservation().injection().stage_work_input()) {
         super::selective_verification::managed::input_review::require_reviewed(
             result.bound().reservation().injection(), records)
-            .map_err(|_| DelegatedLifecycleError::LifecycleConflict("구형 영수증을 포함해 새 판단 전에 현재 루트가 새 입력을 검토해야 합니다"))?;
+            .map_err(|_| DelegatedLifecycleError::LifecycleConflict("current root must review new inputs before a new judgment, including legacy receipts"))?;
     }
     validate_recorded_stage8_judgment(result, kind, next, records)
 }
@@ -3912,35 +3959,32 @@ pub(super) fn stage8_pair_with_input_review(
     next: NextDecision,
 ) -> DelegatedLifecycleResult<bool> {
     if super::selective_verification::managed::execution::uses_input_review(injection, records)
-        .map_err(|_| DelegatedLifecycleError::LifecycleConflict("실행 영수증이 올바르지 않습니다"))?
+        .map_err(|_| DelegatedLifecycleError::LifecycleConflict("invalid execution receipt"))?
     {
         super::selective_verification::managed::input_review::require_reviewed(injection, records)
-            .map_err(|_| DelegatedLifecycleError::LifecycleConflict("이 반환을 판단하기 전에 현재 루트가 새 입력을 검토해야 합니다"))?;
+            .map_err(|_| DelegatedLifecycleError::LifecycleConflict("current root must review new inputs before judging this return"))?;
     }
     if super::selective_verification::managed::is_managed(injection.stage_work_input())
         && super::selective_verification::managed::input_review::changed(injection, records)
-            .map_err(|_| DelegatedLifecycleError::LifecycleConflict("입력 영향 검토가 올바르지 않습니다"))?
+            .map_err(|_| DelegatedLifecycleError::LifecycleConflict("invalid input impact review"))?
     {
-        // An explicit changed task needs a new approved plan even if all old-task checks
-        // had already passed. Preserve that PASS rather than inventing FAIL or rerunning it.
-        return Ok(kind == JudgmentKind::VerificationPlanRevisionRequired
-            && next == NextDecision::Enter(CanonicalStage::OrchestraPlan));
+        // Changed inputs remain recorded. Reporting does not execute the new request.
+        // The old replan pair remains readable as history; new writes reject its direction.
+        return Ok(outcome.accepts_report_judgment(kind, next)
+            || kind == JudgmentKind::VerificationPlanRevisionRequired
+                && next == NextDecision::Enter(CanonicalStage::OrchestraPlan));
     }
-    Ok(prospective_stage8_pair_is_valid(outcome, kind, next))
+    Ok(recorded_stage8_pair_is_valid(outcome, kind, next))
 }
 
-const fn prospective_stage8_pair_is_valid(
+const fn recorded_stage8_pair_is_valid(
     outcome: Stage8CheckMatrixOutcome,
     kind: JudgmentKind,
     next: NextDecision,
 ) -> bool {
-    matches!(
+    outcome.accepts_report_judgment(kind, next) || matches!(
         (outcome, kind, next),
         (
-            Stage8CheckMatrixOutcome::Pass | Stage8CheckMatrixOutcome::RequiredSetSatisfied,
-            JudgmentKind::AcceptedForReport,
-            NextDecision::Enter(CanonicalStage::ReportClose)
-        ) | (
             Stage8CheckMatrixOutcome::Fail | Stage8CheckMatrixOutcome::Unrun,
             JudgmentKind::VerificationCorrectionRequired,
             NextDecision::Enter(CanonicalStage::Correction)
@@ -4490,7 +4534,7 @@ fn validate_persisted_delegated_judgment(
     Ok(())
 }
 
-fn has_ancestor(records: &[StoredCanonicalSource], start: &str, ancestor: &str) -> bool {
+pub(crate) fn has_ancestor(records: &[StoredCanonicalSource], start: &str, ancestor: &str) -> bool {
     let mut pending = vec![start.to_owned()];
     let mut visited = Vec::<String>::new();
     while let Some(record_id) = pending.pop() {
@@ -4921,7 +4965,7 @@ fn operational_next_from_code(code: u8) -> DelegatedLifecycleResult<NextDecision
 }
 
 fn encode_operational_bytes(output: &mut Vec<u8>, value: &[u8]) {
-    let length = u64::try_from(value.len()).expect("operational payload 필드 길이 fits u64");
+    let length = u64::try_from(value.len()).expect("operational payload field length fits u64");
     output.extend_from_slice(&length.to_be_bytes());
     output.extend_from_slice(value);
 }

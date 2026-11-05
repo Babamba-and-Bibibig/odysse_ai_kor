@@ -60,14 +60,14 @@ pub fn capture_before(
     retained: &[SnapshotFile],
 ) -> Result<Vec<SnapshotFile>, Box<dyn Error + Send + Sync>> {
     if requests.is_empty() {
-        return Err("capture에는 파일이 하나 이상 필요합니다".into());
+        return Err("capture requires at least one file".into());
     }
     let mut seen = BTreeSet::new();
     requests.iter().map(|request| {
         let path = request.path();
         DevelopmentEvidencePathV1::new(path.to_owned())?;
         if !seen.insert(path) {
-            return Err(format!("중복 캡처 경로: {path}").into());
+            return Err(format!("duplicate capture path: {path}").into());
         }
         if let Some(first) = retained.iter().find(|file| file.path == path) {
             return Ok(first.clone());
@@ -76,10 +76,10 @@ pub fn capture_before(
         let create = matches!(request, CaptureRequest::Intended(CaptureTarget { intent: CaptureIntent::Create, .. }));
         if create == file.is_present() {
             return Err(format!(
-                "캡처 의도가 파일 상태와 다릅니다: ProjectRoot={}, path={path}, resolved={}, exists={}; {}",
+                "capture intent differs from file state: ProjectRoot={}, path={path}, resolved={}, exists={}; {}",
                 root.display(), root.join(path).display(), file.is_present(),
-                if create { "create는 파일 부재를 요구합니다; 기존 파일에는 modify/delete를 사용하세요" }
-                else { "modify/delete는 기존 파일을 요구합니다; ProjectRoot 상대 경로를 확인하거나 새 파일에 명시적으로 {path,intent:create}를 사용하세요" },
+                if create { "create requires an absent file; use modify/delete for an existing file" }
+                else { "modify/delete requires an existing file; check the ProjectRoot-relative path or explicitly use {path,intent:create} for a new file" },
             ).into());
         }
         Ok(file)
@@ -92,11 +92,11 @@ pub fn capture(
     paths: &[String],
 ) -> Result<Vec<SnapshotFile>, Box<dyn Error + Send + Sync>> {
     if !fs::symlink_metadata(root)?.is_dir() || root.canonicalize()? != root {
-        return Err("코드 capture에는 심볼릭 링크가 아닌 정규 경로의 제품 디렉터리가 필요합니다".into());
+        return Err("code capture requires a plain canonical project directory".into());
     }
     paths.iter().map(|relative| {
         capture_file(root, relative).map_err(|error| {
-            format!("코드 캡처 실패: ProjectRoot={}, path={relative}, resolved={}: {error}",
+            format!("code capture failed: ProjectRoot={}, path={relative}, resolved={}: {error}",
                 root.display(), root.join(relative).display()).into()
         })
     }).collect()
@@ -109,10 +109,10 @@ fn capture_file(root: &Path, relative: &str) -> Result<SnapshotFile, Box<dyn Err
     let mut absent = false;
     for component in Path::new(relative).components() {
         let Component::Normal(name) = component else {
-            return Err("코드 캡처 경로가 상대 경로가 아닙니다".into());
+            return Err("code capture path is not relative".into());
         };
         if name == ".git" || name == ".xavi" {
-            return Err("코드 캡처는 시스템 저장소를 읽을 수 없습니다".into());
+            return Err("code capture cannot read system storage".into());
         }
         path.push(name);
         if absent {
@@ -120,12 +120,12 @@ fn capture_file(root: &Path, relative: &str) -> Result<SnapshotFile, Box<dyn Err
         }
         match fs::symlink_metadata(&path) {
             Ok(metadata) if metadata.file_type().is_symlink() => {
-                return Err(format!("코드 캡처는 심볼릭 링크를 따라갈 수 없습니다: component={}, observed=symlink", path.display()).into());
+                return Err(format!("code capture cannot follow symlinks: component={}, observed=symlink", path.display()).into());
             }
             Ok(metadata) if path == target && metadata.is_file() => {}
             Ok(metadata) if path != target && metadata.is_dir() => {}
             Ok(metadata) => return Err(format!(
-                "지원하지 않는 코드 캡처 대상: component={}, observed={}, expected={}; 상위/캐시 디렉터리나 번들 루트가 아닌 정확한 일반 파일을 캡처하세요",
+                "unsupported code capture target: component={}, observed={}, expected={}; capture exact regular files, not parent/cache directories or bundle roots",
                 path.display(),
                 if metadata.is_dir() { "directory" } else if metadata.is_file() { "regular-file" } else { "special-file" },
                 if path == target { "regular-file" } else { "directory" },
@@ -139,7 +139,7 @@ fn capture_file(root: &Path, relative: &str) -> Result<SnapshotFile, Box<dyn Err
     }
     let expected = path.canonicalize()?;
     if expected != path {
-        return Err("코드 캡처 경로가 변경됐습니다".into());
+        return Err("code capture path changed".into());
     }
     let mut file = fs::File::open(&path)?;
     let before = file.metadata()?;
@@ -153,13 +153,13 @@ fn capture_file(root: &Path, relative: &str) -> Result<SnapshotFile, Box<dyn Err
         || before.len() != after.len()
         || before.modified()? != after.modified()?
     {
-        return Err("코드 캡처 중 파일이 변경됐습니다".into());
+        return Err("file changed during code capture".into());
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
         if before.ino() != after.ino() || before.dev() != after.dev() {
-            return Err("코드 캡처 중 파일이 교체됐습니다".into());
+            return Err("file was replaced during code capture".into());
         }
     }
     SnapshotFile::new(relative.to_owned(), Some(&bytes))

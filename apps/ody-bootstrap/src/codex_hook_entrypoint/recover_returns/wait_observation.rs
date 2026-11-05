@@ -28,7 +28,7 @@ pub(super) fn event_seen(root: &RootContext<'_>, input: &CodexHookInput) -> Entr
             != Some(Sha256Digest::of_payload(row.body.as_bytes()).to_string().as_str())
         || body["trigger_hash"] != Sha256Digest::of_payload(&input.storage_bytes()?).to_string()
     {
-        return Err("대기 사건 검사 영수증이 원래 입력과 다릅니다".into());
+        return Err("wait event inspection receipt differs from its original input".into());
     }
     Ok(true)
 }
@@ -91,7 +91,7 @@ pub(super) fn record(
     notice: &str,
 ) -> EntryResult<()> {
     let snapshot = open_evidence_read_only(database)?.read_cycle_snapshot(root.cycle_id)?;
-    let head = snapshot.records().last().ok_or("대기 관측에 정식 head가 없습니다")?;
+    let head = snapshot.records().last().ok_or("wait observation lacks canonical head")?;
     let body = json!({"execution_scope":scope, "ready":ready, "notice":notice,
         "head_id":head.source().record_id(), "head_hash":head.source().envelope_hash().to_string()})
     .to_string();
@@ -131,17 +131,17 @@ pub(in crate::codex_hook_entrypoint) fn wait_denial(
     if row.content_hash.as_deref()
         != Some(Sha256Digest::of_payload(row.body.as_bytes()).to_string().as_str())
     {
-        return Err("대기 관측 본문 해시가 일치하지 않습니다".into());
+        return Err("wait observation body hash mismatch".into());
     }
     let body: serde_json::Value = serde_json::from_str(&row.body)?;
     let metadata: serde_json::Value = serde_json::from_str(&row.metadata_json_raw)?;
     if metadata["producer"] != "codex_hook" {
-        return Err("대기 관측의 생산자가 다릅니다".into());
+        return Err("wait observation has another producer".into());
     }
     if body["execution_scope"] != scope {
-        return Err("대기 관측 범위가 일치하지 않습니다".into());
+        return Err("wait observation scope mismatch".into());
     }
-    let ready = body["ready"].as_bool().ok_or("대기 관측에 결과가 없습니다")?;
+    let ready = body["ready"].as_bool().ok_or("wait observation lacks its result")?;
     Ok((!ready).then(|| format!(
         "Ody 추가 위임 대기 거부: 현재 담당의 활성/승인 대기 상태가 확인되지 않았습니다. {}. 원래 실행 근거와 현재 복구 안내를 확인하세요. 중단·재실행·승인을 추정하지 마세요.",
         body["notice"].as_str().unwrap_or("상태 미확인"))))

@@ -97,14 +97,14 @@ impl CanonicalCycleSnapshot {
         }
         if waits.is_empty() || waits.iter().any(|wait| wait["end"].is_null()) { total = None; }
         json!({
-            "basis": "정식 captured_at; 나노초는 10진수 문자열입니다",
+            "basis": "canonical captured_at; nanoseconds are decimal strings",
             "request": first.map(point), "cutoff": last.map(point),
             "request_to_cutoff_nanoseconds": first.zip(last).and_then(|(start, end)|
                 observed_nanoseconds(start.source().captured_at(), end.source().captured_at()))
                 .map(|value| value.to_string()),
             "stage3_approval_waits": waits,
             "stage3_approval_wait_nanoseconds": total.map(|value| value.to_string()),
-            "scope_note": "저장된 요청부터 기준점까지와 Stage3 대기 관측만 포함합니다. 최종 응답 전달, 호스트 승인 결정, 프로그램 실행, HTTP 시간은 여기서 측정하지 않습니다. 토큰 사용량은 별도의 정식 기준점과 제공자 관측 시각을 유지합니다.",
+            "scope_note": "Stored request-to-cutoff and Stage3 wait observations only. Final response delivery, host approval decisions, program execution and HTTP timing are not measured here. Token usage retains its own canonical cutoff and provider observation time.",
         })
     }
 
@@ -388,7 +388,7 @@ impl CanonicalEvidenceService {
         if is_close_lifecycle_state(state) {
             return Err(CanonicalEvidenceServiceError::CloseLifecycleRequired);
         }
-        let transition = state.apply_judgment(kind, rationale, next)?;
+        let transition = self.judgment_transition(state, &source, kind, rationale.into(), next)?;
         let action = PersistedCycleAction::from_transition(&transition);
         let command = CanonicalSourceCommit::with_action(
             expected_previous_order,
@@ -397,6 +397,17 @@ impl CanonicalEvidenceService {
             source,
             action,
         )?;
+        self.finish_judgment_append(&command, transition)
+    }
+
+    pub(crate) fn append_partial_report(
+        &self, state: CycleState, expected_previous_order: u64,
+        source: CanonicalSourceEnvelope, rationale: String,
+    ) -> CanonicalEvidenceServiceResult<JudgmentAppend> {
+        let transition = state.apply_judgment(JudgmentKind::PartialWorkForReport, rationale,
+            NextDecision::Enter(ody_domain::canonical_cycle::CanonicalStage::ReportClose))?;
+        let command = CanonicalSourceCommit::partial_report_with_action(expected_previous_order, state,
+            transition.next_state(), source, PersistedCycleAction::from_transition(&transition))?;
         self.finish_judgment_append(&command, transition)
     }
 
@@ -472,7 +483,7 @@ impl CanonicalEvidenceService {
         if !is_active_delegated_stage(state) {
             return Err(CanonicalEvidenceServiceError::DelegatedLifecycleRequired);
         }
-        let transition = state.apply_judgment(kind, rationale, next)?;
+        let transition = self.judgment_transition(state, &source, kind, rationale.into(), next)?;
         let action = PersistedCycleAction::from_transition(&transition);
         let command = CanonicalSourceCommit::delegated_with_action(
             expected_previous_order,
@@ -496,7 +507,7 @@ impl CanonicalEvidenceService {
         if !is_close_lifecycle_state(state) {
             return Err(CanonicalEvidenceServiceError::CloseLifecycleRequired);
         }
-        let transition = state.apply_judgment(kind, rationale, next)?;
+        let transition = self.judgment_transition(state, &source, kind, rationale.into(), next)?;
         let action = PersistedCycleAction::from_transition(&transition);
         let command = CanonicalSourceCommit::close_with_action(
             expected_previous_order,
@@ -559,8 +570,9 @@ impl CanonicalEvidenceService {
         expected_previous_order: u64,
         source: CanonicalSourceEnvelope,
         rationale: impl Into<String>,
+        operational: bool,
     ) -> CanonicalEvidenceServiceResult<JudgmentAppend> {
-        let transition = state.close_failed(rationale)?;
+        let transition = if operational { state.close_operational_failure(rationale)? } else { state.close_failed(rationale)? };
         let action = PersistedCycleAction::from_transition(&transition);
         let command = CanonicalSourceCommit::failure_termination_with_action(
             expected_previous_order,
@@ -570,6 +582,29 @@ impl CanonicalEvidenceService {
             action,
         )?;
         self.finish_judgment_append(&command, transition)
+    }
+
+    // A rejected new direction may only redeliver an exact existing source/action.
+    // Normal forward writes do not add a store read; the adapter independently gates append.
+    fn judgment_transition(
+        &self, state: CycleState, source: &CanonicalSourceEnvelope,
+        kind: JudgmentKind, rationale: String, next: NextDecision,
+    ) -> CanonicalEvidenceServiceResult<StateTransition> {
+        match state.apply_judgment(kind, rationale.clone(), next) {
+            Ok(transition) => Ok(transition),
+            Err(error) => {
+                if let Some(stored) = self.store.read_source(source.cycle_id(), source.record_id())? {
+                    if stored.source() == source {
+                        if let Some(PersistedCycleAction::Judgment(action)) = stored.action() {
+                            if action.kind() == kind && action.rationale() == rationale && action.next() == next {
+                                return Ok(action.replay_transition(state)?);
+                            }
+                        }
+                    }
+                }
+                Err(error.into())
+            }
+        }
     }
 
     fn finish_judgment_append(
@@ -846,30 +881,30 @@ impl From<ReplayActionError> for CanonicalEvidenceServiceError {
 impl fmt::Display for CanonicalEvidenceServiceError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Transition(error) => write!(formatter, "정식 전이 실패: {error}"),
-            Self::Evidence(error) => write!(formatter, "정식 근거가 올바르지 않습니다: {error}"),
-            Self::Commit(error) => write!(formatter, "정식 확정이 올바르지 않습니다: {error}"),
-            Self::Store(error) => write!(formatter, "정식 근거 저장소 실패: {error}"),
+            Self::Transition(error) => write!(formatter, "canonical transition failed: {error}"),
+            Self::Evidence(error) => write!(formatter, "canonical evidence is invalid: {error}"),
+            Self::Commit(error) => write!(formatter, "canonical commit is invalid: {error}"),
+            Self::Store(error) => write!(formatter, "canonical evidence store failed: {error}"),
             Self::ReplayAction(error) => {
-                write!(formatter, "정식 동작 재생 실패: {error}")
+                write!(formatter, "canonical action replay failed: {error}")
             }
             Self::ExactReadbackMismatch => {
-                formatter.write_str("정식 원문 정확한 재조회 불일치")
+                formatter.write_str("canonical source exact readback mismatch")
             }
             Self::ReplayOrderMismatch => {
-                formatter.write_str("정식 원문 재생 순서 불일치")
+                formatter.write_str("canonical source replay order mismatch")
             }
             Self::ReplayStateMismatch => {
-                formatter.write_str("정식 원문 재생 상태 불일치")
+                formatter.write_str("canonical source replay state mismatch")
             }
             Self::ReplayHeadMismatch => {
-                formatter.write_str("정식 원문 재생 최신 상태 불일치")
+                formatter.write_str("canonical source replay head mismatch")
             }
-            Self::InvalidCycleId => formatter.write_str("cycle_id는 비어 있지 않고 NUL을 포함하지 않아야 합니다"),
+            Self::InvalidCycleId => formatter.write_str("cycle_id must be nonblank and NUL-free"),
             Self::DelegatedLifecycleRequired => formatter
-                .write_str("위임 단계 근거는 위임 수명주기 서비스를 사용해야 합니다"),
+                .write_str("delegated-stage evidence must use the delegated lifecycle service"),
             Self::CloseLifecycleRequired => formatter.write_str(
-                "Stage 9 마감과 Stage 10 근거는 마감 수명주기 서비스를 사용해야 합니다",
+                "Stage 9 close and Stage 10 evidence must use the close lifecycle service",
             ),
         }
     }

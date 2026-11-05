@@ -55,12 +55,12 @@ pub enum StageReportEvidenceDecodeError {
 impl fmt::Display for StageReportEvidenceDecodeError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Absent(kind) => write!(formatter, "{kind:?} 근거가 없습니다"),
+            Self::Absent(kind) => write!(formatter, "{kind:?} evidence is absent"),
             Self::Missing { kind, detail } => {
-                write!(formatter, "{kind:?} 근거에 필수 데이터가 없습니다: {detail}")
+                write!(formatter, "{kind:?} evidence is missing required data: {detail}")
             }
             Self::Malformed { kind, detail } => {
-                write!(formatter, "{kind:?} 근거 형식이 잘못됐습니다: {detail}")
+                write!(formatter, "{kind:?} evidence is malformed: {detail}")
             }
         }
     }
@@ -85,7 +85,7 @@ fn decode_stage_code_change_set(
 ) -> Result<StageCodeChangeSetV1, StageReportEvidenceDecodeError> {
     if matches!(version, StageCodeChangeVersion::V3 | StageCodeChangeVersion::V4) {
         return malformed(StageReportEvidenceKind::CodeChange,
-            "참조 코드 근거에는 인라인 JSON이 아닌 정식 근거 해석이 필요합니다");
+            "reference code evidence requires canonical resolution, not inline JSON");
     }
     let json = exact_structured_body(
         exact_payload,
@@ -130,7 +130,7 @@ pub fn decode_stage5_code_change_set_for_contract(
     if !decoded.correction_bases().is_empty() {
         return malformed(
             StageReportEvidenceKind::CodeChange,
-            "Stage 5 코드 변경 근거는 정정 근거를 주장할 수 없습니다",
+            "Stage 5 code-change evidence cannot claim correction bases",
         );
     }
     Ok(decoded)
@@ -300,7 +300,7 @@ impl ResolvedStage7CorrectionSourceV1 {
                 if finding_ids.is_empty() || finding_ids.iter().enumerate().any(|(i, id)|
                     id.trim().is_empty() || finding_ids[..i].contains(id))
                 {
-                    return malformed(StageReportEvidenceKind::Stage7WorkInput, "전환 지적은 비어 있지 않고 서로 중복되지 않아야 합니다");
+                    return malformed(StageReportEvidenceKind::Stage7WorkInput, "transition findings must be nonempty and distinct");
                 }
                 let order = nonzero(StageReportEvidenceKind::Stage7WorkInput, "transition_order", reference.order)?;
                 finding_ids.iter().map(|id| StageCodeCorrectionBasisV1::TransitionFinding {
@@ -325,7 +325,7 @@ impl ResolvedStage7CorrectionSourceV1 {
                         if !finding_ids.is_empty() {
                             return malformed(
                                 StageReportEvidenceKind::Stage7WorkInput,
-                                "지적 없음 정정 원문에는 지적 식별자가 없어야 합니다",
+                                "no-findings correction source must have no finding IDs",
                             );
                         }
                         vec![StageCodeCorrectionBasisV1::stage6_no_findings(
@@ -340,7 +340,7 @@ impl ResolvedStage7CorrectionSourceV1 {
                         if finding_ids.is_empty() {
                             return malformed(
                                 StageReportEvidenceKind::Stage7WorkInput,
-                                "지적 사항 정정 원문에는 지적 식별자가 필요합니다",
+                                "findings correction source requires finding IDs",
                             );
                         }
                         let mut bases = Vec::with_capacity(finding_ids.len());
@@ -348,7 +348,7 @@ impl ResolvedStage7CorrectionSourceV1 {
                             if finding_ids[..index].contains(finding_id) {
                                 return malformed(
                                     StageReportEvidenceKind::Stage7WorkInput,
-                                    "Stage 7 정정 원문에 지적 식별자가 중복됐습니다",
+                                    "Stage 7 correction source contains duplicate finding IDs",
                                 );
                             }
                             bases.push(
@@ -418,7 +418,7 @@ pub fn stage7_work_input_for_new_reservation(
     if caller_stage_work_input.trim().is_empty() || caller_stage_work_input.contains('\0') {
         return malformed(
             StageReportEvidenceKind::Stage7WorkInput,
-            "caller_stage_work_input은 NUL 없는 정확하고 비어 있지 않은 텍스트여야 합니다",
+            "caller_stage_work_input must be exact nonblank text without NUL",
         );
     }
     correction_source.allowed_bases()?;
@@ -458,13 +458,13 @@ fn decode_stage7_work_input_version(
     let Some((header, json)) = split_once_lf(exact_work_input.as_bytes()) else {
         return Err(StageReportEvidenceDecodeError::Missing {
             kind: StageReportEvidenceKind::Stage7WorkInput,
-            detail: "Stage 7 헤더 또는 LF".to_owned(),
+            detail: "Stage 7 header or LF".to_owned(),
         });
     };
     if header != if transition { b"XAVI_STAGE7_WORK_INPUT_V2" } else { STAGE7_WORK_INPUT_V1.as_bytes() } {
         return malformed(
             StageReportEvidenceKind::Stage7WorkInput,
-            "Stage 7 작업 입력 헤더 불일치",
+            "Stage 7 work-input header mismatch",
         );
     }
     let wire = decode_one_json_object::<Stage7WorkInputWire>(
@@ -475,7 +475,7 @@ fn decode_stage7_work_input_version(
         || transition != matches!(wire.correction_source, Stage7CorrectionSourceWire::TransitionFindings { .. }) {
         return malformed(
             StageReportEvidenceKind::Stage7WorkInput,
-            "Stage 7 작업 입력 스키마 식별자 불일치",
+            "Stage 7 work-input schema identifier mismatch",
         );
     }
     if wire.caller_stage_work_input.trim().is_empty()
@@ -483,7 +483,7 @@ fn decode_stage7_work_input_version(
     {
         return malformed(
             StageReportEvidenceKind::Stage7WorkInput,
-            "caller_stage_work_input은 NUL이 없고 공백뿐이지 않은 정확한 텍스트여야 합니다",
+            "caller_stage_work_input must be exact nonblank text without NUL",
         );
     }
     Ok(Stage7WorkInputV1 {
@@ -505,7 +505,7 @@ fn validate_stage7_returned_correction_bases(
     if returned.correction_bases() != allowed {
         return malformed(
             StageReportEvidenceKind::CodeChange,
-            "Stage 7이 반환한 정정 근거가 루트가 선택한 원문과 다릅니다",
+            "Stage 7 returned correction bases differ from the root-selected source",
         );
     }
     Ok(())
@@ -738,7 +738,7 @@ fn code_change_set_from_wire(
     if wire.schema != version.format_identifier() {
         return malformed(
             StageReportEvidenceKind::CodeChange,
-            "코드 변경 스키마 식별자 불일치",
+            "code-change schema identifier mismatch",
         );
     }
     let outcome = match wire.outcome {

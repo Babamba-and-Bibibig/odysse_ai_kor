@@ -240,7 +240,7 @@ impl RuntimeRetryEvidence {
             return Err(Error::InvalidEncoding);
         }
         let result = Self { review_id: r.string()?, review_hash: r.digest()? };
-        validate_text("실행 재시도 검토", &result.review_id)?;
+        validate_text("runtime retry review", &result.review_id)?;
         if !r.is_empty() {
             return Err(Error::InvalidEncoding);
         }
@@ -267,7 +267,7 @@ impl CompletedReturnSource {
             return Err(Error::InvalidEncoding);
         }
         let result = Self { original_evidence: r.bytes()?, final_payload: r.bytes()? };
-        validate_exact_bytes("원래 반환 근거", &result.original_evidence)?;
+        validate_exact_bytes("original return evidence", &result.original_evidence)?;
         if !r.is_empty() {
             return Err(Error::InvalidEncoding);
         }
@@ -280,14 +280,14 @@ impl RuntimeRecoveryEvidence {
     /// # Errors
     /// Rejects empty required facts, invented agent type, invalid UUIDs and unproved retry status.
     pub fn validate(&self) -> Result<(), Error> {
-        validate_text("실행 복구 최신 상태", &self.head_id)?;
+        validate_text("runtime recovery head", &self.head_id)?;
         match &self.event {
             RuntimeRecoveryEvent::InterruptedTurn(p) => {
                 for value in [&p.injection_id, &p.binding_id, &p.child_turn_id] {
-                    validate_text("중단된 턴", value)?;
+                    validate_text("interrupted turn", value)?;
                 }
                 if let Some(id) = &p.followup_pre_id {
-                    validate_text("중단된 후속 Pre", id)?;
+                    validate_text("interrupted followup Pre", id)?;
                 }
             }
             RuntimeRecoveryEvent::NonExecutionProof(p) => {
@@ -300,7 +300,7 @@ impl RuntimeRecoveryEvidence {
                     &p.tool_name,
                     &p.rejected_at,
                 ] {
-                    validate_text("실행 미수행 증명", value)?;
+                    validate_text("runtime non-execution proof", value)?;
                 }
             }
             RuntimeRecoveryEvent::ReturnProof(p) => {
@@ -316,10 +316,10 @@ impl RuntimeRecoveryEvidence {
                     &p.final_at,
                     &p.completed_at,
                 ] {
-                    validate_text("실행 반환 증명", value)?;
+                    validate_text("runtime return proof", value)?;
                 }
                 if let Some(id) = &p.followup_pre_id {
-                    validate_text("후속 Pre", id)?;
+                    validate_text("followup Pre", id)?;
                 }
                 if uuid::Uuid::parse_str(&p.child_agent_id).is_err()
                     || p.child_session_id != p.child_agent_id
@@ -337,13 +337,13 @@ impl RuntimeRecoveryEvidence {
                     &r.effects,
                     &r.remaining_work,
                 ] {
-                    validate_text("실행 복구 검토", value)?;
+                    validate_text("runtime recovery review", value)?;
                 }
                 if let Some(id) = &r.injection_id {
-                    validate_text("복구 지시", id)?;
+                    validate_text("recovery instruction", id)?;
                 }
                 for id in &r.evidence_ids {
-                    validate_text("복구 근거", id)?;
+                    validate_text("recovery evidence", id)?;
                 }
                 if r.method == RuntimeRecoveryMethod::RetryStage
                     && (r.injection_id.is_none() || r.execution == ExecutionDisposition::Unresolved)
@@ -363,10 +363,10 @@ impl RuntimeRecoveryEvidence {
                     &p.completed_at,
                     &p.source_issue,
                 ] {
-                    validate_text("실행 완료", value)?;
+                    validate_text("runtime execution completion", value)?;
                 }
                 if let Some(id) = &p.followup_pre_id {
-                    validate_text("후속 Pre", id)?;
+                    validate_text("followup Pre", id)?;
                 }
                 if uuid::Uuid::parse_str(&p.child_session_id).is_err() {
                     return Err(Error::InvalidEncoding);
@@ -508,7 +508,7 @@ impl RuntimeRecoveryEvidence {
                 child_turn_id: r.string()?,
                 child_agent_id: r.string()?,
                 agent_type: match read_option(&mut r)? {
-                    Some(value) => ProvenanceRef::known("에이전트 유형", value)?,
+                    Some(value) => ProvenanceRef::known("agent type", value)?,
                     None => ProvenanceRef::Unavailable,
                 },
                 final_hash: r.digest()?,

@@ -152,6 +152,10 @@ pub enum JudgmentKind {
     RetryCorrection,
     /// Stage 8 verification was accepted for report generation.
     AcceptedForReport,
+    /// A valid Stage 8 FAIL/UNRUN is accepted for truthful reporting, not product completion.
+    AcceptedIncompleteForReport,
+    /// Evidence-bound partial work report; never grants product execution authority.
+    PartialWorkForReport,
     /// Stage 8 needs another test attempt.
     RetryTest,
     /// Stage 9 reporter output was accepted for close operations.
@@ -178,6 +182,8 @@ pub enum JudgmentKind {
     UserTerminated,
     /// A recorded failure prevented completion; no user termination was manufactured.
     FailureTerminated,
+    /// Reviewed Ody operational failure, including a failed waiting boundary (tag 34).
+    OperationalFailureTerminated,
     /// Stage 8 failed or could not run and requires a new Stage 7 correction attempt.
     VerificationCorrectionRequired,
     /// A reviewed Stage 8 result requires a revised plan and fresh Stage 3 user approval.
@@ -187,10 +193,22 @@ pub enum JudgmentKind {
 }
 
 impl JudgmentKind {
+    /// Identifies a reviewed Stage 8 reporting boundary; its matrix determines product success.
+    #[must_use]
+    pub const fn is_report_acceptance(self) -> bool {
+        matches!(self, Self::AcceptedForReport | Self::AcceptedIncompleteForReport)
+    }
+
+    /// Identifies a report cutoff; partial work is not acceptance of a Stage8 matrix.
+    #[must_use]
+    pub const fn is_reporting_basis(self) -> bool {
+        self.is_report_acceptance() || matches!(self, Self::PartialWorkForReport)
+    }
+
     /// A terminal barrier preserves pending work without accepting a delegated result.
     #[must_use]
     pub const fn is_termination(self) -> bool {
-        matches!(self, Self::UserTerminated | Self::FailureTerminated)
+        matches!(self, Self::UserTerminated | Self::FailureTerminated | Self::OperationalFailureTerminated)
     }
 }
 
@@ -325,6 +343,19 @@ impl CycleState {
     /// Returns an error for blank rationale, an inactive state, an illegal judgment/decision pair,
     /// or an attempt-sequence overflow.
     pub fn apply_judgment(
+        self,
+        kind: JudgmentKind,
+        rationale: impl Into<String>,
+        next: NextDecision,
+    ) -> Result<StateTransition, TransitionError> {
+        let transition = self.replay_judgment(kind, rationale, next)?;
+        validate_forward_decision(self.attempt().map(|a| a.stage()), next)?;
+        Ok(transition)
+    }
+
+    // Stored actions retain their original semantics. New writes must separately pass
+    // validate_forward_decision, including writes assembled from a decoded old action.
+    pub(crate) fn replay_judgment(
         self,
         kind: JudgmentKind,
         rationale: impl Into<String>,
@@ -508,6 +539,19 @@ impl CycleState {
         Ok(transition)
     }
 
+    /// Closes a reviewed operational failure. Only the dedicated evidence service may persist it.
+    /// # Errors
+    /// Rejects terminal/handoff states and blank rationale; normal waits require separate proof.
+    pub fn close_operational_failure(self, rationale: impl Into<String>) -> Result<StateTransition, TransitionError> {
+        if !matches!(self.view, CycleStateView::Active(_) | CycleStateView::Waiting { .. }
+            | CycleStateView::Blocked(_) | CycleStateView::ReportCloseOperations(_)) {
+            return Err(TransitionError::StateDoesNotAcceptJudgment);
+        }
+        let mut transition = self.close_user_requested(rationale)?;
+        transition.judgment.kind = JudgmentKind::OperationalFailureTerminated;
+        Ok(transition)
+    }
+
     /// Rehydrates the one historical Stage 8 `Failed / RemainBlocked` action.
     ///
     /// This crate-only boundary exists solely for persisted-action replay. New judgments must use
@@ -558,11 +602,35 @@ impl CycleState {
     }
 }
 
+/// New progress never enters an earlier stage; observations and historical replay are separate.
+/// This pure policy does not grant authority for any otherwise invalid transition.
+pub fn validate_forward_decision(
+    current: Option<CanonicalStage>,
+    next: NextDecision,
+) -> Result<(), TransitionError> {
+    let target = match next {
+        NextDecision::Enter(stage) | NextDecision::Wait { resume_at: stage, .. } => Some(stage),
+        _ => None,
+    };
+    if let Some(target) = target {
+        if current.is_none_or(|stage| target.number() < stage.number()) {
+            return Err(TransitionError::InvalidJudgmentDecision);
+        }
+    }
+    Ok(())
+}
+
 fn transition_from_active(
     attempt: StageAttempt,
     kind: JudgmentKind,
     next: NextDecision,
 ) -> Result<CycleState, TransitionError> {
+    if kind == JudgmentKind::PartialWorkForReport {
+        return if attempt.stage().number() <= 7
+            && next == NextDecision::Enter(CanonicalStage::ReportClose) {
+            enter_immediate(attempt, CanonicalStage::ReportClose)
+        } else { Err(TransitionError::InvalidJudgmentDecision) };
+    }
     if kind == JudgmentKind::StageTransitionReviewed {
         return reviewed_stage_transition(attempt, next);
     }
@@ -725,7 +793,7 @@ fn transition_from_delegated_stage(
         ) => enter_immediate(attempt, CanonicalStage::Verification),
         (
             CanonicalStage::Verification,
-            JudgmentKind::AcceptedForReport,
+            JudgmentKind::AcceptedForReport | JudgmentKind::AcceptedIncompleteForReport,
             NextDecision::Enter(CanonicalStage::ReportClose),
         ) => enter_immediate(attempt, CanonicalStage::ReportClose),
         (
@@ -911,20 +979,20 @@ pub enum TransitionError {
 impl fmt::Display for TransitionError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let message = match self {
-            Self::BlankRationale => "오케스트라 판단 근거는 비어 있을 수 없습니다",
+            Self::BlankRationale => "orchestra judgment rationale must not be blank",
             Self::StateDoesNotAcceptJudgment => {
-                "현재 싸이클 상태는 추가 판단을 받지 않습니다"
+                "the current cycle state does not accept another judgment"
             }
             Self::StateDoesNotAcceptWaitResume => {
-                "현재 싸이클 상태는 대기 재개 주장을 받지 않습니다"
+                "the current cycle state does not accept a wait-resume claim"
             }
             Self::WaitReasonMismatch => {
-                "충족된 대기 사유가 기록된 대기와 다릅니다"
+                "the satisfied wait reason does not match the recorded wait"
             }
             Self::InvalidJudgmentDecision => {
-                "오케스트라 판단과 다음 결정이 현재 상태에서 허용되지 않습니다"
+                "the orchestra judgment and next decision are illegal for the current state"
             }
-            Self::AttemptSequenceOverflow => "단계 시도 순번 범위를 초과했습니다",
+            Self::AttemptSequenceOverflow => "stage-attempt sequence overflowed",
         };
         formatter.write_str(message)
     }

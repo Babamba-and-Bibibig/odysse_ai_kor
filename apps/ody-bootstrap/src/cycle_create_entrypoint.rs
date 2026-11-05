@@ -15,7 +15,7 @@ pub(crate) fn prepare_empty_cycle(repository_root: &Path, cycle_id: &str) -> Cli
     let database_path = ensure_cycle_database(repository_root, cycle_id)?;
     let snapshot = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(&database_path, cycle_id)?;
     if !snapshot.records().is_empty() {
-        return Err("싸이클 생성은 준비된 빈 정식 데이터베이스만 허용합니다".into());
+        return Err("cycle create only accepts an empty prepared canonical database".into());
     }
     Ok(database_path)
 }
@@ -30,7 +30,7 @@ fn ensure_cycle_database(repository_root: &Path, cycle_id: &str) -> CliResult<Pa
     let database_path = cycle_directory.join("canonical.sqlite3");
     match fs::symlink_metadata(&database_path) {
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
-            return Err("정식 데이터베이스 경로는 없거나 일반 파일 하나여야 합니다".into());
+            return Err("canonical database path must be absent or one plain file".into());
         }
         Ok(_) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -45,7 +45,7 @@ fn ensure_cycle_database(repository_root: &Path, cycle_id: &str) -> CliResult<Pa
 fn ensure_plain_directory(path: &Path) -> CliResult<()> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
-            Err(format!("싸이클 상태 경로는 일반 디렉터리 하나여야 합니다: {}", path.display()).into())
+            Err(format!("cycle state path must be one plain directory: {}", path.display()).into())
         }
         Ok(_) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -70,7 +70,7 @@ fn validate_cycle_id(value: &str) -> CliResult<()> {
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
     {
-        return Err("싸이클 식별 정보는 비어 있지 않고 경로에 안전해야 합니다".into());
+        return Err("cycle identity must be non-blank and path-safe".into());
     }
     Ok(())
 }

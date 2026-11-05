@@ -94,7 +94,7 @@ fn decode_browser_mode(code: u8) -> Result<PresentationBrowserMode, ReportPresen
 
 fn put_u32(output: &mut Vec<u8>, value: usize) {
     output.extend_from_slice(
-        &u32::try_from(value).expect("표시 본문 길이는 u32 범위여야 합니다").to_be_bytes(),
+        &u32::try_from(value).expect("presentation payload length must fit u32").to_be_bytes(),
     );
 }
 

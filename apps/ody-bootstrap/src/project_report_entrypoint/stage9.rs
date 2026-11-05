@@ -108,7 +108,7 @@ pub(super) fn prepare_reporter_handoff(
             "xavi.stage9-reporter-evidence.v5", serde_json::to_string(&packet)?)?
     } else { reporter_input };
     if reporter_input.reporter_contract_version() != reporter_contract_version {
-        return Err("확정된 Stage 9 보고 담당 입력이 요청한 계약 버전을 변경했습니다".into());
+        return Err("frozen Stage 9 reporter input changed the requested contract version".into());
     }
     materialize_reporter_handoff(
         bootstrap_root,
@@ -132,11 +132,19 @@ fn materialize_reporter_handoff(
     let cycles_root = require_plain_directory(&ody_root.join("cycles"))?;
     let cycle_root = require_plain_directory(&cycles_root.join(triggering_cycle_id))?;
     if cycle_root.parent() != Some(cycles_root.as_path()) {
-        return Err("Stage 9 보고 담당 입력 디렉터리가 정식 싸이클의 직속 하위 경로가 아닙니다".into());
+        return Err("Stage 9 reporter input directory is not a canonical direct cycle child".into());
     }
 
     let contents = format!(
-        "# Ody Stage 9 보고 담당 입력\n\n`XAVI_STAGE9_REPORTER_INPUT_FILE_V1`\n\nStage 9 보고 담당 반환을 작성하기 전에 이 파일을 처음부터 끝까지 읽으세요. 아래의 정확히 한정된 Stage 1부터 Stage 8까지의 근거 JSON만 사용하세요. 이 파일을 수정하거나 포함되지 않은 근거를 추정하지 마세요.\n\n## 정확히 한정된 근거 JSON\n\n<!-- XAVI_STAGE9_REPORTER_JSON_BEGIN -->\n{}\n<!-- XAVI_STAGE9_REPORTER_JSON_END -->\n",
+        "# Ody Stage 9 Reporter Input\n\n\
+         `XAVI_STAGE9_REPORTER_INPUT_FILE_V1`\n\n\
+         Read this file from beginning to end before producing the Stage 9 reporter return. \
+         Use only the exact bounded Stage 1 through Stage 8 evidence JSON below. Do not modify \
+         this file or infer evidence that it does not contain.\n\n\
+         ## Exact bounded evidence JSON\n\n\
+         <!-- XAVI_STAGE9_REPORTER_JSON_BEGIN -->\n\
+         {}\n\
+         <!-- XAVI_STAGE9_REPORTER_JSON_END -->\n",
         reporter_input.serialized_handoff(),
     );
     let contents = contents.into_bytes();
@@ -165,10 +173,10 @@ fn materialize_reporter_handoff(
 
         let temp_metadata = temp_file.metadata()?;
         if !temp_metadata.file_type().is_file() {
-            return Err("Stage 9 보고 담당 입력의 임시 인계가 일반 파일이 아닙니다".into());
+            return Err("Stage 9 reporter input temporary handoff is not a regular file".into());
         }
         let expected_byte_length = u64::try_from(contents.len())
-            .map_err(|_| "Stage 9 보고 담당 입력의 바이트 길이가 지원 범위를 초과합니다")?;
+            .map_err(|_| "Stage 9 reporter input byte length exceeds the supported range")?;
         temp_file.seek(SeekFrom::Start(0))?;
         let mut temp_readback = Vec::new();
         temp_file.read_to_end(&mut temp_readback)?;
@@ -177,7 +185,7 @@ fn materialize_reporter_handoff(
             || Sha256Digest::of_payload(&temp_readback) != content_sha256
         {
             return Err(
-                "Stage 9 보고 담당 입력 재조회가 임시 인계와 다릅니다".into()
+                "Stage 9 reporter input exact readback differs from its temporary handoff".into()
             );
         }
 
@@ -185,7 +193,7 @@ fn materialize_reporter_handoff(
         if temp_path_metadata.file_type().is_symlink() || !temp_path_metadata.file_type().is_file()
         {
             return Err(
-                "Stage 9 보고 담당 입력의 임시 인계는 심볼릭 링크가 아닌 일반 파일 하나여야 합니다"
+                "Stage 9 reporter input temporary handoff must be one regular non-symlink file"
                     .into(),
             );
         }
@@ -194,7 +202,7 @@ fn materialize_reporter_handoff(
             || canonical_temp_path.file_name() != temp_path.file_name()
         {
             return Err(
-                "Stage 9 보고 담당 입력의 임시 인계가 정식 싸이클의 직속 하위 경로가 아닙니다"
+                "Stage 9 reporter input temporary handoff is not the canonical direct cycle child"
                     .into(),
             );
         }
@@ -207,24 +215,24 @@ fn materialize_reporter_handoff(
 
         let metadata = fs::symlink_metadata(&handoff_path)?;
         if metadata.file_type().is_symlink() || !metadata.file_type().is_file() {
-            return Err("Stage 9 보고 담당 입력은 심볼릭 링크가 아닌 일반 파일 하나여야 합니다".into());
+            return Err("Stage 9 reporter input must be one regular non-symlink file".into());
         }
         let canonical_handoff_path = fs::canonicalize(&handoff_path)?;
         if canonical_handoff_path.parent() != Some(cycle_root.as_path())
             || canonical_handoff_path.file_name().and_then(|value| value.to_str())
                 != Some(file_name.as_str())
         {
-            return Err("Stage 9 보고 담당 입력이 정식 싸이클의 직속 하위 경로가 아닙니다".into());
+            return Err("Stage 9 reporter input is not the canonical direct cycle child".into());
         }
         let readback = fs::read(&canonical_handoff_path)?;
         let readback_byte_length = u64::try_from(readback.len())
-            .map_err(|_| "Stage 9 보고 담당 입력의 바이트 길이가 지원 범위를 초과합니다")?;
+            .map_err(|_| "Stage 9 reporter input byte length exceeds the supported range")?;
         if readback != contents
             || readback_byte_length != metadata.len()
             || Sha256Digest::of_payload(&readback) != content_sha256
         {
             return Err(
-                "Stage 9 보고 담당 입력 재조회가 파일 인계와 다릅니다".into()
+                "Stage 9 reporter input exact readback differs from its file handoff".into()
             );
         }
         Ok((canonical_handoff_path, readback_byte_length))
@@ -234,7 +242,7 @@ fn materialize_reporter_handoff(
     let (canonical_handoff_path, readback_byte_length) = publish_result?;
 
     let handoff_path_text =
-        canonical_handoff_path.to_str().ok_or("Stage 9 보고 담당 입력 경로가 올바른 UTF-8이 아닙니다")?;
+        canonical_handoff_path.to_str().ok_or("Stage 9 reporter input path is not valid UTF-8")?;
     let reporter_contract_version = reporter_input.reporter_contract_version();
     let version_wire_value = match reporter_contract_version {
         Stage9ReporterContractVersion::V1 => "v1",
@@ -242,8 +250,11 @@ fn materialize_reporter_handoff(
         Stage9ReporterContractVersion::V3 => "v3",
         Stage9ReporterContractVersion::V4 => "v4",
         Stage9ReporterContractVersion::V5 => "v5",
+        Stage9ReporterContractVersion::V6 => "v6",
+        Stage9ReporterContractVersion::V7 => "v7",
     };
     let format_identifier = reporter_input.format_identifier();
+    let cutoff_field = reporter_contract_version.cutoff_field();
     let stage_work_input = format!(
         "XAVI_STAGE9_REPORTER_FILE_HANDOFF_V1\n\
          ROLE_STARTER_PATH\tody_doc/sub_agent/report/starter.md\n\
@@ -254,8 +265,8 @@ fn materialize_reporter_handoff(
          REPORTER_INPUT_FILE_BYTE_LENGTH\t{}\n\
          LOGICAL_CYCLE_ID\t{triggering_cycle_id}\n\
          STAGE9_ATTEMPT_SEQUENCE\t{}\n\
-         ACCEPTED_STAGE8_CUTOFF_PREFIX_SHA256\t{}\n\
-         REQUIRED_ACTION\t역할 시작 지침과 보고 담당 입력 파일을 빠짐없이 읽으세요. 버전·형식·경로·SHA-256·바이트 길이·싸이클·시도·기준점이 다르면 보고하지 말고 중단하세요.\n",
+         {cutoff_field}\t{}\n\
+         REQUIRED_ACTION\tRead the role starter and reporter input file completely; stop without reporting if version, format, path, SHA-256, byte length, cycle, attempt, or cutoff differs.\n",
         readback_byte_length,
         attempt_sequence.get(),
         canonical_cutoff.prefix_digest(),
@@ -283,6 +294,8 @@ fn validate_prepared_reporter_handoff(
         Stage9ReporterContractVersion::V3 => "v3",
         Stage9ReporterContractVersion::V4 => "v4",
         Stage9ReporterContractVersion::V5 => "v5",
+        Stage9ReporterContractVersion::V6 => "v6",
+        Stage9ReporterContractVersion::V7 => "v7",
     };
     let version_values = stage_work_input
         .lines()
@@ -298,7 +311,7 @@ fn validate_prepared_reporter_handoff(
         || format_values.first().copied() != Some(format_identifier)
     {
         return Err(
-            "준비된 Stage 9 보고 담당 요청이 확정된 버전 연결과 다릅니다".into()
+            "prepared Stage 9 reporter request differs from its frozen version binding".into()
         );
     }
     Ok(())
@@ -308,7 +321,7 @@ fn require_plain_directory(path: &Path) -> Stage9Result<PathBuf> {
     let metadata = fs::symlink_metadata(path)?;
     if metadata.file_type().is_symlink() || !metadata.file_type().is_dir() {
         return Err(format!(
-            "Stage 9 보고 담당 입력의 상위 경로가 일반 디렉터리가 아닙니다: {}",
+            "Stage 9 reporter input parent is not a plain directory: {}",
             path.display()
         )
         .into());
@@ -316,7 +329,7 @@ fn require_plain_directory(path: &Path) -> Stage9Result<PathBuf> {
     let canonical = fs::canonicalize(path)?;
     if canonical != path {
         return Err(
-            format!("Stage 9 보고 담당 입력의 상위 경로가 정식 경로가 아닙니다: {}", path.display()).into()
+            format!("Stage 9 reporter input parent is not canonical: {}", path.display()).into()
         );
     }
     Ok(canonical)
@@ -333,7 +346,7 @@ fn require_safe_cycle_component(value: &str) -> Stage9Result<()> {
         || !matches!(components.next(), Some(Component::Normal(component)) if component.to_str() == Some(value))
         || components.next().is_some()
     {
-        return Err("Stage 9 보고 담당 싸이클 식별 정보가 안전한 단일 경로 요소가 아닙니다".into());
+        return Err("Stage 9 reporter cycle identity is not one safe path component".into());
     }
     Ok(())
 }
@@ -386,7 +399,7 @@ pub(super) fn prepare(
     let published = store.prepare(&publication_id, &bundle)?;
     let artifact_set = artifact_set(&published);
     if published.publication_id() != Some(publication_id.as_str()) {
-        return Err("준비된 Stage 9 게시본 식별 정보가 정확한 수신과 다릅니다".into());
+        return Err("prepared Stage 9 publication identity differs from its exact receipt".into());
     }
     Ok(PreparedStage9Publication { published, input_snapshot_hash, artifact_set })
 }
@@ -419,7 +432,7 @@ pub(super) fn recover_inputs(
             || snapshot.report_close_anchor() != &canonical_cutoff
         {
             return Err(
-                "저장된 Stage 9 게시본 상태가 요청한 싸이클 또는 기준점과 다릅니다".into(),
+                "stored Stage 9 publication snapshot differs from requested cycle or cutoff".into(),
             );
         }
         if snapshot.input_snapshot_hash() != binding.input_snapshot_hash()
@@ -427,7 +440,7 @@ pub(super) fn recover_inputs(
             || snapshot.artifact_set().asset_version() != binding.asset_version()
             || snapshot.inputs() != inputs
         {
-            return Err("저장된 Stage 9 게시본 상태가 정식 연결과 다릅니다".into());
+            return Err("stored Stage 9 publication snapshot differs from canonical binding".into());
         }
         return Ok(inputs);
     }
@@ -436,7 +449,7 @@ pub(super) fn recover_inputs(
         || lifecycle.derive_stage9_publication_id(&inputs, binding.asset_version())?
             != binding.publication_id()
     {
-        return Err("복구된 Stage 9 입력 집합이 정식 게시본 연결과 다릅니다".into());
+        return Err("recovered Stage 9 input set differs from canonical publication binding".into());
     }
     Ok(inputs)
 }
@@ -455,10 +468,10 @@ pub(super) fn open_existing(
     )?;
     let binding = report
         .publication()
-        .ok_or("Stage 9 보고 마감에 내용 기반 게시본 연결이 없습니다")?;
+        .ok_or("Stage 9 report close lacks its content-addressed publication binding")?;
     let stored = artifact_set(&published);
     if stored.aggregate_digest() != binding.artifact_set_hash() {
-        return Err("기존 Stage 9 산출물 집합이 정식 연결과 다릅니다".into());
+        return Err("existing Stage 9 artifact set differs from canonical binding".into());
     }
     Ok(published)
 }
@@ -469,7 +482,7 @@ pub(super) fn canonical_publication_open_request(
 ) -> Stage9Result<CanonicalPublicationOpenRequest> {
     let binding = report
         .publication()
-        .ok_or("Stage 9 보고 마감에 내용 기반 게시본 연결이 없습니다")?;
+        .ok_or("Stage 9 report close lacks its content-addressed publication binding")?;
     let publication_id = ProjectReportPublicationId::parse(binding.publication_id())?;
     let expected = expectations(report, binding.asset_version())?;
     let report_root = report_root_from_artifacts(
@@ -489,11 +502,11 @@ pub(super) fn historical_publication_open_request(
 ) -> Stage9Result<CanonicalPublicationOpenRequest> {
     let binding = report
         .publication()
-        .ok_or("Stage 9 보고 마감에 내용 기반 게시본 연결이 없습니다")?;
+        .ok_or("Stage 9 report close lacks its content-addressed publication binding")?;
     if binding.artifact_set_hash() != historical_artifact_set.aggregate_digest()
         || binding.asset_version() != historical_artifact_set.asset_version()
     {
-        return Err("과거 Stage 9 산출물 집합이 정식 연결과 다릅니다".into());
+        return Err("historical Stage 9 artifact set differs from canonical binding".into());
     }
     let publication_id = ProjectReportPublicationId::parse(binding.publication_id())?;
     let expected = historical_expectations(report.artifacts(), historical_artifact_set)?;
@@ -517,33 +530,33 @@ fn report_root_from_artifacts(
         .any(|artifact| artifact.kind() == ReportArtifactKind::ReportDataJson)
     {
         let [artifact] = artifacts else {
-            return Err("Stage 9 데이터 게시본에는 정확한 산출물 위치 하나가 필요합니다".into());
+            return Err("Stage 9 data publication must have one exact artifact location".into());
         };
         if artifact.kind() != ReportArtifactKind::ReportDataJson {
-            return Err("Stage 9 데이터 게시본 산출물 종류가 report.json이 아닙니다".into());
+            return Err("Stage 9 data publication artifact kind is not report.json".into());
         }
         let path = exact_artifact_path(artifact)?;
         let root =
-            path.parent().ok_or("Stage 9 report.json 산출물에 게시본 디렉터리가 없습니다")?;
+            path.parent().ok_or("Stage 9 report.json artifact has no publication directory")?;
         if path != root.join("report.json") {
-            return Err("Stage 9 report.json 산출물이 게시본의 직속 하위 파일이 아닙니다".into());
+            return Err("Stage 9 report.json artifact is not the direct publication child".into());
         }
         root.to_path_buf()
     } else {
         if artifacts.len() != ReportArtifactKind::CURRENT.len() {
-            return Err("기존 Stage 9 게시본에는 정확한 네 파일 집합이 필요합니다".into());
+            return Err("Stage 9 legacy publication must have the exact four-file set".into());
         }
         let index = exact_artifact_path_for_kind(artifacts, ReportArtifactKind::IndexHtml)?;
         let manifest = exact_artifact_path_for_kind(artifacts, ReportArtifactKind::ManifestJson)?;
         let styles = exact_artifact_path_for_kind(artifacts, ReportArtifactKind::StylesCss)?;
         let script = exact_artifact_path_for_kind(artifacts, ReportArtifactKind::AppJs)?;
-        let root = index.parent().ok_or("Stage 9 색인 산출물에 게시본 디렉터리가 없습니다")?;
+        let root = index.parent().ok_or("Stage 9 index artifact has no publication directory")?;
         if index != root.join("index.html")
             || manifest != root.join("manifest.json")
             || styles != root.join("assets/styles.css")
             || script != root.join("assets/app.js")
         {
-            return Err("기존 Stage 9 산출물 위치가 정확히 같은 배치를 공유하지 않습니다".into());
+            return Err("Stage 9 legacy artifact locations do not share one exact layout".into());
         }
         root.to_path_buf()
     };
@@ -551,15 +564,15 @@ fn report_root_from_artifacts(
     if publication_root.file_name().and_then(|value| value.to_str())
         != Some(publication_id.as_str())
     {
-        return Err("Stage 9 산출물 게시본 디렉터리가 연결과 다릅니다".into());
+        return Err("Stage 9 artifact publication directory differs from its binding".into());
     }
     let publications_root =
-        publication_root.parent().ok_or("Stage 9 게시본에 publications 디렉터리가 없습니다")?;
+        publication_root.parent().ok_or("Stage 9 publication has no publications directory")?;
     if publications_root.file_name().and_then(|value| value.to_str()) != Some("publications") {
-        return Err("Stage 9 게시본이 publications의 직속 하위 경로가 아닙니다".into());
+        return Err("Stage 9 publication is not a direct publications child".into());
     }
     let report_root =
-        publications_root.parent().ok_or("Stage 9 게시본에 보고서 루트가 없습니다")?.to_path_buf();
+        publications_root.parent().ok_or("Stage 9 publication has no report root")?.to_path_buf();
     require_matching_automatic_cycle(bootstrap_root, &report_root, triggering_cycle_id)?;
     Ok(report_root)
 }
@@ -571,9 +584,9 @@ fn exact_artifact_path_for_kind(
     let mut matching = artifacts.iter().filter(|artifact| artifact.kind() == kind);
     let artifact = matching
         .next()
-        .ok_or_else(|| format!("Stage 9 게시본에 {kind:?} 산출물 하나가 없습니다"))?;
+        .ok_or_else(|| format!("Stage 9 publication lacks one {kind:?} artifact"))?;
     if matching.next().is_some() {
-        return Err(format!("Stage 9 게시본에 {kind:?} 산출물이 중복됐습니다").into());
+        return Err(format!("Stage 9 publication contains duplicate {kind:?} artifacts").into());
     }
     exact_artifact_path(artifact)
 }
@@ -585,7 +598,7 @@ fn exact_artifact_path(artifact: &ReportArtifactEvidence) -> Stage9Result<PathBu
             .components()
             .any(|component| matches!(component, Component::CurDir | Component::ParentDir))
     {
-        return Err("Stage 9 산출물 위치가 정규화된 절대 경로 하나가 아닙니다".into());
+        return Err("Stage 9 artifact location is not one absolute normalized path".into());
     }
     Ok(path)
 }
@@ -607,13 +620,13 @@ fn require_matching_automatic_cycle(
         Component::Normal(html_report),
     ] = components.as_slice()
     else {
-        return Err("Stage 9 자동 산출물 루트의 세션·싸이클 배치가 올바르지 않습니다".into());
+        return Err("Stage 9 automatic artifact root has an invalid session/cycle layout".into());
     };
     if *cycles != "cycles"
         || *html_report != "html-report"
         || cycle_id.to_str() != Some(triggering_cycle_id)
     {
-        return Err("Stage 9 자동 산출물 루트가 해당 싸이클과 다릅니다".into());
+        return Err("Stage 9 automatic artifact root differs from its triggering cycle".into());
     }
     Ok(())
 }
@@ -627,9 +640,9 @@ pub(super) fn promote_current(
     if let Some(current) = store.load_current_if_present()? {
         let current_id = current
             .publication_id()
-            .ok_or("현재 게시본 포인터가 기존 형식의 보고서를 선택했습니다")?;
+            .ok_or("current publication pointer selected a legacy report")?;
         if !trusted_publication_ids.iter().any(|trusted| trusted == current_id) {
-            return Err("현재 게시본 포인터의 기준이 프로젝트 이력에 없습니다".into());
+            return Err("current publication pointer is not anchored by project history".into());
         }
     }
     store.promote_current(published)?;
@@ -646,7 +659,7 @@ pub(super) fn completion_session_id<'a>(
         .filter(|segment| segment.logical_cycle_id() == triggering_cycle_id)
         .max_by_key(|segment| segment.cycle_segment_sequence())
         .map(|segment| segment.runtime_session_id())
-        .ok_or_else(|| "Stage 9를 발생시킨 싸이클에 프로젝트 이력 세션 구간이 없습니다".into())
+        .ok_or_else(|| "triggering Stage 9 cycle has no Project History session segment".into())
 }
 
 pub(super) fn artifact_set(published: &PublishedProjectReport) -> Stage9ArtifactSetV1 {
@@ -672,11 +685,11 @@ fn expectations(
             || data.published_hash() != Some(data.built_hash())
             || data.readback_hash() != Some(data.built_hash())
         {
-            return Err("Stage 9 보고 데이터에 정확한 단일 산출물 재조회가 없습니다".into());
+            return Err("Stage 9 report data lacks exact single-artifact readback".into());
         }
         let frontend = ProjectDevelopmentReportRenderer::fixed_frontend().identity();
         if frontend.asset_version() != asset_version {
-            return Err("Stage 9 고정 화면 버전이 정식 연결과 다릅니다".into());
+            return Err("Stage 9 fixed frontend version differs from canonical binding".into());
         }
         return Ok(ProjectReportFileExpectations::data_only(
             frontend.shell_sha256(),
@@ -691,11 +704,11 @@ fn expectations(
             .artifacts()
             .iter()
             .find(|artifact| artifact.kind() == kind)
-            .ok_or_else(|| format!("Stage 9 보고서에 필수 {kind:?} 산출물이 없습니다"))?;
+            .ok_or_else(|| format!("Stage 9 report lacks required {kind:?} artifact"))?;
         if artifact.published_hash() != Some(artifact.built_hash())
             || artifact.readback_hash() != Some(artifact.built_hash())
         {
-            return Err(format!("Stage 9 {kind:?} 산출물에 정확한 해시 재조회가 없습니다").into());
+            return Err(format!("Stage 9 {kind:?} artifact lacks exact hash readback").into());
         }
         Ok(artifact.built_hash())
     };
@@ -720,12 +733,12 @@ fn historical_expectations(
             || data.readback_hash() != Some(data.built_hash())
         {
             return Err(
-                "과거 Stage 9 보고 데이터에 정확한 단일 산출물 재조회가 없습니다".into()
+                "historical Stage 9 report data lacks exact single-artifact readback".into()
             );
         }
         if data.built_hash() != historical_artifact_set.manifest_sha256() {
             return Err(
-                "과거 Stage 9 보고 데이터가 프로젝트 이력 상태 명세의 항목과 다릅니다"
+                "historical Stage 9 report data differs from project-history snapshot manifest slot"
                     .into(),
             );
         }
@@ -739,28 +752,28 @@ fn historical_expectations(
     }
 
     if artifacts.len() != ReportArtifactKind::CURRENT.len() {
-        return Err("과거의 기존 Stage 9 게시본이 정확한 네 파일 집합이 아닙니다".into());
+        return Err("historical Stage 9 legacy publication is not the exact four-file set".into());
     }
     let exact_snapshot_hash = |kind, snapshot_hash| -> Stage9Result<_> {
         let mut matching = artifacts.iter().filter(|artifact| artifact.kind() == kind);
         let artifact = matching
             .next()
-            .ok_or_else(|| format!("과거 Stage 9 보고서에 필수 {kind:?} 산출물이 없습니다"))?;
+            .ok_or_else(|| format!("historical Stage 9 report lacks required {kind:?} artifact"))?;
         if matching.next().is_some() {
             return Err(
-                format!("과거 Stage 9 보고서에 {kind:?} 산출물이 중복됐습니다").into()
+                format!("historical Stage 9 report contains duplicate {kind:?} artifacts").into()
             );
         }
         if artifact.published_hash() != Some(artifact.built_hash())
             || artifact.readback_hash() != Some(artifact.built_hash())
         {
             return Err(
-                format!("과거 Stage 9 {kind:?} 산출물에 정확한 해시 재조회가 없습니다").into()
+                format!("historical Stage 9 {kind:?} artifact lacks exact hash readback").into()
             );
         }
         if artifact.built_hash() != snapshot_hash {
             return Err(format!(
-                "과거 Stage 9 {kind:?} 산출물이 프로젝트 이력 상태와 다릅니다"
+                "historical Stage 9 {kind:?} artifact differs from project-history snapshot"
             )
             .into());
         }
@@ -795,7 +808,7 @@ fn read_history(
     let reader = ProjectHistoryStoreFactory::new().open_read_only(&history_path)?;
     let project_ids = reader.read_project_ids()?;
     let [project_id] = project_ids.as_slice() else {
-        return Err("Stage 9에는 프로젝트 이력 식별 정보가 정확히 하나여야 합니다".into());
+        return Err("Stage 9 requires exactly one project-history identity".into());
     };
     let lifecycle = reader.read_lifecycle(project_id)?;
     Ok((project_id.clone(), lifecycle))
@@ -811,7 +824,7 @@ fn require_same_history_cutoff(
         || cutoff.event_hash() != lifecycle.head_event_hash()
         || cutoff.state_hash() != lifecycle.head_state_hash()
     {
-        return Err("보고 입력과 현재 프로젝트 이력 기준점이 다릅니다".into());
+        return Err("report input and current project-history cutoff differ".into());
     }
     Ok(())
 }
@@ -823,7 +836,7 @@ fn require_overview_membership(
     triggering_cycle_id: &str,
 ) -> Stage9Result<()> {
     if overview.project_id() != project_id || report.project_id() != project_id {
-        return Err("Stage 9 보고서와 프로젝트 개요가 다른 프로젝트에 속합니다".into());
+        return Err("Stage 9 report and Project Overview belong to different projects".into());
     }
     if report.stage9_boundary().triggering_cycle_id() != triggering_cycle_id
         || !overview
@@ -831,7 +844,7 @@ fn require_overview_membership(
             .iter()
             .any(|cycle| cycle.reference().logical_cycle_id() == triggering_cycle_id)
     {
-        return Err("Stage 9를 발생시킨 싸이클이 프로젝트 개요에 포함되지 않습니다".into());
+        return Err("triggering Stage 9 cycle is absent from Project Overview membership".into());
     }
     Ok(())
 }

@@ -258,7 +258,7 @@ impl PostJudgmentRecoveryEvidence {
         put_string(&mut output, &self.input.predecessor_termination_detail);
         put_bytes(&mut output, &self.input.exact_recovery_checkpoint);
         let change_count = u32::try_from(self.input.out_of_band_workspace_changes.len())
-            .expect("검증된 XPR1 변경 개수는 u32 범위여야 합니다");
+            .expect("validated XPR1 change count must fit u32");
         output.extend_from_slice(&change_count.to_be_bytes());
         for change in &self.input.out_of_band_workspace_changes {
             put_bytes(&mut output, &change.encode());
@@ -494,7 +494,7 @@ fn put_string(output: &mut Vec<u8>, value: &str) {
 
 fn put_bytes(output: &mut Vec<u8>, value: &[u8]) {
     let length =
-        u32::try_from(value.len()).expect("검증된 정식 복구 길이는 u32 범위여야 합니다");
+        u32::try_from(value.len()).expect("validated canonical recovery length must fit u32");
     output.extend_from_slice(&length.to_be_bytes());
     output.extend_from_slice(value);
 }

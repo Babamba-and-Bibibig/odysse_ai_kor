@@ -73,17 +73,17 @@ fn capture_precedes_only_earlier_continuations(
         }
         let prior_id = receipt_id(root.cycle_id, record.source().payload());
         let Some(prior_receipt) = reader.show_cycle_event(root.cycle_id, &prior_id)? else {
-            return Err("정식 계속 진행에 원래 원본 수신이 없습니다".into());
+            return Err("canonical continuation lacks its original raw receipt".into());
         };
         let session = record
             .source()
             .runtime()
             .runtime_session_ref()
             .value()
-            .ok_or("정식 계속 진행에 세션이 없습니다")?;
+            .ok_or("canonical continuation lacks its session")?;
         let (prior_input, _) = receipt_matches(&prior_receipt, root, installation_id, session)?;
         if prior_input.raw() != record.source().payload() {
-            return Err("정식 계속 진행이 원본 수신과 다릅니다".into());
+            return Err("canonical continuation differs from its raw receipt".into());
         }
         if prior_receipt.row_id >= candidate_row_id {
             return Ok(false);
@@ -98,7 +98,7 @@ fn retain(
     installation_id: &str,
     records: &[StoredCanonicalSource],
 ) -> EntryResult<RawEvidenceRecord> {
-    let prompt = input.user_prompt().ok_or("계속 진행에는 실제 UserPromptSubmit이 필요합니다")?;
+    let prompt = input.user_prompt().ok_or("continuation requires actual UserPromptSubmit")?;
     let event_id = receipt_id(root.cycle_id, input.raw());
     let path = Path::new(root.bootstrap_root).join(".xavi/development_trace.sqlite3");
     let old = if path.exists() {
@@ -121,15 +121,15 @@ fn retain(
             || metadata["root_logical_id"] != root.logical_id
         {
             return Err(
-                "계속 진행 수신이 원래 입력 또는 근거와 충돌합니다".into()
+                "continuation receipt conflicts with the original input or provenance".into()
             );
         }
         old.metadata_json_raw.clone()
     } else {
         let capture_authority_source_id = authority_source_id(records)
-            .ok_or("계속 진행 수신에 저장된 권한 세대가 없습니다")?;
+            .ok_or("continuation receipt lacks a durable authority epoch")?;
         let captured_root_record_id =
-            current_root_id(records).ok_or("계속 진행 수신에 현재 정식 루트가 없습니다")?;
+            current_root_id(records).ok_or("continuation receipt lacks a current formal root")?;
         json!({
             "producer":"codex_hook", "source_kind":"user_continuation_receipt",
             "input_hash":hash, "session_id":prompt.session_id(), "turn_id":prompt.turn_id(),
@@ -156,7 +156,7 @@ fn retain(
     )?;
     raw_reader(root)?
         .show_cycle_event(root.cycle_id, &event_id)?
-        .ok_or_else(|| "계속 진행 수신의 재조회 결과가 없습니다".into())
+        .ok_or_else(|| "continuation receipt readback is missing".into())
 }
 
 fn receipt_matches(
@@ -166,11 +166,11 @@ fn receipt_matches(
     session_id: &str,
 ) -> EntryResult<(CodexHookInput, Value)> {
     if row.kind_raw != "UserContinuationReceipt" || row.cycle_id != root.cycle_id {
-        return Err("계속 진행 수신의 종류 또는 싸이클이 다릅니다".into());
+        return Err("continuation receipt kind or cycle differs".into());
     }
     let metadata: Value = serde_json::from_str(&row.metadata_json_raw)?;
     let input = CodexHookInput::parse(row.body.as_bytes())?;
-    let prompt = input.user_prompt().ok_or("수신이 UserPromptSubmit이 아닙니다")?;
+    let prompt = input.user_prompt().ok_or("receipt is not UserPromptSubmit")?;
     if prompt.session_id() != session_id
         || row.user_turn_id.as_deref() != Some(prompt.turn_id())
         || row.event_id != receipt_id(root.cycle_id, input.raw())
@@ -182,7 +182,7 @@ fn receipt_matches(
         || metadata["repository_root"] != root.bootstrap_root
         || metadata["root_logical_id"] != root.logical_id
     {
-        return Err("계속 진행 수신 본문과 메타데이터가 다릅니다".into());
+        return Err("continuation receipt body and metadata differ".into());
     }
     Ok((input, metadata))
 }
@@ -206,7 +206,7 @@ fn attach_one(
 ) -> EntryResult<bool> {
     let session = metadata_session(row)?;
     let (input, metadata) = receipt_matches(row, root, installation_id, &session)?;
-    let prompt = input.user_prompt().ok_or("계속 진행 수신에 입력문이 없습니다")?;
+    let prompt = input.user_prompt().ok_or("continuation receipt lacks prompt")?;
     let _lock = store.try_cycle_control_lock()?;
     let snapshot = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(database, root.cycle_id)?;
     let records = snapshot.records();
@@ -219,7 +219,7 @@ fn attach_one(
         return Ok(false);
     }
     let Some(captured_root_id) = metadata["captured_root_record_id"].as_str() else {
-        return Err("계속 진행 수신에 수집 루트가 없습니다".into());
+        return Err("continuation receipt lacks capture root".into());
     };
     if !capture_precedes_only_earlier_continuations(
         records,
@@ -236,9 +236,9 @@ fn attach_one(
         if existing.source().payload() == input.raw() {
             return Ok(true);
         }
-        return Err("정식 계속 진행 재생이 정확한 원본과 다릅니다".into());
+        return Err("continuation canonical replay differs from its exact raw".into());
     }
-    let head = records.last().ok_or("계속 진행에 정식 이전 기록이 없습니다")?;
+    let head = records.last().ok_or("continuation lacks canonical predecessor")?;
     let source = CanonicalSourceEnvelope::new(
         CanonicalSourceInput {
             record_id: id,
@@ -294,7 +294,7 @@ pub(super) fn attach_pending(
         let id = receipt_id(root.cycle_id, record.source().payload());
         reader
             .show_cycle_event(root.cycle_id, &id)?
-            .ok_or("연결된 계속 진행에 원본 수신이 없습니다")?
+            .ok_or("connected continuation lacks its raw receipt")?
             .row_id
     } else {
         0
@@ -320,7 +320,7 @@ pub(super) fn attach_pending(
                 .runtime()
                 .runtime_session_ref()
                 .value()
-                .ok_or("연결된 계속 진행에 세션이 없습니다")?;
+                .ok_or("connected continuation lacks session")?;
             if continuation.source().record_id() == record.source().record_id() {
                 store.reject_pending_superseded_by_continuation(session, &heads)?;
             }
@@ -355,7 +355,7 @@ pub(super) fn after_post(
 
 fn metadata_session(row: &RawEvidenceRecord) -> EntryResult<String> {
     let metadata: Value = serde_json::from_str(&row.metadata_json_raw)?;
-    Ok(metadata["session_id"].as_str().ok_or("수신에 세션이 없습니다")?.to_owned())
+    Ok(metadata["session_id"].as_str().ok_or("receipt lacks session")?.to_owned())
 }
 
 /// Retains the exact prompt first, then connects it if the current control boundary is settled.
@@ -419,7 +419,7 @@ pub(super) fn observe_in_snapshot(
             .unwrap_or_else(|error| Some(format!("보충 입력 뒤 담당 상태 확인 실패: {error}; 기존 근거와 승인 범위는 유지됩니다")))
             .unwrap_or_default();
         Ok(CodexHookResponse::AddUserPromptContext {
-            context: format!("Ody 보충 입력이 현재 정식 턴에 연결됐습니다. 단계와 기존 승인·담당은 유지되며, 제품 실행은 현재 담당에게만 허용됩니다. 입력 연결은 담당 시작·검사 실행·반환 검토 완료를 뜻하지 않습니다. 저장된 반환과 실행 효과를 먼저 확인하고, 연결 전 상태 스냅샷의 명령을 재사용하지 말고 다음 제어 실행 전에 기존 상태 조회로 최신 head와 argv를 확인하세요.\n{recovery}{withdrawal_guidance}"),
+            context: format!("Ody 보충 입력이 현재 정식 turn에 연결됐습니다. 단계와 기존 승인·담당은 유지되며, 제품 실행은 현재 담당에게만 허용됩니다. 입력 연결은 담당 시작·검사 실행·반환 검토 완료를 뜻하지 않습니다. 저장된 반환과 실행 효과를 먼저 확인하고, 연결 전 snapshot의 명령을 재사용하지 말고 다음 제어 실행 전에 기존 상태 조회로 최신 head와 argv를 확인하세요.\n{recovery}{withdrawal_guidance}"),
         })
     } else {
         Ok(CodexHookResponse::AddUserPromptContext {

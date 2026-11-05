@@ -353,7 +353,7 @@ fn validate_text(field: &'static str, value: &str) -> Result<(), InterruptedHand
 }
 
 fn put_string(output: &mut Vec<u8>, value: &str) {
-    let length = u32::try_from(value.len()).expect("검증된 XIH1 텍스트 길이는 u32 범위여야 합니다");
+    let length = u32::try_from(value.len()).expect("validated XIH1 text length must fit u32");
     output.extend_from_slice(&length.to_be_bytes());
     output.extend_from_slice(value.as_bytes());
 }

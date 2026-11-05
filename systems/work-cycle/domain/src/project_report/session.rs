@@ -26,7 +26,7 @@ impl FormalSessionReport {
         project_sequence.validate()?;
         if project_sequence.is_unavailable() || segments.is_empty() {
             return Err(ProjectReportValidationError::InvalidHierarchy(
-                "정식 세션에는 순번과 하나 이상의 구간이 필요합니다",
+                "formal sessions require a sequence and at least one segment",
             ));
         }
         segments.sort_by(|left, right| {
@@ -49,7 +49,7 @@ impl FormalSessionReport {
                 && !sequences.insert(sequence.get())
             {
                 return Err(ProjectReportValidationError::DuplicateHierarchySequence(
-                    "세션 작업",
+                    "session work",
                     sequence.get(),
                 ));
             }
@@ -57,7 +57,7 @@ impl FormalSessionReport {
             has_first_class |= !legacy;
             if !project_sequence.is_observed() && !legacy {
                 return Err(ProjectReportValidationError::InvalidHierarchy(
-                    "세션과 구간 순번 근거가 다릅니다",
+                    "session and segment sequence provenance differ",
                 ));
             }
             if legacy
@@ -70,13 +70,13 @@ impl FormalSessionReport {
                 .any(SequenceEvidence::is_unavailable)
             {
                 return Err(ProjectReportValidationError::InvalidHierarchy(
-                    "정식 세션에는 순번 있는 기존 형식 범위가 필요합니다",
+                    "formal sessions require sequenced legacy ranges",
                 ));
             }
         }
         if project_sequence.is_observed() && !has_first_class {
             return Err(ProjectReportValidationError::InvalidHierarchy(
-                "관측된 세션에는 정식 구간이 하나 이상 필요합니다",
+                "observed sessions require at least one first-class segment",
             ));
         }
         Ok(Self { session_id, project_sequence, segments })
@@ -129,7 +129,7 @@ impl LegacyReportGroup {
             })
         {
             return Err(ProjectReportValidationError::InvalidHierarchy(
-                "기존 형식 묶음에는 완전히 순번 없는 기존 형식 범위만 필요합니다",
+                "legacy groups require only fully unsequenced legacy ranges",
             ));
         }
         segments.sort_by_key(|segment| segment.input_identity().key());
@@ -138,7 +138,7 @@ impl LegacyReportGroup {
             let identity = segment.input_identity().key();
             if !identities.insert(identity.clone()) {
                 return Err(ProjectReportValidationError::DuplicateHierarchyIdentity(
-                    "기존 형식 범위",
+                    "legacy range",
                     identity,
                 ));
             }

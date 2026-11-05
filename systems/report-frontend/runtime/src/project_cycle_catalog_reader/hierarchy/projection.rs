@@ -48,6 +48,7 @@ struct ReplayedSegmentRecord<'a> {
 enum LocalStage8Acceptance {
     None,
     Passed { attempt: SegmentStageAttemptV1, judgment: ReportEvidenceReference, rationale: String },
+    Incomplete { outcome: Stage8CheckMatrixOutcome, attempt: SegmentStageAttemptV1, judgment: ReportEvidenceReference, rationale: String },
     Unavailable { reason: String, judgment_order: NonZeroU64 },
 }
 
@@ -61,23 +62,23 @@ pub(super) fn segment_result(
     outgoing: Option<(&CycleContinuationProjectionV1, &str)>,
 ) -> CycleCatalogReadResult<SegmentResultV1> {
     if start_order > end_order {
-        return Err(integrity("구간 결과가 기준점 뒤에서 시작합니다"));
+        return Err(integrity("segment result starts after its cutoff"));
     }
     let replayed = replay_segment_records(draft)?;
     let entry_record = replayed
         .iter()
         .find(|item| item.record.order() == start_order)
-        .ok_or_else(|| integrity("구간 결과 진입 행이 정식 재생에 없습니다"))?;
+        .ok_or_else(|| integrity("segment result entry row is absent from canonical replay"))?;
     let cutoff_record = replayed
         .iter()
         .find(|item| item.record.order() == end_order)
-        .ok_or_else(|| integrity("구간 결과 기준점 행이 정식 재생에 없습니다"))?;
+        .ok_or_else(|| integrity("segment result cutoff row is absent from canonical replay"))?;
     let local = replayed
         .iter()
         .filter(|item| item.record.order() >= start_order && item.record.order() <= end_order)
         .collect::<Vec<_>>();
     if local.is_empty() {
-        return Err(integrity("구간 결과에 기준점 내 정식 행이 없습니다"));
+        return Err(integrity("segment result has no cutoff-local canonical rows"));
     }
 
     let entry = project_segment_entry(&replayed, entry_record, incoming)?;
@@ -97,7 +98,7 @@ fn replay_segment_records(
     for record in draft.snapshot.records() {
         let after = record.validate_replay(before).map_err(|error| {
             integrity(format!(
-                "구간 결과를 위해 기록 {:?}를 재생할 수 없습니다: {error}",
+                "record {:?} cannot replay for the segment result: {error}",
                 record.source().record_id()
             ))
         })?;
@@ -111,7 +112,7 @@ fn replay_segment_records(
     }
     if before != draft.snapshot.state() {
         return Err(integrity(
-            "구간 결과 재생이 검증된 정식 상태와 다릅니다",
+            "segment-result replay did not match the validated canonical snapshot",
         ));
     }
     Ok(replayed)
@@ -128,23 +129,23 @@ fn project_segment_entry(
     };
     if continuation.detection_mode() == ContinuationDetectionModeV1::LegacyDetectedOnNextSession {
         return SegmentEntryResultV1::unavailable(
-            "기존 형식 계속 진행으로 정확한 대상 진입의 출처를 증명할 수 없습니다",
+            "legacy continuation cannot prove an exact destination entry origin",
         )
         .map_err(report_model_error);
     }
     let (anchor, destination) = effective_continuation_destination(replayed, continuation)?;
     if anchor.record.order() != entry.record.order() {
-        return Err(integrity("들어오는 계속 진행이 구간 결과 진입 행과 다릅니다"));
+        return Err(integrity("incoming continuation differs from the segment-result entry row"));
     }
     let Some(attempt) = destination_stage_attempt(destination) else {
         return SegmentEntryResultV1::unavailable(
-            "대상 진입 재생에 미종료 단계 시도가 없습니다",
+            "destination entry replay has no nonterminal stage attempt",
         )
         .map_err(report_model_error);
     };
     let Some(origin) = destination_entry_origin(destination) else {
         return SegmentEntryResultV1::unavailable(
-            "대상 진입 전이를 정확히 분류할 수 없습니다",
+            "destination entry transition cannot be classified exactly",
         )
         .map_err(report_model_error);
     };
@@ -162,7 +163,7 @@ fn project_local_stage8_acceptance(
                 item.record.action(),
                 Some(PersistedCycleAction::Judgment(action))
                     if item.record.source().stage() == CanonicalStage::Verification
-                        && action.kind() == JudgmentKind::AcceptedForReport
+                        && action.kind().is_report_acceptance()
                         && action.next() == NextDecision::Enter(CanonicalStage::ReportClose)
             )
         })
@@ -172,14 +173,14 @@ fn project_local_stage8_acceptance(
             && item.record.order() < pair[1].record.order()
             && ody_application::services::stage_transition::is_record(item.record))) {
         return Err(integrity(
-            "기준점 내 한 구간에 채택된 Stage 8 판단이 여러 개 있습니다",
+            "one cutoff-local segment contains multiple accepted Stage 8 judgments",
         ));
     }
     let Some(accepted) = accepted.last().copied() else {
         return Ok(LocalStage8Acceptance::None);
     };
     let Some(PersistedCycleAction::Judgment(action)) = accepted.record.action() else {
-        unreachable!("채택된 Stage 8 선택에는 해당 판단 동작이 필요합니다")
+        unreachable!("accepted Stage 8 selection requires its judgment action")
     };
     let attempt_sequence = action.expected_attempt_sequence();
     let mut attempt_records = Vec::new();
@@ -199,7 +200,7 @@ fn project_local_stage8_acceptance(
         attempt_records.iter().any(|record| delegated_followup::is_return(record));
     if !has_local_injection || !has_local_return {
         return Ok(LocalStage8Acceptance::Unavailable {
-            reason: "채택된 Stage 8 시도에 기준점 내 완전한 주입·반환 쌍이 없습니다"
+            reason: "accepted Stage 8 attempt has no complete cutoff-local injection/return pair"
                 .to_owned(),
             judgment_order: accepted.record.order(),
         });
@@ -207,14 +208,20 @@ fn project_local_stage8_acceptance(
     let matrix = stage8_check_matrix(attempt_sequence, &attempt_records, &attempt_records)?;
     let Some(matrix) = matrix else {
         return Ok(LocalStage8Acceptance::Unavailable {
-            reason: "채택된 Stage 8 시도에 기준점 내 정형 검사표가 없습니다".to_owned(),
+            reason: "accepted Stage 8 attempt has no cutoff-local typed check matrix".to_owned(),
             judgment_order: accepted.record.order(),
         });
     };
+    if !matrix.outcome().accepts_report_judgment(action.kind(), action.next()) {
+        return Err(integrity("Stage 8 report acceptance conflicts with its cutoff-local matrix"));
+    }
     if !matrix.outcome().requirements_satisfied() {
-        return Err(integrity(
-            "AcceptedForReport가 기준점 내 Stage 8 검사표의 비통과 결과와 충돌합니다",
-        ));
+        return Ok(LocalStage8Acceptance::Incomplete {
+            outcome: matrix.outcome(),
+            attempt: SegmentStageAttemptV1::new(action.expected_stage(), action.expected_attempt_sequence()),
+            judgment: super::super::report_reference(accepted.record)?,
+            rationale: action.rationale().to_owned(),
+        });
     }
     Ok(LocalStage8Acceptance::Passed {
         attempt: SegmentStageAttemptV1::new(
@@ -244,7 +251,7 @@ fn project_segment_completions(
         if action.expected_stage() == CanonicalStage::Verification {
             let LocalStage8Acceptance::Passed { attempt, judgment, .. } = stage8 else {
                 return Err(integrity(
-                    "채택된 Stage 8 완료에 정확한 해당 검사표 결과가 없습니다",
+                    "accepted Stage 8 completion lacks its exact local matrix result",
                 ));
             };
             completed.push(CompletedStageAttemptV1::new(*attempt, judgment.clone()));
@@ -273,6 +280,13 @@ fn project_segment_boundary(
     }
 
     match stage8 {
+        LocalStage8Acceptance::Incomplete { outcome, attempt, judgment, rationale }
+            if judgment.record_order() == cutoff.record.order() => {
+                return SegmentBoundaryResultV1::available(
+                    if *outcome == Stage8CheckMatrixOutcome::Fail { SegmentBoundaryKindV1::Failed }
+                    else { SegmentBoundaryKindV1::InProgress },
+                    *attempt, rationale, judgment.clone()).map_err(report_model_error);
+            }
         LocalStage8Acceptance::Passed { attempt, judgment, rationale }
             if judgment.record_order() == cutoff.record.order() =>
         {
@@ -301,7 +315,7 @@ fn project_segment_boundary(
     match cutoff.after.view() {
         CycleStateView::Waiting { attempt, .. } => {
             let (source, reason) = boundary_judgment.map_or(
-                (cutoff.record, "정식 시도가 구간 기준점에서 대기 중입니다"),
+                (cutoff.record, "canonical attempt is waiting at the segment cutoff"),
                 |(item, action)| (item.record, action.rationale()),
             );
             boundary_available(SegmentBoundaryKindV1::Waiting, attempt, reason, source)
@@ -311,7 +325,7 @@ fn project_segment_boundary(
                 (
                     SegmentBoundaryKindV1::Blocked,
                     cutoff.record,
-                    "정식 시도가 구간 기준점에서 계속 차단되어 있습니다",
+                    "canonical attempt remains blocked at the segment cutoff",
                 ),
                 |(item, action)| {
                     (
@@ -329,7 +343,7 @@ fn project_segment_boundary(
         }
         CycleStateView::InterruptHandoffPending(attempt) => {
             let (source, reason) = boundary_judgment.map_or(
-                (cutoff.record, "구간 기준점에서 중단 인계가 계속 대기 중입니다"),
+                (cutoff.record, "interruption handoff remains pending at the segment cutoff"),
                 |(item, action)| (item.record, action.rationale()),
             );
             boundary_available(SegmentBoundaryKindV1::Interrupted, attempt, reason, source)
@@ -337,7 +351,7 @@ fn project_segment_boundary(
         CycleStateView::InterruptedHandoffComplete => {
             let Some((item, action)) = boundary_judgment else {
                 return SegmentBoundaryResultV1::unavailable(
-                    "완료된 중단에 기준점 내 판단 시도가 없습니다",
+                    "completed interruption has no cutoff-local judgment attempt",
                 )
                 .map_err(report_model_error);
             };
@@ -358,7 +372,7 @@ fn project_segment_boundary(
             } else if let Some((item, action)) = boundary_judgment {
                 (item.record, action.rationale())
             } else {
-                (cutoff.record, "구간 기준점에서 정식 작업이 계속 활성 상태입니다")
+                (cutoff.record, "canonical work remains active at the segment cutoff")
             };
             let kind = if matches!(cutoff.after.view(), CycleStateView::Active(_)) {
                 active_segment_boundary_kind(exact_recovery_restart)
@@ -369,7 +383,7 @@ fn project_segment_boundary(
         }
         CycleStateView::FinalClose
             if boundary_judgment
-                .is_some_and(|(_, action)| action.kind() == JudgmentKind::FailureTerminated) =>
+                .is_some_and(|(_, action)| matches!(action.kind(), JudgmentKind::FailureTerminated | JudgmentKind::OperationalFailureTerminated)) =>
         {
             let (item, action) = boundary_judgment.expect("failure terminal judgment was checked");
             SegmentBoundaryResultV1::available(
@@ -384,11 +398,11 @@ fn project_segment_boundary(
             .map_err(report_model_error)
         }
         CycleStateView::FinalClose => SegmentBoundaryResultV1::unavailable(
-            "구간 기준점에 보고 가능한 미종료 단계 시도가 없습니다",
+            "segment cutoff has no nonterminal reportable stage attempt",
         )
         .map_err(report_model_error),
         _ => SegmentBoundaryResultV1::unavailable(
-            "구간 기준점 상태가 지원되는 결과 조회 범위 밖입니다",
+            "segment cutoff state is outside the supported result projection",
         )
         .map_err(report_model_error),
     }
@@ -440,12 +454,12 @@ fn project_cutoff_stage8_correction_failure(
     if injection_count > 1 || return_count > 1 {
         let _ = stage8_check_matrix(attempt_sequence, &attempt_records, &attempt_records)?;
         return Err(integrity(
-            "Stage 8 정정 근거에 정확한 주입·반환 쌍 하나가 보존되지 않았습니다",
+            "Stage 8 correction evidence did not retain one exact injection/return pair",
         ));
     }
     if injection_count != 1 || return_count != 1 {
         return SegmentBoundaryResultV1::unavailable(
-            "Stage 8 정정 판단에 기준점 내 완전한 주입·반환 쌍이 없습니다",
+            "Stage 8 correction judgment has no complete cutoff-local injection/return pair",
         )
         .map(Some)
         .map_err(report_model_error);
@@ -454,7 +468,7 @@ fn project_cutoff_stage8_correction_failure(
     let Some(matrix) = stage8_check_matrix(attempt_sequence, &attempt_records, &attempt_records)?
     else {
         return SegmentBoundaryResultV1::unavailable(
-            "Stage 8 정정 판단에 기준점 내 정형 검사표가 없습니다",
+            "Stage 8 correction judgment has no cutoff-local typed matrix",
         )
         .map(Some)
         .map_err(report_model_error);
@@ -472,7 +486,7 @@ fn stage8_correction_boundary_kind(outcome: Stage8CheckMatrixOutcome) -> CycleCa
         Stage8CheckMatrixOutcome::Fail => Ok(SegmentBoundaryKindV1::Failed),
         Stage8CheckMatrixOutcome::Unrun => Ok(SegmentBoundaryKindV1::InProgress),
         Stage8CheckMatrixOutcome::Pass | Stage8CheckMatrixOutcome::RequiredSetSatisfied => Err(integrity(
-            "Stage 8 정정이 기준점 내 검사표의 충족된 활성 요구사항과 충돌합니다",
+            "Stage 8 correction conflicts with satisfied active requirements in the cutoff-local matrix",
         )),
     }
 }
@@ -490,34 +504,34 @@ fn project_segment_successor(
 ) -> CycleCatalogReadResult<(SegmentSuccessorResultV1, bool)> {
     let Some((continuation, segment_id)) = outgoing else {
         let unavailable = SegmentSuccessorResultV1::unavailable(
-            "이 보고 기준점에 정확한 다음 구간이 표시되지 않습니다",
+            "no exact successor segment is visible at this report cutoff",
         )
         .map_err(report_model_error)?;
         return Ok((unavailable, false));
     };
     if continuation.detection_mode() == ContinuationDetectionModeV1::LegacyDetectedOnNextSession {
         let unavailable = SegmentSuccessorResultV1::unavailable(
-            "기존 형식 계속 진행으로 정확한 다음 시도를 증명할 수 없습니다",
+            "legacy continuation cannot prove an exact successor attempt",
         )
         .map_err(report_model_error)?;
         return Ok((unavailable, false));
     }
     if continuation.destination_segment_id() != segment_id {
         return Err(integrity(
-            "구간 후속 식별 정보가 계속 진행 조회 상태와 다릅니다",
+            "segment successor identity differs from its continuation projection",
         ));
     }
     let (anchor, destination) = effective_continuation_destination(replayed, continuation)?;
     let Some(attempt) = destination_stage_attempt(destination) else {
         let unavailable = SegmentSuccessorResultV1::unavailable(
-            "후속 대상 재생에 미종료 단계 시도가 없습니다",
+            "successor destination replay has no nonterminal stage attempt",
         )
         .map_err(report_model_error)?;
         return Ok((unavailable, false));
     };
     let Some(kind) = destination_successor_kind(destination) else {
         let unavailable = SegmentSuccessorResultV1::unavailable(
-            "후속 대상 전이를 정확히 분류할 수 없습니다",
+            "successor destination transition cannot be classified exactly",
         )
         .map_err(report_model_error)?;
         return Ok((unavailable, false));
@@ -538,15 +552,15 @@ fn effective_continuation_destination<'slice, 'record>(
     &'slice ReplayedSegmentRecord<'record>,
 )> {
     let destination_order = NonZeroU64::new(continuation.destination_entry_anchor().cycle_order())
-        .ok_or_else(|| integrity("계속 진행 대상 진입 순번이 0입니다"))?;
+        .ok_or_else(|| integrity("continuation destination entry order is zero"))?;
     let anchor_index = replayed
         .iter()
         .position(|item| item.record.order() == destination_order)
-        .ok_or_else(|| integrity("계속 진행 대상 행이 정식 재생에 없습니다"))?;
+        .ok_or_else(|| integrity("continuation destination row is absent from canonical replay"))?;
     let anchor = &replayed[anchor_index];
     if continuation.destination_entry_anchor().record_id() != anchor.record.source().record_id() {
         return Err(integrity(
-            "계속 진행 대상 진입 식별 정보가 정식 재생과 다릅니다",
+            "continuation destination entry identity differs from canonical replay",
         ));
     }
     let Some(anchor_attempt) = destination_stage_attempt(anchor) else {
@@ -564,7 +578,7 @@ fn effective_continuation_destination<'slice, 'record>(
         .before
         .attempt()
         .map(|attempt| SegmentStageAttemptV1::new(attempt.stage(), attempt.sequence()))
-        .ok_or_else(|| integrity("직접 복구 재시도에 재생 전 시도가 없습니다"))?;
+        .ok_or_else(|| integrity("direct recovery retry has no replay-before attempt"))?;
     validate_continuation_progress(continuation, retry_before)?;
     Ok((anchor, candidate))
 }
@@ -608,7 +622,7 @@ fn source_stage_attempt(
     let sequence = attempt_sequence_from_replay(item)?;
     Ok(SegmentStageAttemptV1::new(
         item.record.source().stage(),
-        NonZeroU64::new(sequence).ok_or_else(|| integrity("구간 진입 시도가 0입니다"))?,
+        NonZeroU64::new(sequence).ok_or_else(|| integrity("segment entry attempt is zero"))?,
     ))
 }
 
@@ -677,7 +691,7 @@ fn validate_continuation_progress(
         || progress.attempt() != attempt.attempt_sequence().get()
     {
         return Err(integrity(
-            "계속 진행 상태가 대상 이전 기록의 단계 시도와 다릅니다",
+            "continuation progress differs from its destination-prefix stage attempt",
         ));
     }
     Ok(())
@@ -803,7 +817,7 @@ impl<'a> AttemptAuthorityIndex<'a> {
         ranges: &[ProjectionSegmentRange],
     ) -> CycleCatalogReadResult<Self> {
         if ranges.is_empty() {
-            return Err(integrity("시도 권한 색인에는 구간 범위가 하나 이상 필요합니다"));
+            return Err(integrity("attempt authority index requires one or more segment ranges"));
         }
         let mut replay_state = CycleState::start();
         let mut grouped = BTreeMap::<
@@ -813,7 +827,7 @@ impl<'a> AttemptAuthorityIndex<'a> {
         for record in draft.snapshot.records() {
             let next_state = record.validate_replay(replay_state).map_err(|error| {
                 integrity(format!(
-                    "시도 권한 색인을 위해 기록 {:?}를 재생할 수 없습니다: {error}",
+                    "record {:?} cannot replay for the attempt authority index: {error}",
                     record.source().record_id()
                 ))
             })?;
@@ -845,7 +859,7 @@ impl<'a> AttemptAuthorityIndex<'a> {
         }
         if replay_state != draft.snapshot.state() {
             return Err(integrity(
-                "시도 권한 색인 재생이 정식 상태와 다릅니다",
+                "attempt authority index replay did not match the canonical snapshot",
             ));
         }
 
@@ -857,20 +871,20 @@ impl<'a> AttemptAuthorityIndex<'a> {
                 .copied()
                 .find(|record| matches!(record.action(), Some(PersistedCycleAction::Judgment(_))))
                 .or_else(|| full_lineage.last().copied())
-                .ok_or_else(|| integrity("시도 권한 계보가 비어 있습니다"))?;
+                .ok_or_else(|| integrity("attempt authority lineage is empty"))?;
             let owners = memberships
                 .get(authority_record.source().record_id())
-                .ok_or_else(|| integrity("시도 권한 기록에 보고 입력 소유자가 없습니다"))?;
+                .ok_or_else(|| integrity("attempt authority record has no report-input owner"))?;
             let [owner_report_input_key] = owners.as_slice() else {
                 return Err(integrity(
-                    "시도 권한 기록이 보고 입력 조각 0개 또는 여러 개에 속합니다",
+                    "attempt authority record belongs to zero or multiple report-input fragments",
                 ));
             };
             let stage = ReportableStageV1::try_from_code(stage_code).map_err(|_| {
-                integrity("시도 권한 단계가 Stage 1부터 Stage 8까지의 범위 밖입니다")
+                integrity("attempt authority stage is outside Stage 1 through Stage 8")
             })?;
             let attempt_sequence = NonZeroU64::new(attempt_sequence)
-                .ok_or_else(|| integrity("시도 권한 순번이 0입니다"))?;
+                .ok_or_else(|| integrity("attempt authority sequence is zero"))?;
             let authority = AttemptAuthorityV1::new(
                 logical_cycle_id,
                 stage,
@@ -901,7 +915,7 @@ impl<'a> AttemptAuthorityIndex<'a> {
     ) -> CycleCatalogReadResult<&AttemptAuthorityEntry<'a>> {
         self.entries
             .get(&(stage.code(), attempt_sequence.get()))
-            .ok_or_else(|| integrity("공유 권한 색인에 시도가 없습니다"))
+            .ok_or_else(|| integrity("attempt is absent from the shared authority index"))
     }
 
     fn fragment_role(
@@ -916,7 +930,7 @@ impl<'a> AttemptAuthorityIndex<'a> {
         }
         if !entry.authority.lineage_report_input_keys().iter().any(|key| key == report_input_key) {
             return Err(integrity(
-                "시도 권한 계보에 보고 입력 조각이 없습니다",
+                "report-input fragment is absent from attempt authority lineage",
             ));
         }
         AttemptFragmentRoleV1::covered_by(
@@ -995,11 +1009,11 @@ fn validate_exact_agent_return_source(
             && record.source().payload_hash() == source_reference.payload_hash()
     });
     let Some(_) = exact_returns.next() else {
-        return Err(integrity("정형 근거 원문이 정식 AgentReturn으로 연결되지 않습니다"));
+        return Err(integrity("typed evidence source does not resolve to a canonical AgentReturn"));
     };
     if exact_returns.next().is_some() {
         return Err(integrity(
-            "정형 근거 원문이 여러 정식 AgentReturn 기록으로 연결됩니다",
+            "typed evidence source resolves to multiple canonical AgentReturn records",
         ));
     }
     Ok(())
@@ -1052,16 +1066,16 @@ pub(super) fn project_range_versioned(
     let mut disclosures = Vec::new();
     for (stage_code, grouped_attempts) in grouped {
         let stage = ReportableStageV1::try_from_code(stage_code)
-            .map_err(|_| integrity("보고 가능한 단계 코드가 올바르지 않습니다"))?;
+            .map_err(|_| integrity("invalid reportable stage code"))?;
         let mut attempts = Vec::new();
         for (attempt_sequence, records) in grouped_attempts {
             let attempt_sequence = NonZeroU64::new(attempt_sequence)
-                .ok_or_else(|| integrity("시도 순번이 0입니다"))?;
+                .ok_or_else(|| integrity("attempt sequence is zero"))?;
             let canonical_stage = records[0].source().stage();
             let authority_entry = if reporter_contract_version.uses_authority_owner() {
                 Some(
                     authority_index
-                        .ok_or_else(|| integrity("V2 보고 조회 상태에 권한 색인이 없습니다"))?
+                        .ok_or_else(|| integrity("V2 report projection lacks its authority index"))?
                         .entry(stage, attempt_sequence)?,
                 )
             } else {
@@ -1071,7 +1085,7 @@ pub(super) fn project_range_versioned(
                 authority_entry
                     .map(|_| {
                         authority_index
-                            .expect("V2 권한 항목에는 해당 색인이 필요합니다")
+                            .expect("V2 authority entry requires its index")
                             .fragment_role(stage, attempt_sequence, report_input_key)
                     })
                     .transpose()?;
@@ -1129,7 +1143,7 @@ pub(super) fn project_range_versioned(
             if reporter_contract_version.uses_authority_owner() && is_owner {
                 let mut typed = typed_owner_evidence(stage, attempt_sequence, projection_records)?;
                 let authority_entry = authority_entry
-                    .expect("V2 정형 소유자에는 항상 공유 권한 항목 하나가 있습니다");
+                    .expect("a V2 typed owner always has one shared authority entry");
                 if !authority_entry.include_code_change_set {
                     typed.code_change_set = None;
                 }
@@ -1183,20 +1197,20 @@ pub(super) fn stage9_reporter_attempts(
     let mut attempts = Vec::new();
     for (stage_code, grouped_attempts) in grouped {
         let stage = ReportableStageV1::try_from_code(stage_code)
-            .map_err(|_| integrity("보고 가능한 단계 코드가 올바르지 않습니다"))?;
+            .map_err(|_| integrity("invalid reportable stage code"))?;
         if stage == ReportableStageV1::Stage9 {
             return Err(integrity(
-                "보고 담당 이전의 Stage 9 근거 묶음에 Stage 9 근거가 있습니다",
+                "pre-reporter Stage 9 evidence packet contains Stage 9 evidence",
             ));
         }
         for (attempt_sequence, records) in grouped_attempts {
             let attempt_sequence = NonZeroU64::new(attempt_sequence)
-                .ok_or_else(|| integrity("시도 순번이 0입니다"))?;
+                .ok_or_else(|| integrity("attempt sequence is zero"))?;
             let authority_entry = if reporter_contract_version.uses_authority_owner() {
                 Some(
                     authority_index
                         .ok_or_else(|| {
-                            integrity("V2 보고 담당 조회 상태에 권한 색인이 없습니다")
+                            integrity("V2 reporter projection lacks its authority index")
                         })?
                         .entry(stage, attempt_sequence)?,
                 )
@@ -1229,10 +1243,10 @@ pub(super) fn stage9_reporter_attempts(
                             record.source().payload(),
                         )
                         .map_err(|error| {
-                            integrity(format!("위임 지시를 해독할 수 없습니다: {error}"))
+                            integrity(format!("delegated instruction cannot decode: {error}"))
                         })?;
                         String::from_utf8(injection.exact_prompt().to_vec()).map_err(|_| {
-                            integrity("위임 지시의 정확한 지시문이 올바른 UTF-8이 아닙니다")
+                            integrity("delegated instruction exact prompt is not valid UTF-8")
                         })
                     })
                     .transpose()?;
@@ -1303,7 +1317,7 @@ fn group_range(
     end_order: NonZeroU64,
 ) -> CycleCatalogReadResult<GroupedRange<'_>> {
     if start_order > end_order {
-        return Err(integrity("보고 구간이 기준점 뒤에서 시작합니다"));
+        return Err(integrity("report segment starts after its cutoff"));
     }
     let mut replay_state = CycleState::start();
     let mut grouped: BTreeMap<u8, BTreeMap<u64, Vec<&StoredCanonicalSource>>> = BTreeMap::new();
@@ -1315,7 +1329,7 @@ fn group_range(
     for record in draft.snapshot.records() {
         let next_state = record.validate_replay(replay_state).map_err(|error| {
             integrity(format!(
-                "Stage 9 계층을 위해 기록 {:?}를 재생할 수 없습니다: {error}",
+                "record {:?} cannot replay for the Stage 9 hierarchy: {error}",
                 record.source().record_id()
             ))
         })?;
@@ -1325,7 +1339,7 @@ fn group_range(
             .then(|| attempt_sequence(replay_state, next_state, record, draft.snapshot.records()))
             .transpose()?;
         if record.source().stage() == CanonicalStage::Verification {
-            let attempt = attempt.expect("Stage 8 기록에는 항상 시도 순번이 필요합니다");
+            let attempt = attempt.expect("Stage 8 records always request an attempt sequence");
             stage8_lineage.entry(attempt).or_default().push(record);
         }
         if record.order() >= start_order && record.order() <= end_order {
@@ -1341,18 +1355,18 @@ fn group_range(
             && record.source().stage().number() <= CanonicalStage::Verification.number()
         {
             let stage = ReportableStageV1::try_from_code(record.source().stage().number())
-                .map_err(|_| integrity("Stage 1부터 Stage 8까지 중 알 수 없는 값이 나타났습니다"))?;
-            let attempt = attempt.expect("선택된 기록에는 항상 시도 순번이 필요합니다");
+                .map_err(|_| integrity("an unknown Stage 1 through Stage 8 value appeared"))?;
+            let attempt = attempt.expect("selected records always request an attempt sequence");
             grouped.entry(stage.code()).or_default().entry(attempt).or_default().push(record);
             selected.push(record);
         }
         replay_state = next_state;
     }
     if replay_state != draft.snapshot.state() {
-        return Err(integrity("계층 재생이 검증된 정식 상태와 다릅니다"));
+        return Err(integrity("hierarchy replay did not match the validated canonical snapshot"));
     }
     if selected.is_empty() && !(has_start && has_end && report_only) {
-        return Err(integrity("보고 구간에 Stage 1부터 Stage 8까지의 행이 없습니다"));
+        return Err(integrity("report segment contains no Stage 1 through Stage 8 rows"));
     }
     Ok(GroupedRange { grouped, stage8_lineage, selected })
 }
@@ -1412,18 +1426,18 @@ fn typed_owner_evidence(
         .collect::<Vec<_>>();
     if returns.len() > 1 {
         return Err(integrity(
-            "하나의 위임 시도에 주입 또는 반환 기록이 중복됐습니다",
+            "one delegated attempt contains duplicate injection or return records",
         ));
     }
     let Some(injection_record) = selected_injection else {
         if !returns.is_empty() {
-            return Err(integrity("위임 반환에 연관된 주입이 없습니다"));
+            return Err(integrity("delegated return has no correlated injection"));
         }
         return Ok(TypedOwnerEvidence {
             delegated_instruction: Some(
                 DelegatedInstructionAvailabilityV1::unavailable(
                     DevelopmentEvidenceUnavailableOriginV1::Missing,
-                    "위임 주입이 관측되지 않았습니다",
+                    "delegated injection was not observed",
                 )
                 .map_err(report_model_error)?,
             ),
@@ -1437,7 +1451,7 @@ fn typed_owner_evidence(
                 delegated_instruction: Some(
                     DelegatedInstructionAvailabilityV1::unavailable(
                         DevelopmentEvidenceUnavailableOriginV1::Malformed,
-                        "위임 주입을 정확히 해독하지 못했습니다",
+                        "delegated injection could not be decoded exactly",
                     )
                     .map_err(report_model_error)?,
                 ),
@@ -1448,14 +1462,14 @@ fn typed_owner_evidence(
     if injection.attempt().stage().number() != stage.code()
         || injection.attempt().sequence() != attempt_sequence
     {
-        return Err(integrity("위임 주입이 다른 단계 또는 시도에 속합니다"));
+        return Err(integrity("delegated injection belongs to a different stage or attempt"));
     }
     let delegated_instruction = DelegatedInstructionAvailabilityV1::Available(
         DelegatedInstructionV1::new(
             injection.target_role(),
             injection.purpose(),
             injection.work_information(),
-            injection.approved_scope(),
+            injection.approved_scope().ok_or_else(|| integrity("product-stage instruction has no actual approval"))?,
             injection.success_criteria(),
             injection.stop_criteria(),
             super::super::report_reference(injection_record)?,
@@ -1470,13 +1484,13 @@ fn typed_owner_evidence(
     };
     let [return_injection_id, _binding_id] = return_record.source().related_source_record_ids()
     else {
-        return Err(integrity("위임 반환에 정확한 주입과 연결 계보가 없습니다"));
+        return Err(integrity("delegated return lacks exact injection and binding lineage"));
     };
     if return_injection_id != injection_record.source().record_id()
         || return_record.source().stage().number() != stage.code()
     {
         return Err(integrity(
-            "위임 정형 근거 반환이 이 정확한 시도 주입과 연관되지 않습니다",
+            "delegated typed evidence return is not correlated to this exact attempt injection",
         ));
     }
     let source_reference = super::super::report_reference(return_record)?;
@@ -1490,7 +1504,7 @@ fn typed_owner_evidence(
             typed.code_change_set = retain_decoded_typed_evidence(
                 ody_application::services::code_change_evidence::decode_return(
                     &injection, full_lineage, return_record.source().payload(), source_reference),
-                disposition, "저장된 코드 변경")?;
+                disposition, "stored code-change")?;
         }
         ReportableStageV1::Stage6 if injection.declares_stage_review_finding_set_contract() => {
             typed.review_finding_set = retain_decoded_typed_evidence(
@@ -1517,7 +1531,7 @@ fn retain_decoded_typed_evidence<T, E: std::fmt::Display>(
         Ok(value) => Ok(Some(value)),
         Err(_) if disposition == TypedEvidenceDisposition::Retry => Ok(None),
         Err(error) => Err(integrity(format!(
-            "채택된 또는 재시도가 아닌 {family} 근거를 해독할 수 없습니다: {error}"
+            "accepted or non-retry {family} evidence cannot decode: {error}"
         ))),
     }
 }
@@ -1539,7 +1553,7 @@ impl super::FrozenStage9ReporterInput {
         }
         let packet: serde_json::Value =
             serde_json::from_str(self.serialized_handoff()).map_err(|error| {
-                integrity(format!("확정된 V2 보고 담당 입력을 해독할 수 없습니다: {error}"))
+                integrity(format!("frozen V2 reporter input cannot decode: {error}"))
             })?;
         if packet.get("format_identifier").and_then(serde_json::Value::as_str)
             != Some(self.format_identifier())
@@ -1547,17 +1561,17 @@ impl super::FrozenStage9ReporterInput {
                 != Some(draft.cycle_id.as_str())
         {
             return Err(integrity(
-                "확정된 V2 보고 담당 입력이 해당 싸이클 연결과 다릅니다",
+                "frozen V2 reporter input differs from its triggering cycle binding",
             ));
         }
         let attempts = packet
             .get("attempts")
             .and_then(serde_json::Value::as_array)
-            .ok_or_else(|| integrity("확정된 V2 보고 담당 입력에 시도 배열이 없습니다"))?;
+            .ok_or_else(|| integrity("frozen V2 reporter input lacks its attempt array"))?;
         let entries = developer_presentations.into_entries();
         if attempts.is_empty() || attempts.len() != entries.len() {
             return Err(integrity(
-                "채택된 V2 보고 담당 출력 개수가 확정된 시도 개수와 다릅니다",
+                "accepted V2 reporter output differs from its frozen attempt cardinality",
             ));
         }
 
@@ -1586,7 +1600,7 @@ impl super::FrozenStage9ReporterInput {
                     && record.source().kind() == CanonicalSourceKind::UserBoundary
             })
             .ok_or_else(|| {
-                integrity("채택된 V2 보고 담당 연결에 첫 Stage 1 UserBoundary가 없습니다")
+                integrity("accepted V2 reporter chain has no first Stage 1 UserBoundary")
             })?;
         let selected = bound_records
             .iter()
@@ -1600,22 +1614,22 @@ impl super::FrozenStage9ReporterInput {
             .collect::<Vec<_>>();
         let [selected_index] = selected.as_slice() else {
             return Err(integrity(
-                "확정된 V2 보고 담당 입력은 첫 UserBoundary를 정확히 하나의 시도에 연결해야 합니다",
+                "frozen V2 reporter input must bind the first UserBoundary to exactly one attempt",
             ));
         };
         let selected_attempt = &attempts[*selected_index];
         let report_input_key = selected_attempt
             .get("report_input_key")
             .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| integrity("선택된 V2 Stage 1 시도에 보고 입력 키가 없습니다"))?
+            .ok_or_else(|| integrity("selected V2 Stage 1 attempt lacks its report-input key"))?
             .to_owned();
         let sequence = selected_attempt
             .get("attempt_sequence")
             .and_then(serde_json::Value::as_u64)
             .and_then(NonZeroU64::new)
-            .ok_or_else(|| integrity("선택된 V2 Stage 1 시도 순번이 올바르지 않습니다"))?;
+            .ok_or_else(|| integrity("selected V2 Stage 1 attempt sequence is invalid"))?;
         if selected_attempt.get("stage").and_then(serde_json::Value::as_u64) != Some(1) {
-            return Err(integrity("첫 UserBoundary 설명을 Stage 1이 소유하지 않습니다"));
+            return Err(integrity("the first UserBoundary presentation is not owned by Stage 1"));
         }
         let source_evidence = bound_records[*selected_index]
             .iter()
@@ -1630,7 +1644,7 @@ impl super::FrozenStage9ReporterInput {
         let entry = entries
             .into_iter()
             .nth(*selected_index)
-            .expect("검증된 설명 개수에 선택된 항목이 포함됩니다");
+            .expect("validated presentation cardinality contains the selected entry");
         let presentation = bind_developer_presentation_entry(
             ReportableStageV1::Stage1,
             &draft.cycle_id,
@@ -1651,7 +1665,7 @@ impl super::FrozenStage9ReporterInput {
             != 1
         {
             return Err(integrity(
-                "선택된 Stage 1 설명이 첫 UserBoundary를 정확히 한 번 연결하지 않습니다",
+                "selected Stage 1 presentation does not bind the first UserBoundary exactly once",
             ));
         }
         Ok(presentation.one_line_summary_ko().map(str::to_owned))
@@ -1666,7 +1680,7 @@ fn canonical_reportable_attempt_sources<'a>(
     for record in draft.snapshot.records() {
         let next_state = record.validate_replay(replay_state).map_err(|error| {
             integrity(format!(
-                "확정된 V2 원문 연결을 위해 기록 {:?}를 재생할 수 없습니다: {error}",
+                "record {:?} cannot replay for frozen V2 source binding: {error}",
                 record.source().record_id()
             ))
         })?;
@@ -1684,13 +1698,13 @@ fn canonical_reportable_attempt_sources<'a>(
                 )
                 .is_some()
             {
-                return Err(integrity("보고 가능한 정식 원문 식별 정보가 중복됐습니다"));
+                return Err(integrity("canonical reportable source identity is duplicated"));
             }
         }
         replay_state = next_state;
     }
     if replay_state != draft.snapshot.state() {
-        return Err(integrity("확정된 V2 원문 재생이 정식 상태와 다릅니다"));
+        return Err(integrity("frozen V2 source replay did not match the canonical snapshot"));
     }
     Ok(sources)
 }
@@ -1707,22 +1721,22 @@ fn validate_frozen_attempt<'a>(
     let logical_cycle_id = attempt
         .get("logical_cycle_id")
         .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| integrity("확정된 V2 시도에 논리 싸이클이 없습니다"))?;
+        .ok_or_else(|| integrity("frozen V2 attempt lacks its logical cycle"))?;
     let report_input_key = attempt
         .get("report_input_key")
         .and_then(serde_json::Value::as_str)
         .filter(|value| !value.trim().is_empty())
-        .ok_or_else(|| integrity("확정된 V2 시도에 보고 입력 키가 없습니다"))?;
+        .ok_or_else(|| integrity("frozen V2 attempt lacks its report-input key"))?;
     let stage = attempt
         .get("stage")
         .and_then(serde_json::Value::as_u64)
         .filter(|stage| (1..=8).contains(stage))
-        .ok_or_else(|| integrity("확정된 V2 시도의 단계가 올바르지 않습니다"))?;
+        .ok_or_else(|| integrity("frozen V2 attempt stage is invalid"))?;
     let attempt_sequence = attempt
         .get("attempt_sequence")
         .and_then(serde_json::Value::as_u64)
         .filter(|sequence| *sequence != 0)
-        .ok_or_else(|| integrity("확정된 V2 시도의 순번이 올바르지 않습니다"))?;
+        .ok_or_else(|| integrity("frozen V2 attempt sequence is invalid"))?;
     if logical_cycle_id != canonical_cycle_id
         || entry.logical_cycle_id() != logical_cycle_id
         || entry.report_input_key() != report_input_key
@@ -1736,7 +1750,7 @@ fn validate_frozen_attempt<'a>(
         ))
     {
         return Err(integrity(
-            "채택된 V2 설명 키가 확정된 소유 시도와 다릅니다",
+            "accepted V2 presentation key differs from its frozen owner attempt",
         ));
     }
 
@@ -1744,10 +1758,10 @@ fn validate_frozen_attempt<'a>(
         .get("source_record_ids")
         .and_then(serde_json::Value::as_array)
         .filter(|ids| !ids.is_empty())
-        .ok_or_else(|| integrity("확정된 V2 시도에 원문 기록 집합이 없습니다"))?;
+        .ok_or_else(|| integrity("frozen V2 attempt has no source-record set"))?;
     // V4 omits observed source wrappers for delegated stages. The immutable IDs still bind to
     // the validated canonical records below; older inputs and early stages retain exact refs.
-    let compact_sources = matches!(reporter_contract_version, Stage9ReporterContractVersion::V4 | Stage9ReporterContractVersion::V5)
+    let compact_sources = matches!(reporter_contract_version, Stage9ReporterContractVersion::V4 | Stage9ReporterContractVersion::V5 | Stage9ReporterContractVersion::V6 | Stage9ReporterContractVersion::V7)
         && stage >= 4;
     let source_evidence = attempt
         .get("source_evidence")
@@ -1762,20 +1776,20 @@ fn validate_frozen_attempt<'a>(
                 evidence.len() == source_ids.len()
             }
         })
-        .ok_or_else(|| integrity("확정된 V2 원문 근거 개수가 올바르지 않습니다"))?;
+        .ok_or_else(|| integrity("frozen V2 source evidence cardinality is invalid"))?;
     if entry.source_record_ids().len() != source_ids.len() {
         return Err(integrity(
-            "채택된 V2 설명 원문 개수가 확정된 입력과 다릅니다",
+            "accepted V2 presentation source cardinality differs from its frozen input",
         ));
     }
     let mut records = Vec::with_capacity(source_ids.len());
     for (index, source_id) in source_ids.iter().enumerate() {
         let source_id = source_id
             .as_str()
-            .ok_or_else(|| integrity("확정된 V2 원문 기록 식별 정보가 올바르지 않습니다"))?;
+            .ok_or_else(|| integrity("frozen V2 source-record identity is invalid"))?;
         let source = canonical_sources
             .get(source_id)
-            .ok_or_else(|| integrity("확정된 V2 원문 기록 식별 정보가 정식 값이 아닙니다"))?;
+            .ok_or_else(|| integrity("frozen V2 source-record identity is not canonical"))?;
         if entry.source_record_ids()[index].as_str() != source_id
             || !all_source_record_ids.insert(source_id.to_owned())
             || u64::from(source.stage) != stage
@@ -1786,7 +1800,7 @@ fn validate_frozen_attempt<'a>(
                     || !frozen_reference_matches(source_evidence[index].get("reference"), source.record)))
         {
             return Err(integrity(
-                "채택된 V2 설명 원문이 확정된 정식 근거와 다릅니다",
+                "accepted V2 presentation source differs from its canonical frozen evidence",
             ));
         }
         records.push(source.record);
@@ -1798,24 +1812,24 @@ fn validate_frozen_attempt<'a>(
         .copied()
         .find(|record| matches!(record.action(), Some(PersistedCycleAction::Judgment(_))))
         .or_else(|| records.last().copied())
-        .ok_or_else(|| integrity("확정된 V2 권한 계보가 비어 있습니다"))?;
+        .ok_or_else(|| integrity("frozen V2 authority lineage is empty"))?;
     let authority = attempt
         .get("authority")
         .and_then(serde_json::Value::as_object)
-        .ok_or_else(|| integrity("확정된 V2 시도에 권한 소유자가 없습니다"))?;
+        .ok_or_else(|| integrity("frozen V2 attempt has no authority owner"))?;
     let owner = authority.get("owner_report_input_key").and_then(serde_json::Value::as_str);
     let lineage = authority
         .get("lineage_report_input_keys")
         .and_then(serde_json::Value::as_array)
-        .ok_or_else(|| integrity("확정된 V2 권한에 보고 입력 계보가 없습니다"))?;
+        .ok_or_else(|| integrity("frozen V2 authority has no report-input lineage"))?;
     let mut unique_lineage = BTreeSet::new();
     for value in lineage {
         let value = value
             .as_str()
             .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| integrity("확정된 V2 권한 계보 키가 올바르지 않습니다"))?;
+            .ok_or_else(|| integrity("frozen V2 authority lineage key is invalid"))?;
         if !unique_lineage.insert(value) {
-            return Err(integrity("확정된 V2 권한에 보고 입력 계보가 중복됐습니다"));
+            return Err(integrity("frozen V2 authority contains duplicate report-input lineage"));
         }
     }
     if authority.get("logical_cycle_id").and_then(serde_json::Value::as_str)
@@ -1828,17 +1842,17 @@ fn validate_frozen_attempt<'a>(
         || !frozen_reference_matches(authority.get("authority_record"), authority_record)
     {
         return Err(integrity(
-            "확정된 V2 권한 식별 정보·소유자·계보·원문이 일관되지 않습니다",
+            "frozen V2 authority identity, owner, lineage, or source is inconsistent",
         ));
     }
     if matches!(authority_record.action(), Some(PersistedCycleAction::Judgment(_))) {
         let decisions = attempt
             .get("orchestra_decisions")
             .and_then(serde_json::Value::as_array)
-            .ok_or_else(|| integrity("확정된 V2 시도에 권한 결정 기록이 없습니다"))?;
+            .ok_or_else(|| integrity("frozen V2 attempt lacks its authority decision log"))?;
         let last_reference = decisions.last().and_then(|decision| decision.get("source_reference"));
         if !frozen_reference_matches(last_reference, authority_record) {
-            return Err(integrity("확정된 V2 권한이 최종 시도 결정과 다릅니다"));
+            return Err(integrity("frozen V2 authority differs from the final attempt decision"));
         }
     }
     Ok(records)
@@ -1875,7 +1889,7 @@ fn bind_developer_presentation_entry(
         || entry.attempt_sequence() != attempt_sequence
     {
         return Err(integrity(
-            "Stage 9 개발자 설명 키가 표시된 시도와 다릅니다",
+            "Stage 9 developer presentation key differs from the visible attempt",
         ));
     }
     entry.into_developer_presentation(source_evidence).map_err(report_model_error)
@@ -1894,7 +1908,7 @@ fn bind_developer_presentation(
     }
     let entry = developer_presentations
         .pop_front()
-        .ok_or_else(|| integrity("Stage 9 보고 담당이 표시된 개발자 설명을 누락했습니다"))?;
+        .ok_or_else(|| integrity("Stage 9 reporter omitted a visible developer presentation"))?;
     bind_developer_presentation_entry(
         stage,
         logical_cycle_id,
@@ -1914,7 +1928,7 @@ fn attempt_sequence(
 ) -> CycleCatalogReadResult<u64> {
     factual_attempt_sequence(before, after, record, records).ok_or_else(|| {
         integrity(format!(
-            "기록 {:?}에 실제 Stage {} 시도가 없습니다",
+            "record {:?} has no factual Stage {} attempt",
             record.source().record_id(),
             record.source().stage().number()
         ))
@@ -1946,15 +1960,15 @@ fn developer_overview(
             record.source().stage() == CanonicalStage::UserRequest
                 && record.source().kind() == CanonicalSourceKind::UserBoundary
         })
-        .map(|record| observed_payload(record, "Stage 1 사용자 요청"))
+        .map(|record| observed_payload(record, "Stage 1 user request"))
         .transpose()?
-        .unwrap_or(not_observed_evidence("Stage 1 사용자 요청이 관측되지 않았습니다")?);
+        .unwrap_or(not_observed_evidence("Stage 1 user request was not observed")?);
     let change_result = stage_summary(timelines, 5).cloned().map_or_else(
-        || not_observed_evidence("Stage 5 구현 결과가 관측되지 않았습니다"),
+        || not_observed_evidence("Stage 5 implementation result was not observed"),
         Ok,
     )?;
     let verification = stage_summary(timelines, 8).cloned().map_or_else(
-        || not_observed_evidence("이 기준점에서 Stage 8 검증은 UNRUN입니다"),
+        || not_observed_evidence("Stage 8 verification was UNRUN at this cutoff"),
         Ok,
     )?;
     let failure = records
@@ -1972,15 +1986,15 @@ fn developer_overview(
             advanced_record_evidence(record, super::super::unchanged_evidence_payload, &[])
         })
         .transpose()?
-        .unwrap_or(not_observed_evidence("Failed 또는 Blocked Stage 8 판단이 관측되지 않았습니다")?);
+        .unwrap_or(not_observed_evidence("no Failed or Blocked Stage 8 judgment was observed")?);
     let unrun = if stage_summary(timelines, 8).is_none() {
-        not_observed_evidence("UNRUN: 이 기준점에 Stage 8 근거가 없습니다")?
+        not_observed_evidence("UNRUN: Stage 8 evidence is absent at this cutoff")?
     } else {
-        ReportEvidence::not_applicable("Stage 8 근거가 있습니다. 검증은 UNRUN이 아닙니다")
+        ReportEvidence::not_applicable("Stage 8 evidence is present; verification is not UNRUN")
             .map_err(report_model_error)?
     };
     let residual_risk = ReportEvidence::not_observed(
-        "Stage 1~8 근거에서 정형 잔여 위험 요약이 관측되지 않았습니다",
+        "no typed residual-risk summary was observed in Stage 1~8 evidence",
     )
     .map_err(report_model_error)?;
     Ok(DeveloperOverview::new(
@@ -2003,17 +2017,17 @@ fn human_stage_evidence(
     }
     match record.source().kind() {
         CanonicalSourceKind::UserBoundary => {
-            human_early_stage_payload(record, "Stage 1 사용자 요청")
+            human_early_stage_payload(record, "Stage 1 user request")
         }
         CanonicalSourceKind::OrchestraPlan => {
-            human_early_stage_payload(record, "Stage 2 오케스트라 계획")
+            human_early_stage_payload(record, "Stage 2 orchestra plan")
         }
         CanonicalSourceKind::UserApproval => {
-            human_early_stage_payload(record, "Stage 3 사용자 승인")
+            human_early_stage_payload(record, "Stage 3 user approval")
         }
         _ => {
             let detail = record.action().map_or_else(
-                || format!("{} 근거가 기록됐습니다", source_kind_name(record.source().kind())),
+                || format!("{} evidence was recorded", source_kind_name(record.source().kind())),
                 human_persisted_action_detail,
             );
             observed_for_record(record, detail)
@@ -2041,19 +2055,19 @@ fn human_persisted_action_detail(action: &PersistedCycleAction) -> String {
             human_judgment_detail(action.kind(), action.rationale(), action.next())
         }
         PersistedCycleAction::WaitResume(action) => {
-            format!("대기·재개 {:?}가 기록됐습니다", action.reason())
+            format!("wait/resume {:?} was recorded", action.reason())
         }
         PersistedCycleAction::Control(action) => {
-            format!("제어 {:?}가 기록됐습니다", action.kind())
+            format!("control {:?} was recorded", action.kind())
         }
         PersistedCycleAction::DelegatedDispatch(_) => {
-            "위임 전달 경계가 기록됐습니다".to_owned()
+            "delegated dispatch boundary was recorded".to_owned()
         }
         PersistedCycleAction::DelegatedRuntimeStart(_) => {
-            "위임 실행 시작이 기록됐습니다".to_owned()
+            "delegated runtime start was recorded".to_owned()
         }
         PersistedCycleAction::DelegatedEarlyStop(_) => {
-            "위임 조기 Stop이 기록됐습니다".to_owned()
+            "delegated early Stop was recorded".to_owned()
         }
     }
 }
@@ -2063,7 +2077,7 @@ fn human_judgment_detail(
     rationale: &str,
     next: ody_domain::canonical_cycle::NextDecision,
 ) -> String {
-    format!("오케스트라 판단 {kind:?}; 근거={rationale}; 다음={next:?}")
+    format!("orchestra judgment {kind:?}; rationale={rationale}; next={next:?}")
 }
 
 fn stage_summary(timelines: &[StageTimelineV2], stage_code: u8) -> Option<&ReportEvidence> {

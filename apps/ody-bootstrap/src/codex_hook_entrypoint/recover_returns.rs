@@ -140,7 +140,7 @@ pub(super) fn codex_sessions_root() -> EntryResult<PathBuf> {
     let codex_root = std::env::var_os("CODEX_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".codex")))
-        .ok_or("원래 Codex 세션 디렉터리를 확인할 수 없습니다")?;
+        .ok_or("cannot resolve the original Codex sessions directory")?;
     Ok(codex_root.join("sessions"))
 }
 
@@ -613,11 +613,11 @@ fn recover_one(
                 {
                     let evidence = match observation {
                         WorkerTurnObservation::Running => return Ok(Some(RecoveryObservation::HostRunning {
-                            notice: format!("담당 {agent}, 턴 {turn}의 정확한 최신 턴이 활성 상태임을 확인했습니다; 실제 도구 실행·완료를 뜻하지 않습니다"),
+                            notice: format!("담당 {agent}, turn {turn}의 정확한 최신 turn이 활성 상태임을 확인했습니다; 실제 도구 실행·완료를 뜻하지 않습니다"),
                         })),
                         WorkerTurnObservation::Interrupted(evidence) => evidence,
                         WorkerTurnObservation::WaitingOnApproval => {
-                            let head = records.last().ok_or("승인 대기에 해당 정식 원장의 head가 없습니다")?;
+                            let head = records.last().ok_or("approval wait lacks its canonical head")?;
                             return Ok(Some(RecoveryObservation::HostApprovalWait {
                                 notice: approval_wait_notice(rows, bound.runtime_session_id(), &agent, &turn),
                                 head: (head.order().get(), head.source().envelope_hash()),
@@ -670,7 +670,7 @@ fn recover_one(
             },
         )? && let Some(agent_type) = target.observed_agent_type
         {
-            selected.proof.agent_type = ProvenanceRef::known("original 에이전트 유형", agent_type)?;
+            selected.proof.agent_type = ProvenanceRef::known("original agent type", agent_type)?;
         }
     }
     if let Some(input) = retained {

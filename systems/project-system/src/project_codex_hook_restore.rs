@@ -93,7 +93,7 @@ fn validate_restore_eligibility(
     let relation = configuration_relation(root, &receipt)?;
     if relation == ConfigurationRelation::Drifted {
         return Err(configuration_drift(
-            "hooks.json이 설치된 바이트 및 원래 바이트 모두와 다릅니다",
+            "hooks.json differs from both installed and original bytes",
         ));
     }
     verify_owned_executables(root, &receipt)?;
@@ -117,16 +117,16 @@ fn require_fresh_cleanup_session(
     };
     if relation == ConfigurationRelation::Installed {
         return Err(invalid_state(
-            "설치된 훅이 캐시됐을 수 있는 Codex 세션에서 롤백하는 것은 안전하지 않습니다. hook disable을 실행하고 이 Codex 세션을 끝낸 뒤 완전히 새로운 Codex 세션에서 rollback을 다시 시도하세요",
+            "rollback from a Codex session that may cache the installed hook is unsafe; run hook disable, end this Codex session, then retry rollback from a completely new Codex session",
         ));
     }
     match receipt.disabled_by_codex_thread_sha256.as_deref() {
         Some(disabled_by) if disabled_by != current_thread_sha256 => Ok(()),
         Some(_) => Err(invalid_state(
-            "훅 정리에는 이 설치를 비활성화한 세션과 다른 Codex 세션이 필요합니다",
+            "hook cleanup requires a different Codex session from the one that disabled this installation",
         )),
         None => Err(invalid_state(
-            "훅 정리에 비활성화 세션 근거가 없습니다. hook disable을 실행하고 이 Codex 세션을 끝낸 뒤 완전히 새로운 Codex 세션에서 rollback을 다시 시도하세요",
+            "hook cleanup lacks disabled-session evidence; run hook disable, end this Codex session, then retry rollback from a completely new Codex session",
         )),
     }
 }
@@ -139,7 +139,7 @@ fn restore_original(root: &Path, receipt: &InstallationReceipt) -> ProjectCodexH
             MAX_CONFIG_BYTES,
         )?;
         if Some(digest(&backup)) != receipt.original_hooks_sha256 {
-            return Err(artifact_drift("원래 훅 백업이 변경됐습니다"));
+            return Err(artifact_drift("original hook backup drifted"));
         }
         atomic_replace(
             root,
@@ -160,7 +160,7 @@ fn verify_owned_executables(
     receipt: &InstallationReceipt,
 ) -> ProjectCodexHooksResult<()> {
     if artifact_relation(root, receipt)? == ArtifactRelation::Drifted {
-        return Err(artifact_drift("소유한 실행 파일이 변경되어 복원을 거부합니다"));
+        return Err(artifact_drift("owned executable drifted; restore refused"));
     }
     let _ = verified_owned_executable_paths(root, receipt)?;
     Ok(())
@@ -177,7 +177,7 @@ fn verify_cleanup_tree(root: &Path) -> ProjectCodexHooksResult<()> {
     for entry in fs::read_dir(&state).map_err(unavailable)? {
         let entry = entry.map_err(unavailable)?;
         if !allowed.iter().any(|allowed| entry.file_name() == *allowed) {
-            return Err(artifact_drift("훅 상태에 예상하지 않은 항목이 있습니다"));
+            return Err(artifact_drift("hook state contains an unexpected entry"));
         }
     }
     Ok(())

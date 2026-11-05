@@ -24,7 +24,7 @@ impl RawEvidenceReadService {
             validate_required_identifier(name, value)?;
         }
         if before_row.is_some_and(|row| row <= 0) {
-            return Err("before_row는 양수여야 합니다".into());
+            return Err("before_row must be positive".into());
         }
         self.reader.latest_cycle_summary(cycle_id, kind, summary, before_row)
     }
@@ -124,12 +124,12 @@ impl RawEvidenceReadService {
         validate_required_identifier("cycle_id", cycle_id)?;
         validate_required_identifier("session_id", session_id)?;
         if after_row_id < 0 {
-            return Err("after_row_id는 음수일 수 없습니다".into());
+            return Err("after_row_id must not be negative".into());
         }
         self.reader.user_continuation_receipts(cycle_id, session_id, after_row_id)
     }
 }
 
 fn validate_required_identifier(name: &str, value: &str) -> RawEvidenceReadResult<()> {
-    if value.trim().is_empty() { Err(format!("{name}은 비어 있을 수 없습니다").into()) } else { Ok(()) }
+    if value.trim().is_empty() { Err(format!("{name} must not be empty").into()) } else { Ok(()) }
 }

@@ -35,6 +35,8 @@ pub(super) fn preflight(args: &[String], bytes: &[u8]) -> CliResult<()> {
         if data.request != request {
             return Err("전환 재생에서 원래 검토가 변경됐습니다".into());
         }
+        transition::validate_record(existing, &records[..position])?;
+        return Ok(());
     }
     transition::preflight(&records[..position], state, bytes)?;
     Ok(())

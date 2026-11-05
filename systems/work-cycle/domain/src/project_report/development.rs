@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::canonical_cycle::JudgmentKind;
 use crate::operational_token_usage::OperationalTokenExecutionIntervals;
 
 use super::continuation::validate_first_class_continuations;
@@ -69,22 +68,22 @@ impl ProjectDevelopmentReport {
         validate_text("project_id", &project_id)?;
         if history_cutoff != stage9_boundary.history_cutoff() {
             return Err(ProjectReportValidationError::InvalidHierarchy(
-                "보고 이력 기준점이 Stage 9 입력 경계와 다릅니다",
+                "report history cutoff differs from its Stage 9 input boundary",
             ));
         }
         if let Some(intervals) = &stage1_through_stage8_token_intervals {
             let final_interval = intervals.intervals().last().ok_or(
                 ProjectReportValidationError::InvalidHierarchy(
-                    "보고 토큰 구간이 비어 있습니다",
+                    "report token intervals are empty",
                 ),
             )?;
             if intervals.logical_cycle_id() != stage9_boundary.triggering_cycle_id()
-                || final_interval.cutoff_judgment() != JudgmentKind::AcceptedForReport
+                || !final_interval.cutoff_judgment().is_reporting_basis()
                 || final_interval.cutoff_anchor().cycle_order()
                     >= stage9_boundary.cutoff().cycle_order()
             {
                 return Err(ProjectReportValidationError::InvalidHierarchy(
-                    "보고 토큰 구간이 해당 싸이클과 다르거나 Stage 9 경계보다 앞서지 않습니다",
+                    "report token intervals differ from the triggering cycle or do not precede the Stage 9 boundary",
                 ));
             }
         }
@@ -115,7 +114,7 @@ impl ProjectDevelopmentReport {
                 && !session_sequences.insert(sequence.get())
             {
                 return Err(ProjectReportValidationError::DuplicateHierarchySequence(
-                    "프로젝트 세션",
+                    "project session",
                     sequence.get(),
                 ));
             }
@@ -137,7 +136,7 @@ impl ProjectDevelopmentReport {
         for group in &unsequenced_legacy {
             if !group_labels.insert(group.label().to_owned()) {
                 return Err(ProjectReportValidationError::DuplicateHierarchyIdentity(
-                    "기존 형식 묶음",
+                    "legacy group",
                     group.label().to_owned(),
                 ));
             }
@@ -158,7 +157,7 @@ impl ProjectDevelopmentReport {
         validate_attempt_fragment_authority(&sessions, &unsequenced_legacy)?;
         if !boundary_found {
             return Err(ProjectReportValidationError::InvalidHierarchy(
-                "보고 입력에 해당 싸이클 기준점이 없습니다",
+                "triggering cycle cutoff is absent from report inputs",
             ));
         }
         Ok(Self {
@@ -296,7 +295,7 @@ fn validate_attempt_fragment_group(
     }
     if role_count != fragments.len() {
         return Err(ProjectReportValidationError::InvalidHierarchy(
-            "하나의 논리 시도에서 역할 없는 V1과 권한을 반영한 V2 조각 역할을 혼합할 수 없습니다",
+            "one logical attempt cannot mix absent V1 and authority-aware V2 fragment roles",
         ));
     }
 
@@ -308,14 +307,14 @@ fn validate_attempt_fragment_group(
         .collect::<Vec<_>>();
     if authority_fragments.len() != 1 {
         return Err(ProjectReportValidationError::InvalidHierarchy(
-            "권한을 반영한 논리 시도에는 권한 소유자가 정확히 하나여야 합니다",
+            "an authority-aware logical attempt requires exactly one authority owner",
         ));
     }
     let authority_fragment = authority_fragments[0];
     let Some(AttemptFragmentRoleV1::Authority(authority)) =
         authority_fragment.attempt.fragment_role()
     else {
-        unreachable!("정확히 하나의 권한 필터가 이 유형을 확정했습니다")
+        unreachable!("the exact-one authority filter established this variant")
     };
     if authority.logical_cycle_id() != logical_cycle_id
         || authority.stage().code() != stage
@@ -323,7 +322,7 @@ fn validate_attempt_fragment_group(
         || authority.owner_report_input_key() != authority_fragment.report_input_key
     {
         return Err(ProjectReportValidationError::InvalidHierarchy(
-            "시도 권한 식별 정보가 소유 보고 조각과 다릅니다",
+            "attempt authority identity does not match its owning report fragment",
         ));
     }
 
@@ -334,14 +333,14 @@ fn validate_attempt_fragment_group(
             .any(|key| key == &fragment.report_input_key)
         {
             return Err(ProjectReportValidationError::InvalidHierarchy(
-                "시도 권한 계보에서 포함된 보고 입력 조각이 누락됐습니다",
+                "attempt authority lineage omits a covered report-input fragment",
             ));
         }
         match fragment.attempt.fragment_role() {
             Some(AttemptFragmentRoleV1::Authority(candidate)) => {
                 if candidate != authority || fragment.report_input_key != authority.owner_report_input_key() {
                     return Err(ProjectReportValidationError::InvalidHierarchy(
-                        "시도 권한 소유자가 정확한 권한 계약과 다릅니다",
+                        "attempt authority owner does not match the exact authority contract",
                     ));
                 }
             }
@@ -350,7 +349,7 @@ fn validate_attempt_fragment_group(
                     || covered.authority_record() != authority.authority_record()
                 {
                     return Err(ProjectReportValidationError::InvalidHierarchy(
-                        "포함된 시도 조각이 정확한 권한 소유자로 연결되지 않습니다",
+                        "covered attempt fragment does not resolve to its exact authority owner",
                     ));
                 }
                 if fragment.attempt.developer_presentation().is_some()
@@ -362,11 +361,11 @@ fn validate_attempt_fragment_group(
                     || !fragment.attempt.orchestra_decisions().is_empty()
                 {
                     return Err(ProjectReportValidationError::InvalidHierarchy(
-                        "포함된 시도 조각은 설명이나 정형 근거를 소유할 수 없습니다",
+                        "a covered attempt fragment cannot own presentation or typed evidence",
                     ));
                 }
             }
-            None => unreachable!("V1/V2 혼합 역할은 위에서 거부됐습니다"),
+            None => unreachable!("mixed V1/V2 roles were rejected above"),
         }
     }
     Ok(())
@@ -390,7 +389,7 @@ fn collect_segment(
     if segment.input_identity().is_legacy() {
         if !legacy_ids.insert(key.clone()) {
             return Err(ProjectReportValidationError::DuplicateHierarchyIdentity(
-                "기존 형식 범위",
+                "legacy range",
                 key,
             ));
         }

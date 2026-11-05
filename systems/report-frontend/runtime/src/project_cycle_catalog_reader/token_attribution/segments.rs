@@ -16,9 +16,9 @@ impl ProjectCycleCatalogReader {
     ) -> CycleCatalogReadResult<(CanonicalAnchorV1, Vec<SelectedTokenDiscoveryItem>)> {
         let draft = self.read_exact_draft(cycle_id)?;
         self.require_draft_project_root_authority(&draft, project_root)?;
-        let head = draft.snapshot.records().last().ok_or_else(|| integrity("빈 토큰 싸이클"))?;
+        let head = draft.snapshot.records().last().ok_or_else(|| integrity("empty token cycle"))?;
         if head.order().get() != head_order || head.source().envelope_hash() != head_hash {
-            return Err(unavailable("토큰 경계의 정식 최신 상태가 변경됐습니다"));
+            return Err(unavailable("token boundary canonical head changed"));
         }
         let anchor = hierarchy::exact_anchor(&draft, head.order())?;
         let selection = project_cycle_selection(cycle_id, anchor.clone(), draft.snapshot.records())?;
@@ -41,27 +41,27 @@ impl ProjectCycleCatalogReader {
             continuation_cutoff, incoming_continuation, stored_anchor,
         };
         let head =
-            draft.snapshot.records().last().ok_or_else(|| integrity("빈 구간 싸이클"))?;
+            draft.snapshot.records().last().ok_or_else(|| integrity("empty segment cycle"))?;
         if cycle.logical_cycle_id() != segment.logical_cycle_id()
             || hierarchy::exact_anchor(&draft, head.order())? != *cycle.cutoff()
         {
-            return Err(unavailable("싸이클 선택 후 구간 원문이 변경됐습니다"));
+            return Err(unavailable("segment source changed after cycle selection"));
         }
         let state = lifecycle.state();
         let entry = state
             .segment_entry_anchors()
             .iter()
             .find(|entry| entry.segment_id() == segment.segment_id())
-            .ok_or_else(|| integrity("구간 진입이 없습니다"))?;
+            .ok_or_else(|| integrity("segment entry is absent"))?;
         let start = stored_anchor(entry)?;
         if entry.logical_cycle_id() != segment.logical_cycle_id()
             || hierarchy::exact_anchor(
                 &draft,
                 NonZeroU64::new(start.cycle_order())
-                    .ok_or_else(|| integrity("구간 진입이 0입니다"))?,
+                    .ok_or_else(|| integrity("zero segment entry"))?,
             )? != start
         {
-            return Err(integrity("구간 진입이 정식 근거와 다릅니다"));
+            return Err(integrity("segment entry differs from canonical evidence"));
         }
         let incoming = incoming_continuation(
             state.segments(),
@@ -91,7 +91,7 @@ impl ProjectCycleCatalogReader {
             cycle.cutoff().clone()
         };
         if end.cycle_order() < start.cycle_order() {
-            return Err(integrity("구간 경계가 뒤집혔습니다"));
+            return Err(integrity("segment bounds are reversed"));
         }
         let scope = segment_token_scope(
             draft.snapshot.records(),
@@ -104,8 +104,8 @@ impl ProjectCycleCatalogReader {
             continuation.source_exit_anchor().clone(), continuation.destination_entry_anchor().clone()));
         if let Some((exit, _)) = incoming.as_ref().filter(|_| scope.is_none()) {
             if hierarchy::exact_anchor(&draft, NonZeroU64::new(exit.cycle_order())
-                .ok_or_else(|| integrity("들어오는 토큰 경계가 0입니다"))?)? != *exit {
-                return Err(integrity("들어오는 토큰 경계가 정식 근거와 다릅니다"));
+                .ok_or_else(|| integrity("zero incoming token boundary"))?)? != *exit {
+                return Err(integrity("incoming token boundary differs from canonical evidence"));
             }
         }
         let windows = scope.is_none().then(|| segment_token_windows(draft.snapshot.records(),

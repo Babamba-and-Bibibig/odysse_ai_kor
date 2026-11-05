@@ -30,7 +30,7 @@ impl CodexHookInput {
     pub fn received_shell_working_directory(&self) -> Result<Option<PathBuf>, String> {
         let workdir = match self.shell_workdir_value() {
             None | Some(serde_json::Value::Null) => None,
-            Some(value) => Some(value.as_str().ok_or("tool_input.workdir은 문자열이어야 합니다")?),
+            Some(value) => Some(value.as_str().ok_or("tool_input.workdir must be a string")?),
         };
         let host = self.working_directory();
         let selected = match workdir {
@@ -41,7 +41,7 @@ impl CodexHookInput {
                     path.to_path_buf()
                 } else {
                     let base =
-                        host.ok_or("상대 tool_input.workdir에는 수신된 호스트 cwd가 필요합니다")?;
+                        host.ok_or("relative tool_input.workdir requires received host cwd")?;
                     absolute_host(base)?;
                     base.join(path)
                 }
@@ -62,39 +62,39 @@ impl CodexHookInput {
     pub fn shell_working_directory_notice(&self) -> String {
         let host = self
             .working_directory()
-            .map_or("<수신되지 않음>".to_owned(), |path| format!("{path:?}"));
+            .map_or("<not received>".to_owned(), |path| format!("{path:?}"));
         let workdir =
-            self.shell_workdir_value().map_or("<수신되지 않음>".to_owned(), ToString::to_string);
+            self.shell_workdir_value().map_or("<not received>".to_owned(), ToString::to_string);
         let resolved = match self.shell_working_directory() {
             Ok(Some(path)) => format!("{}", path.display()),
-            Ok(None) => "<알 수 없음>".to_owned(),
-            Err(error) => format!("<해석되지 않음: {error}>"),
+            Ok(None) => "<unknown>".to_owned(),
+            Err(error) => format!("<unresolved: {error}>"),
         };
-        format!("호스트 cwd: {host}; tool_input.workdir: {workdir}; 해석된 셸 cwd: {resolved}")
+        format!("host cwd: {host}; tool_input.workdir: {workdir}; resolved shell cwd: {resolved}")
     }
 }
 
 fn valid_path(value: &str, field: &str) -> Result<(), String> {
     if value.is_empty() || value.contains('\0') {
-        Err(format!("{field}은 NUL이 없는 비어 있지 않은 경로여야 합니다"))
+        Err(format!("{field} must be a nonempty path without NUL"))
     } else {
         Ok(())
     }
 }
 
 fn absolute_host(path: &Path) -> Result<(), String> {
-    valid_path(path.to_str().ok_or("호스트 cwd가 UTF-8이 아닙니다")?, "호스트 cwd")?;
-    if path.is_absolute() { Ok(()) } else { Err("수신된 호스트 cwd는 절대 경로여야 합니다".into()) }
+    valid_path(path.to_str().ok_or("host cwd is not UTF-8")?, "host cwd")?;
+    if path.is_absolute() { Ok(()) } else { Err("received host cwd must be absolute".into()) }
 }
 
 fn directory(path: &Path) -> Result<PathBuf, String> {
     let resolved = path
         .canonicalize()
-        .map_err(|error| format!("디렉터리 {}을 확인할 수 없습니다: {error}", path.display()))?;
+        .map_err(|error| format!("cannot resolve directory {}: {error}", path.display()))?;
     if resolved.is_dir() {
         Ok(resolved)
     } else {
-        Err(format!("디렉터리가 아닙니다: {}", path.display()))
+        Err(format!("not a directory: {}", path.display()))
     }
 }
 
@@ -123,7 +123,7 @@ impl ShellDirectory {
         let mut target = None;
         for word in args {
             if !word.literal || !word.quoted && word.value.contains(['~', '*', '?', '[']) {
-                return Err("cd에는 리터럴 디렉터리 하나가 필요합니다; cd -- '<absolute directory>' && <command>를 사용하세요".into());
+                return Err("cd requires one literal directory; use cd -- '<absolute directory>' && <command>".into());
             }
             if options && word.value == "--" {
                 options = false;
@@ -134,27 +134,27 @@ impl ShellDirectory {
                     match flag {
                         'L' => physical = false,
                         'P' => physical = true,
-                        _ => return Err(format!("지원하지 않는 cd 옵션: {}", word.value)),
+                        _ => return Err(format!("unsupported cd option: {}", word.value)),
                     }
                 }
                 continue;
             }
             options = false;
             if target.replace(word.value.as_str()).is_some() {
-                return Err("cd에는 정확히 하나의 디렉터리가 필요합니다".into());
+                return Err("cd requires exactly one directory".into());
             }
         }
         let target = target
             .filter(|target| *target != "-")
-            .ok_or("cd에는 명시적 디렉터리가 필요합니다; HOME/OLDPWD가 수신되지 않았습니다")?;
-        valid_path(target, "cd 대상")?;
+            .ok_or("cd requires an explicit directory; HOME/OLDPWD were not received")?;
+        valid_path(target, "cd target")?;
         let target = Path::new(target);
         let base = if physical { &self.physical } else { &self.logical };
         let candidate = if target.is_absolute() {
             target.to_path_buf()
         } else {
             if !base.is_absolute() {
-                return Err("상대 cd에는 알려진 셸 cwd가 필요합니다".into());
+                return Err("relative cd requires a known shell cwd".into());
             }
             base.join(target)
         };
@@ -216,7 +216,7 @@ pub(super) fn validate_cd_flow(tokens: &[Token]) -> Result<(), String> {
                     || (cd_seen || cd) && matches!(separator, '!' | '+')
                     || (cd_seen || cd) && matches!(separator, ';' | '\n') && !terminal;
                 if ambiguous {
-                    return Err("파이프라인·백그라운드·실패 분기·재합류가 있는 cd 흐름에서는 cwd를 확정할 수 없습니다; cd -- '<directory>' && <command>를 사용하세요".into());
+                    return Err("cannot establish cwd across cd with a pipeline, background, failure branch or rejoin; use cd -- '<directory>' && <command>".into());
                 }
                 cd_seen |= cd;
                 in_pipeline = *separator == '|';

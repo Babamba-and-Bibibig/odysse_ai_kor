@@ -45,15 +45,15 @@ pub(super) fn acknowledge_context(root: &RootContext<'_>, context: &str) -> Entr
     };
     let reference: Value = serde_json::from_str(marker)?;
     if reference["cycle"] != root.cycle_id {
-        return Err("프로젝트 문서 출력이 다른 싸이클에 속합니다".into());
+        return Err("project document output belongs to another cycle".into());
     }
-    let id = reference["id"].as_str().ok_or("문서 출력 id가 없습니다")?;
-    let prepared = read_event(root, id)?.ok_or("문서 출력에 준비 영수증이 없습니다")?;
+    let id = reference["id"].as_str().ok_or("missing document output id")?;
+    let prepared = read_event(root, id)?.ok_or("document output lacks its prepared receipt")?;
     if !matches!(
         prepared["phase"].as_str(),
         Some("project_ender_output_prepared" | "closeout_followup_pending")
     ) {
-        return Err("알 수 없는 프로젝트 문서 출력 영수증입니다".into());
+        return Err("unknown project document output receipt".into());
     }
     if read_event(root, &format!("{id}-delivered"))?.is_some() {
         return Ok(());
@@ -84,7 +84,7 @@ pub(super) fn acknowledge_output(args: &[String], response: &CodexHookResponse) 
         &RootContext {
             bootstrap_root: bootstrap,
             project_root: path_text(&project, "project")?,
-            cycle_id: reference["cycle"].as_str().ok_or("문서 출력의 싸이클이 없습니다")?,
+            cycle_id: reference["cycle"].as_str().ok_or("missing document output cycle")?,
             logical_id: "orchestra",
         },
         context,

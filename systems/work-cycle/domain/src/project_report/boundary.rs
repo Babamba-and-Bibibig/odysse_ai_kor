@@ -58,7 +58,7 @@ impl AdoptionSnapshot {
     ) -> Result<Self, ProjectReportValidationError> {
         if cycle_heads.is_empty() {
             return Err(ProjectReportValidationError::InvalidHierarchy(
-                "채택 상태에는 비어 있지 않은 정식 싸이클이 하나 이상 필요합니다",
+                "adoption snapshot requires at least one nonempty canonical cycle",
             ));
         }
         cycle_heads
@@ -68,21 +68,21 @@ impl AdoptionSnapshot {
             .any(|pair| pair[0].database().cycle_id() == pair[1].database().cycle_id())
         {
             return Err(ProjectReportValidationError::InvalidHierarchy(
-                "채택 상태에 정식 싸이클 식별 정보가 중복됐습니다",
+                "adoption snapshot contains duplicate canonical cycle identities",
             ));
         }
         let triggering_head = cycle_heads
             .iter()
             .find(|candidate| candidate.database().cycle_id() == boundary.triggering_cycle_id())
             .ok_or(ProjectReportValidationError::InvalidHierarchy(
-                "채택 상태에서 해당 정식 싸이클이 누락됐습니다",
+                "adoption snapshot omits the triggering canonical cycle",
             ))?;
         if boundary.cutoff().cycle_order() > triggering_head.head().cycle_order()
             || (boundary.cutoff().cycle_order() == triggering_head.head().cycle_order()
                 && boundary.cutoff() != triggering_head.head())
         {
             return Err(ProjectReportValidationError::InvalidHierarchy(
-                "Stage 9 기준점이 채택된 해당 싸이클 최신 상태와 다릅니다",
+                "Stage 9 cutoff differs from the adopted triggering-cycle head",
             ));
         }
         let logical_snapshot_hash = adoption_snapshot_hash(&cycle_heads)?;
@@ -119,7 +119,7 @@ fn adoption_snapshot_hash(
         &u64::try_from(cycle_heads.len())
             .map_err(|_| {
                 ProjectReportValidationError::InvalidHierarchy(
-                    "채택 상태의 싸이클 개수가 u64 범위를 초과합니다",
+                    "adoption snapshot cycle count exceeds u64",
                 )
             })?
             .to_be_bytes(),
@@ -137,7 +137,7 @@ fn adoption_snapshot_hash(
 
 fn append_field(target: &mut Vec<u8>, field: &[u8]) -> Result<(), ProjectReportValidationError> {
     let length = u64::try_from(field.len()).map_err(|_| {
-        ProjectReportValidationError::InvalidHierarchy("채택 상태의 필드 길이가 u64 범위를 초과합니다")
+        ProjectReportValidationError::InvalidHierarchy("adoption snapshot field length exceeds u64")
     })?;
     target.extend_from_slice(&length.to_be_bytes());
     target.extend_from_slice(field);

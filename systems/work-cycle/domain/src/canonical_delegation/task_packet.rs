@@ -59,7 +59,7 @@ impl fmt::Display for DelegatedTaskContractKind {
         formatter.write_str(match self {
             Self::Role => "role",
             Self::PurposeWork => "purpose/work",
-            Self::RequiredContext => "필수 문맥",
+            Self::RequiredContext => "required context",
             Self::Prohibition => "prohibition",
         })
     }
@@ -130,29 +130,29 @@ impl fmt::Display for DelegatedTaskPacketValidationError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::MissingContract { field_path } => {
-                write!(formatter, "위임 작업 필드 {field_path}가 없습니다")
+                write!(formatter, "delegated task field {field_path} is missing")
             }
             Self::BlankField { field_path } => {
-                write!(formatter, "위임 작업 필드 {field_path}가 비어 있습니다")
+                write!(formatter, "delegated task field {field_path} is blank")
             }
             Self::NulByte { field_path } => {
-                write!(formatter, "위임 작업 필드 {field_path}에 NUL이 있습니다")
+                write!(formatter, "delegated task field {field_path} contains NUL")
             }
             Self::SourceReferenceOnly { field_path } => write!(
                 formatter,
-                "위임 작업 필드 {field_path}에 원문 참조만 있습니다"
+                "delegated task field {field_path} contains only a source reference"
             ),
             Self::FixedValueMismatch { field_path } => write!(
                 formatter,
-                "위임 작업 필드 {field_path}가 필수 고정 값과 다릅니다"
+                "delegated task field {field_path} does not match its required fixed value"
             ),
             Self::FieldTooLarge { field_path, actual_bytes } => write!(
                 formatter,
-                "위임 작업 필드 {field_path}가 UTF-8 {actual_bytes}바이트입니다; 최대 {DELEGATED_TASK_PACKET_V1_MAX_FIELD_BYTES}바이트"
+                "delegated task field {field_path} is {actual_bytes} UTF-8 bytes; maximum is {DELEGATED_TASK_PACKET_V1_MAX_FIELD_BYTES}"
             ),
             Self::PacketTooLarge { field_path, actual_bytes } => write!(
                 formatter,
-                "위임 작업 본문이 {field_path}에서 처음으로 UTF-8 {DELEGATED_TASK_PACKET_V1_MAX_PACKET_BYTES}바이트를 초과합니다({actual_bytes}바이트)"
+                "delegated task payload first exceeds {DELEGATED_TASK_PACKET_V1_MAX_PACKET_BYTES} UTF-8 bytes at {field_path} ({actual_bytes} bytes)"
             ),
         }
     }

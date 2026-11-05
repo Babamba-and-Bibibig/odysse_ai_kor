@@ -227,13 +227,13 @@ impl From<ProjectHistoryStoreError> for ProjectHistoryPublicationError {
 impl fmt::Display for ProjectHistoryPublicationError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Domain(error) => write!(formatter, "프로젝트 이력 게시 실패: {error}"),
-            Self::Store(error) => write!(formatter, "프로젝트 이력 저장소 실패: {error}"),
+            Self::Domain(error) => write!(formatter, "project-history publication failed: {error}"),
+            Self::Store(error) => write!(formatter, "project-history store failed: {error}"),
             Self::ExistingBoundaryMismatch => formatter.write_str(
-                "기존 Stage 9 게시 경계가 정확히 제공된 입력과 다릅니다",
+                "existing Stage 9 publication boundary differs from exact supplied input",
             ),
             Self::ExactReadbackMismatch => {
-                formatter.write_str("프로젝트 이력 게시의 정확한 재조회 불일치")
+                formatter.write_str("project-history publication exact readback mismatch")
             }
         }
     }

@@ -108,7 +108,7 @@ impl ActivityTrace {
             return Ok(None);
         }
         let bootstrap = self.path.parent().and_then(Path::parent)
-            .ok_or("단계 보고 추적에 BootstrapRoot가 없습니다")?;
+            .ok_or("stage report trace lacks BootstrapRoot")?;
         let project = bootstrap.join("project");
         let display = super::super::stage_notice::for_cycle(&RootContext {
             bootstrap_root: path_text(bootstrap, "BootstrapRoot")?,
@@ -118,7 +118,7 @@ impl ActivityTrace {
         if display.closeout.as_ref().is_some_and(|owner| owner.kind != "normal" || !owner.owns(input)) {
             return Ok(None);
         }
-        let head = snapshot.records().last().ok_or("단계 보고에는 정식 최신 기록이 필요합니다")?;
+        let head = snapshot.records().last().ok_or("stage reporting requires a canonical head")?;
         let head_hash = head.source().envelope_hash().to_string();
         let event_id = format!("ody-stage-report-v1-{}-{head_hash}", Sha256Digest::of_payload(self.cycle.as_bytes()));
         if self.path.try_exists()? {
@@ -211,7 +211,7 @@ impl ActivityTrace {
         let snapshot = reads.snapshot(&self.database, &self.cycle)?;
         if snapshot.state().is_terminal() { return Ok(None); }
         let bootstrap = self.path.parent().and_then(Path::parent)
-            .ok_or("진행 보고 추적에 BootstrapRoot가 없습니다")?;
+            .ok_or("progress trace lacks BootstrapRoot")?;
         let project = bootstrap.join("project");
         let display = super::super::stage_notice::for_cycle(&RootContext {
             bootstrap_root: path_text(bootstrap, "BootstrapRoot")?,
@@ -231,7 +231,7 @@ impl ActivityTrace {
             let actual = CodexHookInput::parse(candidate.body.as_bytes())?;
             if metadata["producer"] != "codex_hook"
                 || actual.progress_evidence_identity().is_none() {
-                return Err("진행 보고 근거가 원래 관측과 일치하지 않습니다".into());
+                return Err("progress evidence does not match its original observation".into());
             }
             if metadata["actor_status"] == "scope_only"
                 && !closeout.is_some_and(|owner| owner.observation_id(&actual)
@@ -246,7 +246,7 @@ impl ActivityTrace {
         }
         if self.scope_only && evidence.is_none() { return Ok(None); }
         let head =
-            snapshot.records().last().ok_or("진행 보고에는 정식 원장의 head가 필요합니다")?;
+            snapshot.records().last().ok_or("progress reporting requires a canonical head")?;
         let head_hash = head.source().envelope_hash().to_string();
         let evidence_cursor = evidence.as_ref().map_or(0, |row| row.row_id);
         if let Some(previous) = &previous {

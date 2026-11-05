@@ -33,12 +33,12 @@ use ody_domain::canonical_close::{
     Stage9PublicationBinding, Stage9PublicationOutcomeEvidenceV1, Stage9PublicationOutcomeV1,
     Stage10ReportAccessObservationV1,
 };
-use ody_domain::canonical_control::{PlanAuthorityLink, RecoveryAuthority};
+use ody_domain::canonical_control::{PlanAuthorityLink, RecoveryAuthority, UserIngressKind};
 use ody_domain::canonical_cycle::{
     CanonicalStage, CycleState, CycleStateView, JudgmentKind, NextDecision, WaitReason,
 };
 use ody_domain::canonical_delegation::{
-    CompleteDelegatedInjection, CompleteDelegatedInjectionInput, DelegatedApprovalAuthority,
+    CompleteDelegatedInjection, DelegatedApprovalAuthority,
     DelegatedAttempt, DelegatedPlanAuthority, ReportInjectionContract,
     STORED_STAGE_CODE_CHANGE_SET_OUTPUT_CONTRACT, STAGE_REVIEW_FINDING_SET_OUTPUT_CONTRACT,
     STAGE8_CHECK_MATRIX_OUTPUT_CONTRACT, STAGE9_DEVELOPER_PRESENTATION_OUTPUT_CONTRACT,
@@ -66,6 +66,7 @@ mod initial_review;
 pub(crate) mod omission_report;
 mod runtime_recovery;
 mod stage_transition;
+mod partial_report;
 use delegation_recovery::delegation_recovery;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,6 +90,7 @@ pub(crate) fn run(args: &[String]) -> CliResult<()> {
         return Err("싸이클 명령이 없습니다".into());
     };
     match command.as_str() {
+        "partial-report" if !args.iter().any(|arg| arg == "--input-json") => partial_report::prepare(&args[1..]),
         "transition" if !args.iter().any(|arg| arg == "--input-json") => stage_transition::prepare(&args[1..]),
         "status" => status(&args[1..]),
         "context" => {
@@ -98,6 +100,7 @@ pub(crate) fn run(args: &[String]) -> CliResult<()> {
                 inspect(&args[1..], print_context)
             }
         }
+        "failure-review" => crate::operational_failure_entrypoint::run(&args[1..]),
         "verify" => inspect(&args[1..], print_verification),
         "summary" => inspect(&args[1..], crate::cycle_summary::print),
         "prompt" => prompt(&args[1..]),
@@ -113,12 +116,13 @@ pub(crate) fn run(args: &[String]) -> CliResult<()> {
         | "omission-report"
         | "delegation-recovery"
         | "recovery"
+        | "partial-report"
         | "transition"
         | "report-close"
         | "stage9-close"
         | "report-presentation"
         | "final-close" => {
-            Err(format!("싸이클 변경 명령 {command:?}에는 보호 훅의 실행 승인이 필요합니다")
+            Err(format!("작업 주기 변경 명령 {command:?}에는 보호된 훅의 실행 승인이 필요합니다")
                 .into())
         }
         _ => Err(format!("지원하지 않는 싸이클 명령: {command:?}").into()),
@@ -127,10 +131,19 @@ pub(crate) fn run(args: &[String]) -> CliResult<()> {
 
 /// Reject known invalid submissions before consuming their protected execution authority.
 pub(crate) fn validate_protected_input(args: &[String], input: &[u8]) -> CliResult<()> {
+    if args.first().is_some_and(|command| command == "partial-report") {
+        partial_report::preflight(&args[1..], input)?;
+    }
     if args.first().is_some_and(|command| command == "transition") {
         stage_transition::preflight(&args[1..], input)?;
     } else if args.first().is_some_and(|command| command == "plan") {
         prepare_plan_append(&args[1..], input.to_vec())?;
+    } else if args.first().is_some_and(|command| command == "approve" || command == "correct") {
+        if !input.is_empty() {
+            return Err("작업 주기 승인/수정에는 빈 stdin이 필요합니다".into());
+        }
+        let decision = if args[0] == "approve" { PlanDecision::Approval } else { PlanDecision::Correction };
+        prepare_plan_decision(&args[1..], decision)?;
     } else if args.first().is_some_and(|command| command == "dispatch-review") {
         // Share the execution decoder without consulting state or starting an effect.
         ody_application::services::delegated_lifecycle_service::initial_review::InitialReviewInput::decode(input)?;
@@ -172,6 +185,7 @@ pub(crate) fn run_protected(
     stage_transition::reconcile_before_operation(operation_args)?;
     match command.as_str() {
         "transition" => stage_transition::submit(operation_args, exact_input),
+        "partial-report" => partial_report::submit(operation_args, exact_input),
         "plan" => append_plan_with_input(operation_args, exact_input),
         "judge" => append_judgment_with_input(operation_args, exact_input),
         "clarify" => {
@@ -312,7 +326,7 @@ fn prompt(args: &[String]) -> CliResult<()> {
     let include_fields = match options.value("format") {
         None | Some("reference") => false,
         Some("fields") => true,
-        Some(_) => return Err("싸이클 지시 형식은 reference 또는 fields여야 합니다".into()),
+        Some(_) => return Err("cycle prompt 형식은 reference 또는 fields여야 합니다".into()),
     };
     let database = options.required_non_blank("db")?;
     let cycle_id = options.required_non_blank("cycle-id")?;
@@ -371,11 +385,14 @@ fn write_snapshot_status(
         if let Some(preparation) = contract.preparation() {
             value["prepared_instruction"]["fields"] = prompt_fields(preparation.exact_prompt())?;
             value["prepared_instruction"]["review_instruction"] = serde_json::json!(
-                "dispatch-review 전에 이 정식 필드들을 검토하세요. 현재 상태에서 가져온 내용이므로 이 내용이 있으면 지시를 별도로 조회할 필요가 없습니다. 위임받은 담당은 여전히 지시 파일 전체를 읽어야 합니다."
+                "dispatch-review 전에 이 정본 필드를 검토하세요. 이 필드는 현재 \
+                 스냅샷에서 가져온 것이므로, 이 내용이 제공되면 별도로 프롬프트를 조회할 필요가 없습니다. \
+                 위임받은 작업자는 여전히 자신의 전체 프롬프트 파일을 읽어야 합니다."
             );
             if let Some(reference) = value["prepared_instruction"]["material"]["prompt_file"].as_object_mut() {
                 reference["read_instruction"] = serde_json::json!(
-                    "루트 검토에는 이 응답의 prepared_instruction.fields를 사용하세요. 위임받는 담당을 위해 이 정확한 파일 참조를 유지하세요."
+                    "루트 검토에는 이 응답의 prepared_instruction.fields를 사용하세요. \
+                     위임받은 작업자를 위해 이 파일 참조를 정확히 유지하세요."
                 );
             }
         }
@@ -696,7 +713,7 @@ fn append_judgment_with_input(
                 if resume.reason() == WaitReason::UserApproval
         )
     }) {
-        let previous = previous.expect("존재함을 확인했습니다");
+        let previous = previous.expect("checked as present");
         let exact_plan_decision = match kind {
             JudgmentKind::Approved => previous.source().kind() == CanonicalSourceKind::UserApproval,
             JudgmentKind::CorrectionRequiresStage2 => {
@@ -719,7 +736,7 @@ fn append_judgment_with_input(
         || {
             vec![
                 previous
-                    .expect("새 판단 또는 위임 판단에 의미상 대상이 있습니다")
+                    .expect("new or delegated judgment has a semantic subject")
                     .source()
                     .record_id()
                     .to_owned(),
@@ -875,6 +892,22 @@ fn append_plan_decision(
     args: &[String],
     decision: PlanDecision,
 ) -> CliResult<ProtectedMutationOutcome> {
+    let (database, cycle_id, source, link) = prepare_plan_decision(args, decision)?;
+    let control = open_control(&database)?;
+    let appended = match decision {
+        PlanDecision::Approval => control.resume_approval(&cycle_id, source, &link)?,
+        PlanDecision::Correction => control.resume_correction(&cycle_id, source, &link)?,
+    };
+    let receipt = appended.receipt();
+    print_receipt(&cycle_id, receipt);
+    Ok(ProtectedMutationOutcome::from_receipt(receipt))
+}
+
+/// Same read-only preparation at preflight and immediately before the service append.
+fn prepare_plan_decision(
+    args: &[String],
+    decision: PlanDecision,
+) -> CliResult<(String, String, CanonicalSourceEnvelope, PlanAuthorityLink)> {
     let options = CliOptions::parse(args)?;
     options.ensure_only(&["db", "cycle-id", "record-id", "revision", "approved-scope"])?;
     let database = options.required_non_blank("db")?;
@@ -882,82 +915,43 @@ fn append_plan_decision(
     let record_id = options.required_non_blank("record-id")?;
     let revision = options.required_non_blank("revision")?;
     let approved_scope = options.required_non_blank("approved-scope")?;
-
-    let evidence = open_evidence(database)?;
-    let records = evidence.read_cycle(cycle_id)?;
+    let kind = match decision {
+        PlanDecision::Approval => CanonicalSourceKind::UserApproval,
+        PlanDecision::Correction => CanonicalSourceKind::UserBoundary,
+    };
+    let records = open_read_only_evidence(database)?.read_cycle(cycle_id)?;
     let (_, order, _) = mutation_state(&records, record_id)?;
     let prefix = &records[..order];
-    if let Some(existing) =
-        records.get(order).filter(|record| record.source().record_id() == record_id)
-    {
-        let source = nondelegated_replay_source(
-            existing,
-            record_id,
-            cycle_id,
-            CanonicalStage::UserApproval,
-            CanonicalRole::User,
-            match decision {
-                PlanDecision::Approval => CanonicalSourceKind::UserApproval,
-                PlanDecision::Correction => CanonicalSourceKind::UserBoundary,
-            },
-            existing.source().payload().to_vec(),
-        )?;
-        let link = PlanAuthorityLink::new(record_id, revision, approved_scope)?;
-        let control = open_control(database)?;
-        let appended = match decision {
-            PlanDecision::Approval => control.resume_approval(cycle_id, source, &link)?,
-            PlanDecision::Correction => control.resume_correction(cycle_id, source, &link)?,
+    let source = if let Some(existing) = records.get(order) {
+        nondelegated_replay_source(existing, record_id, cycle_id,
+            CanonicalStage::UserApproval, CanonicalRole::User, kind,
+            existing.source().payload().to_vec())?
+    } else {
+        let pending = resolve_settled_control_suffix(prefix)?.semantic_subject();
+        if pending.action().is_some()
+            || pending.source().stage() != CanonicalStage::UserApproval
+            || pending.source().role() != CanonicalRole::User
+            || pending.source().kind() != CanonicalSourceKind::UserBoundary
+        {
+            return Err("작업 주기 승인에는 실제 대기 중인 사용자 프롬프트가 필요합니다".into());
+        }
+        let [wait_id, plan_id] = pending.source().related_source_record_ids() else {
+            return Err("대기 중인 사용자 프롬프트는 해당 대기 판정과 계획을 식별해야 합니다".into());
         };
-        let receipt = appended.receipt();
-        print_receipt(cycle_id, receipt);
-        return Ok(ProtectedMutationOutcome::from_receipt(receipt));
-    }
-    let pending = resolve_settled_control_suffix(prefix)?.semantic_subject();
-    if pending.action().is_some()
-        || pending.source().stage() != CanonicalStage::UserApproval
-        || pending.source().role() != CanonicalRole::User
-        || pending.source().kind() != CanonicalSourceKind::UserBoundary
-    {
-        return Err("싸이클 승인에는 실제 대기 중인 사용자 입력이 필요합니다".into());
-    }
-    let [wait_id, plan_id] = pending.source().related_source_record_ids() else {
-        return Err("대기 중인 사용자 입력은 해당 대기 판단과 계획을 식별해야 합니다".into());
+        source(record_id, cycle_id, CanonicalStage::UserApproval, CanonicalRole::User, kind,
+            pending.source().captured_at().to_owned(), pending.source().runtime().clone(),
+            vec![wait_id.clone(), plan_id.clone(), pending.source().record_id().to_owned()],
+            pending.source().payload().to_vec())?
     };
-    let previous = prefix
-        .iter()
-        .find(|record| record.source().record_id() == wait_id)
-        .ok_or("싸이클 승인에는 저장된 Stage 2 대기 판단이 필요합니다")?;
-    let plan = prefix
-        .iter()
-        .find(|record| record.source().record_id() == plan_id)
-        .ok_or("싸이클 승인에는 저장된 오케스트라 계획이 필요합니다")?;
-    let source = source(
-        record_id,
-        cycle_id,
-        CanonicalStage::UserApproval,
-        CanonicalRole::User,
-        match decision {
-            PlanDecision::Approval => CanonicalSourceKind::UserApproval,
-            PlanDecision::Correction => CanonicalSourceKind::UserBoundary,
-        },
-        pending.source().captured_at().to_owned(),
-        pending.source().runtime().clone(),
-        vec![
-            previous.source().record_id().to_owned(),
-            plan.source().record_id().to_owned(),
-            pending.source().record_id().to_owned(),
-        ],
-        pending.source().payload().to_vec(),
-    )?;
-    let link = PlanAuthorityLink::new(plan.source().record_id(), revision, approved_scope)?;
-    let control = open_control(database)?;
-    let appended = match decision {
-        PlanDecision::Approval => control.resume_approval(cycle_id, source, &link)?,
-        PlanDecision::Correction => control.resume_correction(cycle_id, source, &link)?,
+    let plan_id = source.related_source_record_ids().get(1)
+        .ok_or("작업 주기 승인에는 영속 저장된 오케스트라 계획이 필요합니다")?;
+    let link = PlanAuthorityLink::new(plan_id, revision, approved_scope)?;
+    let ingress = match decision {
+        PlanDecision::Approval => UserIngressKind::Approval,
+        PlanDecision::Correction => UserIngressKind::Correction,
     };
-    let receipt = appended.receipt();
-    print_receipt(cycle_id, receipt);
-    Ok(ProtectedMutationOutcome::from_receipt(receipt))
+    ControlBoundaryService::validate_plan_decision_from_snapshot(cycle_id, &source, ingress, &link, &records)?;
+    Ok((database.to_owned(), cycle_id.to_owned(), source, link))
 }
 
 
@@ -984,7 +978,7 @@ fn reserve_dispatch_with(
     let logical_agent_id = options.required_non_blank("logical-agent-id")?;
     if !is_codex_agent_name(logical_agent_id) {
         return Err(
-            "--logical-agent-id must use only lowercase letters, digits, and underscores".into()
+            "--logical-agent-id에는 소문자, 숫자, 밑줄만 사용할 수 있습니다".into()
         );
     }
     let evidence = open_evidence(database)?;
@@ -995,7 +989,7 @@ fn reserve_dispatch_with(
     if let Some(stored) = records.get(order) {
         let injection = stored_dispatch_injection(stored.source())?;
         if options.value("purpose").is_some_and(|purpose| purpose != injection.purpose()) {
-            return Err("--purpose differs from the stored dispatch purpose".into());
+            return Err("--purpose가 저장된 작업 배정 목적과 다릅니다".into());
         }
         let appended = open_delegated(database)?.reserve_dispatch(
             state,
@@ -1014,28 +1008,51 @@ fn reserve_dispatch_with(
     let purpose = options.required_non_blank("purpose")?;
     let authority = open_control(database)?.recovery_authority(cycle_id)?;
     let turn_id = durable_root_turn(prefix, &authority)?;
-    let plan_record = prefix
-        .iter()
-        .rev()
-        .find(|record| record.source().kind() == CanonicalSourceKind::OrchestraPlan)
-        .ok_or("cycle dispatch requires a durable orchestra plan")?;
-    let plan = DelegatedPlanAuthority::decode(plan_record.source().payload())?;
-    let approval_record = prefix
-        .iter()
-        .rev()
-        .find(|record| record.source().kind() == CanonicalSourceKind::UserApproval)
-        .ok_or("cycle dispatch requires durable user approval")?;
-    let approval = approval_authority(approval_record)?;
+    let partial_basis = if attempt.stage() == CanonicalStage::ReportClose {
+        let basis = ody_application::services::stage_transition::report_verification_basis(prefix)?;
+        if ody_application::services::partial_report::is_record(basis) {
+            Some((basis, ody_application::services::partial_report::decode(basis.source())?))
+        } else { None }
+    } else { None };
+    let injection_authority = if let Some((basis, data)) = &partial_basis {
+        ody_domain::canonical_delegation::DelegatedInjectionAuthority::ReportOnly {
+            report_entry_record_id: basis.source().record_id().into(), intake_record_id: data.intake.record_id.clone(),
+            approved: ody_application::services::partial_report::approved_authority(data, prefix)?,
+        }
+    } else {
+        let plan_record = prefix.iter().rev().find(|r| r.source().kind() == CanonicalSourceKind::OrchestraPlan)
+            .ok_or("작업 주기 작업 배정에는 영속 저장된 오케스트라 계획이 필요합니다")?;
+        let plan = DelegatedPlanAuthority::decode(plan_record.source().payload())?;
+        let approval_record = prefix.iter().rev().find(|r| r.source().kind() == CanonicalSourceKind::UserApproval)
+            .ok_or("작업 주기 작업 배정에는 영속 저장된 사용자 승인이 필요합니다")?;
+        let approval = approval_authority(approval_record)?;
+        ody_domain::canonical_delegation::DelegatedInjectionAuthority::Approved(
+            ody_domain::canonical_delegation::ApprovedDelegationAuthority {
+                approved_scope: approval.approved_scope().into(), approval_evidence_record_id: approval_record.source().record_id().into(),
+                orchestra_plan: plan.orchestra_plan().into(), orchestra_plan_revision: plan.orchestra_plan_revision().into(),
+                orchestra_plan_record_id: plan_record.source().record_id().into(),
+            })
+    };
     let previous = prefix
         .iter()
         .rev()
         .find(|record| matches!(record.action(), Some(PersistedCycleAction::Judgment(_))))
-        .ok_or("cycle dispatch requires a previous judgment")?;
+        .ok_or("작업 주기 작업 배정에는 이전 판정이 필요합니다")?;
     let Some(PersistedCycleAction::Judgment(previous_action)) = previous.action() else {
-        return Err("cycle dispatch requires a durable previous judgment".into());
+        return Err("작업 주기 작업 배정에는 영속 저장된 이전 판정이 필요합니다".into());
     };
-    let reporter_contract_version = (attempt.stage() == CanonicalStage::ReportClose)
-        .then_some(if prefix.iter().any(ody_application::services::stage_transition::is_record) { Stage9ReporterContractVersion::V5 } else { Stage9ReporterContractVersion::V4 });
+    let reporter_basis = (attempt.stage() == CanonicalStage::ReportClose)
+        .then(|| ody_application::services::stage_transition::report_verification_basis(prefix))
+        .transpose()?;
+    let reporter_contract_version = reporter_basis.map(|basis| {
+        if partial_basis.is_some() { Stage9ReporterContractVersion::V7 }
+        else if matches!(basis.action(), Some(PersistedCycleAction::Judgment(action))
+            if action.kind() == JudgmentKind::AcceptedIncompleteForReport) {
+            Stage9ReporterContractVersion::V6
+        } else if prefix.iter().any(ody_application::services::stage_transition::is_record) {
+            Stage9ReporterContractVersion::V5
+        } else { Stage9ReporterContractVersion::V4 }
+    });
     let mut reporter_handoff = None;
     let caller_stage_work_input = if attempt.stage() == CanonicalStage::ReportClose {
         let project_roots = crate::project_context::resolve_project_roots(
@@ -1044,14 +1061,14 @@ fn reserve_dispatch_with(
         let bootstrap_root = project_roots.bootstrap_root().as_path();
         let project_root = project_roots.project_root().as_path();
         require_exact_cycle_database(bootstrap_root, cycle_id, Path::new(database))?;
-        let project_text = project_root.to_str().ok_or("report project root is not valid UTF-8")?;
+        let project_text = project_root.to_str().ok_or("보고서 프로젝트 루트가 유효한 UTF-8이 아닙니다")?;
         if authority.repository_root() != project_text {
             return Err("report 저장소 루트 differs from durable cycle authority".into());
         }
-        let stage8_cutoff_record = ody_application::services::stage_transition::report_verification_basis(prefix)?;
+        let stage8_cutoff_record = reporter_basis.ok_or("9단계 보고자 작업 배정에 선택된 보고 근거가 없습니다")?;
         let stage8_cutoff = stored_anchor(database, cycle_id, stage8_cutoff_record)?;
         let selected_version = reporter_contract_version
-            .ok_or("Stage 9 reporter dispatch lacks its selected contract version")?;
+            .ok_or("9단계 보고자 작업 배정에 선택된 계약 버전이 없습니다")?;
         let handoff = crate::project_report_entrypoint::prepare_stage9_reporter_handoff(
             bootstrap_root,
             project_root,
@@ -1065,7 +1082,7 @@ fn reserve_dispatch_with(
             || handoff.format_identifier() != expected_format
         {
             return Err(
-                "Stage 9 reporter handoff differs from the selected contract version".into()
+                "9단계 보고자 인계 내용이 선택된 계약 버전과 다릅니다".into()
             );
         }
         let stage_work_input = handoff.stage_work_input().to_owned();
@@ -1073,9 +1090,9 @@ fn reserve_dispatch_with(
         stage_work_input
     } else {
         let stage_work_input = String::from_utf8(read_work_input()?)
-            .map_err(|_| "cycle dispatch stdin must be exact UTF-8 work input")?;
+            .map_err(|_| "작업 주기 작업 배정의 stdin은 정확한 UTF-8 작업 입력이어야 합니다")?;
         if stage_work_input.trim().is_empty() {
-            return Err("cycle dispatch stdin must not be blank".into());
+            return Err("작업 주기 작업 배정의 stdin은 공백뿐이거나 비어 있으면 안 됩니다".into());
         }
         stage_work_input
     };
@@ -1125,7 +1142,7 @@ fn reserve_dispatch_with(
     let work_information = if attempt.stage() == CanonicalStage::ReportClose {
         reporter_handoff
             .as_ref()
-            .ok_or("Stage 9 reporter dispatch lacks its frozen handoff")?
+            .ok_or("9단계 보고자 작업 배정에 고정된 인계 내용이 없습니다")?
             .format_identifier()
             .to_owned()
     } else if attempt.stage() == CanonicalStage::Correction {
@@ -1149,12 +1166,12 @@ fn reserve_dispatch_with(
         .or_else(|| Path::new(authority.repository_root()).parent())
         .ok_or("위임 대상 ProjectRoot에 BootstrapRoot가 없습니다")?.join("starter.md");
     let cautions = format!(
-        "{cautions}; {}#shared-agent-guidance와 role_starter_path 전체 및 현재 과제를 읽으세요; \
-         루트 전용 starter/00-05 시작 절차는 반복하지 마세요. 명령 완료 대기·출력 처리·요청된 문서 범위는 \
-         해당 문서의 규칙을 따르세요. 제품 셸 명령은 ProjectRoot로 cd하는 명령으로 시작해야 합니다: \
-         호스트 Bash 훅은 workdir을 생략할 수 있습니다. Ody 문서는 절대 경로로 읽고 \
-         제공된 공식 Ody argv는 단독 명령으로 호출하세요. Ody DB·지시/반환·보고서·검증 기록은 \
-         허용된 동작을 통해 BootstrapRoot에 보관하세요.",
+        "{cautions}; {}#shared-agent-guidance와 전체 role_starter_path/현재 작업을 읽으세요. \
+         루트 전용 starter/00-05 시작 절차를 읽는 것이 아닙니다. 명령 대기, 출력 \
+         처리 및 요청된 문서 범위는 해당 문서가 규정합니다. 제품 셸 명령은 cd를 사용해 \
+         ProjectRoot로 이동하는 명령으로 시작해야 합니다. 호스트 Bash 훅이 workdir를 생략할 수 있기 때문입니다. Ody 문서는 절대 경로로 읽고, \
+         제공된 공식 Ody argv는 단독으로 호출하세요. Ody DB, 지침/반환, 보고서 \
+         및 검증 기록은 승인된 작업을 통해 BootstrapRoot에 보관하세요.",
         shared_starter.display(),
     );
     let cautions = if ody_application::services::stage_transition::is_record(previous) {
@@ -1234,25 +1251,25 @@ fn reserve_dispatch_with(
             "관리형 V2의 증거 선언은 정확한 파일 읽기만 허용하며 실행 출력은 공식 runner만 작성합니다. 선언은 담당의 runner 밖 mkdir, redirect, Add File 또는 제품 준비를 허용하지 않습니다."
         } else { VERIFICATION_EVIDENCE_PATH_CONTRACT };
         let preparation_contract = if managed {
-            "runner가 선언된 runtime 디렉터리를 만들고 출력을 캡처합니다. 실행 전에 작업 입력의 선행 산출물, 담당 역할·단계, 완료 근거와 호스트 요구사항을 읽으세요. 제품 준비는 권한이 있는 Implementation/Correction 역할이 이미 완료했거나, 등록된 완전한 검사의 일부로 명시적으로 검토되어야 합니다. 준비만을 품질 PASS로 등록하지 마세요. 선행조건이 없으면 root 검토와 Stage 7 수정을 위해 UNRUN과 구체적인 누락 조건을 보존하세요. 수정 권한을 얻으려고 검사 실패를 만들어내지 마세요."
+            "실행기는 선언된 런타임 디렉터리를 만들고 출력을 캡처합니다. 실행 전에 작업 입력의 선행 산출물, 담당 역할/단계, 완료 증거 및 호스트 요구 사항을 읽으세요. 제품 준비는 권한 있는 구현/수정 역할이 이미 완료했거나, 등록된 전체 검사의 일부로 명시적으로 검토된 것이어야 합니다. 준비만 수행한 것을 품질 PASS로 등록하지 마세요. 선행 조건이 누락되면 루트 검토와 보고를 위해 UNRUN 및 구체적인 미충족 조건을 보존하세요. 8단계는 이전 단계의 제품 작업을 수행해서는 안 됩니다. 수정 권한을 얻으려고 검사 실패를 만들어 내지 마세요."
         } else {
             "첫 명령 전에 선언된 TMPDIR을 만들고 caller가 명시한 runtime_paths 환경을 보존하세요. 현재 검증 담당은 현재 시도에 정확히 선언된 tmp/runtime 디렉터리와 선언된 증거 파일의 상위 디렉터리를 준비할 수 있습니다. verification_evidence_files에 있는 새 파일만 만들고 직접 캡처로 원문 바이트를 보존하며 기존 증거를 덮어쓰지 마세요."
         };
         format!(
             "{cautions}; {key_information}; 구체적인 execution_environment: {environment}; \
-             환경 표시만으로 경로 접근 권한이 부여되지는 않습니다; {evidence_contract} \
-             현재 증거 디렉터리 기준의 유효 verification_evidence_files: {evidence_names}; \
-             빈 목록은 설명문에 출력 파일명이 있더라도 선언된 Ody 증거 파일이 없다는 뜻입니다; \
+             환경 표시만으로는 경로 접근 권한이 부여되지 않습니다; {evidence_contract} \
+             현재 증거 디렉터리 기준으로 실제 적용되는 verification_evidence_files: {evidence_names}; \
+             빈 목록은 설명에 출력 파일명이 있더라도 Ody 증거 파일이 선언되지 않았음을 의미합니다; \
              {VERIFICATION_RUNTIME_PATH_CONTRACT} \
-             BootstrapRoot 기준의 유효 Ody runtime 디렉터리: {runtime_directories}; \
-             {preparation_contract} 제품 출력은 승인된 작업 입력의 경로를 사용합니다; \
-             BootstrapRoot 기준 현재 검증 증거 디렉터리: \
-             .xavi/validation/{cycle_id}/stage8-attempt{}/; JSON 데이터 인수는 데이터이며 파일시스템 경로가 아닙니다; 첫 \
-             필수 명령 전에 명시적인 사용자 제외를 현재 작업 입력과 실제 명령 분기에 대응시키세요; \
-             제외된 효과를 요청하거나 수행하지 마세요. OS 동의, 호스트 샌드박스 권한과 \
-             알려진 TCP 리스너·네트워크 의존성을 구분하세요. 포함된 검사는 기존 승인이 정확한 현재 호출을 \
-             포괄하지 않을 때만 최초 시작 전에 필요한 호스트 권한을 받으세요; \
-             이전 주입의 성공과 Ody 단계 승인은 호스트 권한을 부여하지 않습니다",
+             실제 적용되는 Ody 런타임 디렉터리(BootstrapRoot 기준): {runtime_directories}; \
+             {preparation_contract} 제품 산출물은 승인된 작업 입력의 경로를 사용합니다; \
+             현재 검증 증거 디렉터리(BootstrapRoot 기준): \
+             .xavi/validation/{cycle_id}/stage8-attempt{}/; JSON 데이터 인수는 파일시스템 경로가 아니라 데이터입니다; 첫 \
+             필수 명령을 실행하기 전에 사용자가 명시적으로 제외한 사항을 현재 작업 입력 및 실제 명령 분기와 대조하십시오; \
+             제외된 동작을 요청하거나 수행하지 마십시오. OS 동의, 호스트 샌드박스 권한, 그리고 \
+             알려진 TCP 리스너/네트워크 의존성을 구분하십시오. 포함된 검사는 기존 승인이 현재의 정확한 호출을 포함하지 않는 경우에만 \
+             최초 시작 전에 필요한 호스트 권한을 확보하십시오; \
+             이전 지시 주입의 성공과 Ody 단계 승인은 호스트 권한을 부여하지 않습니다",
             attempt.sequence(),
         )
     } else {
@@ -1270,47 +1287,47 @@ fn reserve_dispatch_with(
         let status = serde_json::json!([executable,"verification","status","--repo-root",root,"--run-id","<returned run_id>"]);
         let review = serde_json::json!([executable,"verification","review-inputs","--repo-root",root,"--injection-record-id",record_id]);
         format!("{cautions}; MANAGED V2/V3: run_argv={run}; result_argv={result}; status_argv={status}; review_inputs_argv={review}; \
-            status_argv는 기존 run_id를 읽습니다; input-json 없는 review_inputs_argv는 입력 검토와 assignment_sealed/assignment_returned 상태를 읽습니다; \
-            진행 상황이나 차단된 대기를 확인할 때는 이 조회들을 사용하고 result_argv는 절대 사용하지 마세요; \
-            awaiting-input-review는 FAIL이나 봉인 요청 또는 최종 반환이 아닙니다; 현재의 미봉인·미반환 원래 담당만 폴링 없이 해당 검토를 기다립니다; \
-            검토가 이미 완료되어 훅이 대기를 건너뛰면 즉시 review_inputs_argv를 읽으세요; \
-            followup_task 검토 알림은 깨우기 위한 힌트일 뿐 대체 지시가 아닙니다; 본문을 권한 근거로 삼지 말고 저장된 검토를 읽으세요; send_message는 절대 사용하지 마세요; \
-            변경 없음으로 검토되었고 assignment_sealed=false와 assignment_returned=false일 때만 기존 실행 보호 조건하에서 원래의 미예약 검사를 계속하세요; \
-            선택된 검사는 execution_order에 따라 run_argv로만 실행하세요; 이 프로그램이 출력의 상위 디렉터리를 만들고 원문 출력을 캡처합니다; \
-            내장된 명령을 별도로 실행하거나 프로그램 출력 파일을 미리 만들거나 덮어쓰지 마세요; 반복 실행 요청은 원래 상태를 반환합니다; \
-            미확정 예약·시작은 같은 실행을 관측해야 하며 새 프로세스를 시작하면 안 됩니다; 첫 FAIL에서 중단하세요; \
-            result_argv는 이번 시도를 확정·봉인하고 최종 전체 입력을 캡처하며 정확히 상관관계가 연결된 반환을 생성합니다; 검사 범위·한계 설명만 제공하세요; \
-            awaiting-input-review 응답은 봉인을 미루지만 이 명령을 조회로 바꾸지는 않습니다; 실제 PASS/FAIL/UNRUN과 그 사유를 확정할 때만 호출하세요; \
-            봉인 후에는 더 새 입력이 검토 대기 중이어도 원래 result_argv로 불변 결과를 조회하고 실제 최종 반환을 제출하세요; \
-            봉인 후에는 알림을 기다리거나 남은 검사를 실행하지 마세요; 루트는 반환을 판단하기 전에 새 입력을 검토해야 합니다; \
-            environment_sensitive는 PASS 재사용을 제어하며 호스트 권한을 제어하지 않습니다; 최초 시작 전에 작업 입력의 호스트 조건과 사용자 제외를 \
-            이 주입·검사와 정확히 제공된 run_argv에 적용하세요; \
-            완료되었거나 불확실한 예약은 호스트 권한을 바꾸어 재시작할 수 없습니다; \
-            정의 버전 2의 argument_bindings는 실행기가 정식 싸이클·시도를 바탕으로 해석하며 내장 argv를 편집해 해석하지 않습니다; v3의 definition_revision과 coverage는 저장된 전환으로 고정됩니다; 제외된 요구사항은 UNRUN과 정확한 하위 검사 한계로 보존하고 생성된 결과를 절대 편집하지 마세요")
+            status_argv는 기존 run_id를 읽습니다. input-json 없는 review_inputs_argv는 input-review와 assignment_sealed/assignment_returned 상태를 읽습니다. \
+            진행 상황이나 차단된 대기를 살필 때는 이 조회들을 사용하고 result_argv는 절대 사용하지 마세요. \
+            awaiting-input-review는 FAIL도, 봉인 요청도, 최종 반환도 아닙니다. 현재의 원래 작업자 중 아직 봉인되거나 반환되지 않은 작업자만 폴링 없이 해당 검토를 기다립니다. \
+            검토가 이미 완료되어 훅이 대기를 건너뛰면 즉시 review_inputs_argv를 읽으세요. \
+            followup_task 검토 알림은 깨우기 위한 힌트일 뿐 대체 지침이 아닙니다. 알림 본문을 권한 근거로 삼지 말고 저장된 검토를 읽으세요. send_message는 절대 사용하지 마세요. \
+            변경 없음 검토 후 assignment_sealed=false 및 assignment_returned=false인 동안 기존 실행 보호 조건 아래에서 원래 검사 중 아직 예약되지 않은 검사만 계속하세요. \
+            선택된 검사는 run_argv를 통해서만 execution_order 순서로 실행하세요. 이 프로그램이 출력 상위 디렉터리를 만들고 원시 출력을 캡처합니다. \
+            내장 명령을 별도로 실행하거나 프로그램 출력 파일을 준비/덮어쓰기 하지 마세요. 실행 요청을 반복하면 원래 상태가 반환됩니다. \
+            미해결 예약/시작은 동일한 실행을 관찰해야 하며 새 프로세스를 시작해서는 안 됩니다. 첫 FAIL에서 중단하세요. \
+            result_argv는 이 시도를 최종 확정하고 봉인하며, 최종 입력 전체를 캡처하고 정확한 상관관계가 연결된 반환을 생성합니다. 검사 범위/제약에 관한 설명만 제공하세요. \
+            awaiting-input-review 응답은 봉인을 연기할 뿐 조회 명령으로 바꾸지는 않습니다. 실제 PASS/FAIL/UNRUN과 그 사유를 최종 확정할 때만 호출하세요. \
+            봉인 후에는 더 새로운 입력이 검토를 기다리더라도 원래 result_argv로 불변 결과를 조회하고 실제 최종 반환을 제출하세요. \
+            봉인 후 알림을 기다리거나 남은 검사를 실행하지 마세요. 루트는 반환을 판정하기 전에 새 입력을 검토해야 합니다. \
+            environment_sensitive는 PASS 재사용을 제어하며 호스트 권한을 제어하지 않습니다. 작업 입력의 호스트 조건과 사용자 제외 사항을 \
+            최초 시작 전에 이 주입/검사와 제공된 정확한 run_argv에 적용하세요. \
+            완료되었거나 상태가 불확실한 예약은 호스트 권한을 변경해도 다시 시작해서는 안 됩니다. \
+            정의 버전 2의 argument_bindings는 실행기가 정본 작업 주기/시도에서 해석하며, 내장 argv를 편집해 해석하지 않습니다. v3의 definition_revision과 coverage는 저장된 전환으로 고정됩니다. 제외된 요구 사항은 UNRUN 및 정확한 하위 검사 제약으로 보존하고, 생성된 결과를 절대 편집하지 마세요")
     } else if attempt.stage() == CanonicalStage::Verification {
         let executable = crate::project_context::current_executable()?;
         let root = bootstrap_root.as_deref().or_else(|| Path::new(authority.repository_root()).parent())
             .ok_or("검증에 BootstrapRoot가 없습니다")?;
         let result = serde_json::json!([executable,"verification","result","--repo-root",root,
             "--injection-record-id",record_id,"--input-json","<ody.stage8-result-input.v1 JSON>"]);
-        format!("{cautions}; result_argv={result}; 검사를 재실행하지 말고 이 읽기 전용 명령으로 최종 반환을 조립하세요; \
-            입력 schema=ody.stage8-result-input.v1, scope/limitations=비어 있지 않은 문자열, \
-            checks=[{{id,state:PASS|FAIL|UNRUN,name,method,actual_result}}], artifacts=[정확히 선언된 근거 이름 또는 BootstrapRoot 상대 경로]; \
-            선택 v1에는 실제 관측의 verification={{frozen_before,frozen_after,executed}}도 필요합니다; \
-            관측하지 않은 입력을 계획된 해시로 대체하지 마세요; 프로그램이 상관관계와 직접 채택 출처를 복사하고, \
-            파일 해시를 계산하며 기존 반환 계약을 검증합니다; 출력 원문을 그대로 제출하세요; \
-            형식 오류는 입력 정정만 허용하며 새 실행이나 FAIL/UNRUN 대체를 허용하지 않습니다")
+        format!("{cautions}; result_argv={result}; 검사를 다시 실행하지 말고 이 읽기 전용 명령으로 최종 반환을 구성하세요. \
+            입력 schema=ody.stage8-result-input.v1, scope/limitations=공백뿐이거나 비어 있지 않은 문자열, \
+            checks=[{{id,state:PASS|FAIL|UNRUN,name,method,actual_result}}], artifacts=[exact declared evidence names or bootstrap-relative paths]; \
+            선택적 v1에는 실제 관찰에서 얻은 verification={{frozen_before,frozen_after,executed}}도 필요합니다. \
+            관찰하지 않은 입력에 계획된 해시를 대신 사용하지 마세요. 프로그램은 상관관계와 직접 채택 출처를 복사하고, \
+            파일 해시를 계산하며 기존 반환 계약을 검증합니다. 출력을 그대로 제출하세요. \
+            형식 오류는 입력 수정만 허용하며, 새 실행이나 FAIL/UNRUN 대체는 절대 허용하지 않습니다")
     } else { cautions };
     let restriction_root = bootstrap_root.as_deref().or_else(|| Path::new(authority.repository_root()).parent())
         .ok_or("철회 조회에 BootstrapRoot가 없습니다")?;
     let restriction_argv = serde_json::json!([crate::project_context::current_executable()?, "delegation", "restriction",
         "--repo-root", restriction_root, "--injection-record-id", record_id]);
-    let cautions = format!("{cautions}; user_withdrawal_query_argv={restriction_argv}; 저장된 철회 알림이나 효과 거부가 도착하면 \
-        이 원래 배정의 제한 상태를 읽으세요. 알림 본문을 새 작업 권한 근거로 삼지 마세요. \
-        철회된 신규 효과만 중단하고 이미 시작된 호출과 실제 결과를 보존하며 허용된 독립 작업은 계속하세요. \
-        중단 요청, 턴 중단, 프로세스 취소와 최종 반환은 서로 별개의 사실입니다; \
-        반환된 배정을 재시작하거나 취소 사실을 만들어내지 마세요. 사용자 철회의 의미는 루트만 기록합니다.");
-    let injection_input = CompleteDelegatedInjectionInput {
+    let cautions = format!("{cautions}; user_withdrawal_query_argv={restriction_argv}; 저장된 철회 알림이나 효과 거부가 도착하면, \
+        이 원래 배정의 제한 상태를 읽으세요. 알림 텍스트를 새 작업 권한으로 삼지 마세요. \
+        Stop은 철회된 새 효과에만 적용하고, 이미 시작된 호출과 실제 결과를 보존하며, 허용된 독립 작업은 계속하세요. \
+        중단 요청, 턴 중단, 프로세스 취소 및 최종 반환은 서로 별개의 사실입니다. \
+        반환된 배정을 다시 시작하거나 취소 사실을 만들어 내지 마세요. 사용자 철회의 의미는 루트만 기록합니다.");
+    let injection_input = ody_domain::canonical_delegation::DelegatedInjectionData {
         cycle_id: cycle_id.to_owned(),
         dispatch_id: dispatch_id.to_owned(),
         target_role: attempt.expected_role(),
@@ -1319,17 +1336,13 @@ fn reserve_dispatch_with(
         expected_runtime_session_id: authority.runtime_session_id().to_owned(),
         expected_runtime_turn_id: turn_id.to_owned(),
         purpose: purpose.to_owned(),
-        relevant_context: "approved plan and current durable evidence".to_owned(),
+        relevant_context: "현재 영속 저장된 증거와 명시적으로 선택된 지침 권한".to_owned(),
         work_information,
         expected_output: expected_output.to_owned(),
-        approved_scope: approval.approved_scope().to_owned(),
-        approval_evidence_record_id: approval_record.source().record_id().to_owned(),
-        orchestra_plan: plan.orchestra_plan().to_owned(),
-        orchestra_plan_revision: plan.orchestra_plan_revision().to_owned(),
-        orchestra_plan_record_id: plan_record.source().record_id().to_owned(),
+        authority: injection_authority,
         stage_work_input,
-        architecture_constraints: "dependencies point inward".to_owned(),
-        existing_structure_constraints: "reuse the canonical SQLite v1 store".to_owned(),
+        architecture_constraints: "의존성은 안쪽을 향해야 함".to_owned(),
+        existing_structure_constraints: "정본 SQLite v1 저장소를 재사용".to_owned(),
         cautions,
         key_information: key_information.to_owned(),
         previous_judgment_record_id: previous.source().record_id().to_owned(),
@@ -1337,27 +1350,27 @@ fn reserve_dispatch_with(
         report_contract,
         success_criteria: success_criteria.to_owned(),
         stop_criteria: format!(
-            "{stop_criteria}; if required input remains unavailable and work cannot continue, \
-             finish with the exact delegated correlation first line and a factual \
-             account of the blocker, required input, and work already performed. Use the normal \
-             expected_output contract when it can truthfully express that result; otherwise return \
-             the factual account for review, not a fabricated successful structured result. Stage 8 \
-             must preserve actual FAIL and unexecuted UNRUN entries; followup cannot convert a \
-             failed or unrun check to PASS in the same attempt. The root reviews the actual final \
-             return before registering any followup execution"
+            "{stop_criteria}; 필수 입력이 계속 제공되지 않아 작업을 이어갈 수 없다면, \
+             정확한 위임 상관관계 첫 줄과 함께 차단 요인, 필수 입력 및 \
+             이미 수행한 작업을 사실대로 설명하여 마무리하세요. 해당 결과를 사실대로 표현할 수 있다면 일반 \
+             expected_output 계약을 사용하세요. 그렇지 않으면 성공한 구조화 결과를 꾸며 내지 말고 \
+             검토를 위한 사실 설명을 반환하세요. 8단계는 \
+             실제 FAIL 및 실행하지 않은 UNRUN 항목을 보존해야 합니다. 후속 작업으로 \
+             동일 시도에서 실패했거나 실행하지 않은 검사를 PASS로 바꿀 수 없습니다. 루트는 실제 최종 \
+             반환을 검토한 뒤에 후속 실행을 등록합니다"
         ),
     };
     let injection =
-        CompleteDelegatedInjection::new_with_return_correlation(state, injection_input)?;
+        CompleteDelegatedInjection::new_with_authority(state, injection_input)?;
     if let Some(selected_version) = reporter_contract_version {
         let handoff = reporter_handoff
             .as_ref()
-            .ok_or("Stage 9 reporter injection lacks its frozen handoff")?;
+            .ok_or("9단계 보고자 주입에 고정된 인계 내용이 없습니다")?;
         if injection.stage9_reporter_contract_version() != Some(selected_version)
             || injection.work_information() != handoff.format_identifier()
             || injection.stage_work_input() != handoff.stage_work_input()
         {
-            return Err("Stage 9 reporter injection differs from its frozen version binding".into());
+            return Err("9단계 보고자 주입이 고정된 버전 바인딩과 다릅니다".into());
         }
     }
     let mut related =
@@ -1366,7 +1379,7 @@ fn reserve_dispatch_with(
         DelegatedLifecycleService::project_snapshot(prefix, state)?
     {
         let review = ody_application::services::delegated_lifecycle_service::initial_review::revision_review(prefix, previous.injection_record_id())?
-            .ok_or("revised dispatch requires the current preparation's Revise review")?;
+            .ok_or("수정된 작업 배정에는 현재 준비에 대한 Revise 검토가 필요합니다")?;
         related.extend([previous.injection_record_id().to_owned(), review.record_id().to_owned()]);
     }
     let source = source(
@@ -1394,7 +1407,7 @@ fn stored_dispatch_injection(
     stored: &CanonicalSourceEnvelope,
 ) -> CliResult<CompleteDelegatedInjection> {
     if stored.kind() != CanonicalSourceKind::InjectionBundle {
-        return Err("cycle dispatch replay selected a non-injection source".into());
+        return Err("작업 주기 작업 배정 재현에서 주입이 아닌 출처를 선택했습니다".into());
     }
     Ok(CompleteDelegatedInjection::decode(stored.payload())?)
 }
@@ -1421,7 +1434,7 @@ fn resolved_stage7_correction_source(
         return resolved_stage7_correction_source(records, selected, NextDecision::Enter(CanonicalStage::Correction));
     }
     let Some(PersistedCycleAction::Judgment(previous_action)) = previous_judgment.action() else {
-        return Err("Stage 7 reservation authority is not a persisted judgment".into());
+        return Err("7단계 예약 권한의 근거가 영속 저장된 판정이 아닙니다".into());
     };
     let expected_source_stage = match (previous_judgment.source().stage(), previous_next_decision) {
         (CanonicalStage::Review, NextDecision::Enter(CanonicalStage::Correction)) => {
@@ -1431,26 +1444,26 @@ fn resolved_stage7_correction_source(
             CanonicalStage::Verification
         }
         (CanonicalStage::Correction, NextDecision::RetryCurrent) => CanonicalStage::Correction,
-        _ => return Err("Stage 7 reservation lacks one exact correction-source judgment".into()),
+        _ => return Err("7단계 예약에 정확한 수정 출처 판정 하나가 없습니다".into()),
     };
     if previous_action.expected_stage() != expected_source_stage
         || previous_action.next() != previous_next_decision
     {
-        return Err("Stage 7 correction-source judgment stage or next decision changed".into());
+        return Err("7단계 수정 출처 판정의 단계 또는 다음 결정이 변경되었습니다".into());
     }
     let judgment_position = records
         .iter()
         .position(|record| record.source().record_id() == previous_judgment.source().record_id())
-        .ok_or("Stage 7 correction-source judgment is not in the canonical prefix")?;
+        .ok_or("7단계 수정 출처 판정이 정본 접두 구간에 없습니다")?;
     let return_record_id = previous_judgment
         .source()
         .related_source_record_ids()
         .first()
-        .ok_or("Stage 7 correction-source judgment lacks its delegated return")?;
+        .ok_or("7단계 수정 출처 판정에 해당 위임 반환이 없습니다")?;
     let return_position = records
         .iter()
         .position(|record| record.source().record_id() == return_record_id)
-        .ok_or("Stage 7 correction-source return is not in the canonical prefix")?;
+        .ok_or("7단계 수정 출처 반환이 정본 접두 구간에 없습니다")?;
     if return_position >= judgment_position
         || previous_judgment
             .source()
@@ -1460,18 +1473,18 @@ fn resolved_stage7_correction_source(
             .count()
             != 1
     {
-        return Err("Stage 7 correction-source return is forward or duplicated".into());
+        return Err("7단계 수정 출처 반환이 전방 참조이거나 중복됩니다".into());
     }
     let return_record = &records[return_position];
     if !ody_application::services::delegated_lifecycle_service::followup::is_return(return_record)
         || return_record.source().stage() != expected_source_stage
     {
-        return Err("Stage 7 correction-source judgment selected a non-return source".into());
+        return Err("7단계 수정 출처 판정이 반환이 아닌 출처를 선택했습니다".into());
     }
     let [injection_record_id, _binding_record_id] =
         return_record.source().related_source_record_ids()
     else {
-        return Err("Stage 7 correction-source return lacks exact injection/binding lineage".into());
+        return Err("7단계 수정 출처 반환에 정확한 주입/바인딩 계보가 없습니다".into());
     };
     let matching_injections = records[..return_position]
         .iter()
@@ -1479,19 +1492,19 @@ fn resolved_stage7_correction_source(
         .collect::<Vec<_>>();
     let [injection_record] = matching_injections.as_slice() else {
         return Err(
-            "Stage 7 correction-source return has missing or duplicate injection lineage".into()
+            "7단계 수정 출처 반환의 주입 계보가 누락되었거나 중복됩니다".into()
         );
     };
     if injection_record.source().kind() != CanonicalSourceKind::InjectionBundle
         || injection_record.source().stage() != expected_source_stage
     {
-        return Err("Stage 7 correction-source return names a non-injection source".into());
+        return Err("7단계 수정 출처 반환이 주입이 아닌 출처를 지정합니다".into());
     }
     let injection = CompleteDelegatedInjection::decode(injection_record.source().payload())?;
     if injection.attempt().stage() != expected_source_stage
         || injection.attempt().sequence() != previous_action.expected_attempt_sequence()
     {
-        return Err("Stage 7 correction-source injection has a different stage".into());
+        return Err("7단계 수정 출처 주입의 단계가 다릅니다".into());
     }
     let same_attempt_records = records[..return_position]
         .iter()
@@ -1503,7 +1516,7 @@ fn resolved_stage7_correction_source(
         )?;
     if selected.map(|r| r.source().record_id()) != Some(injection_record_id.as_str()) {
         return Err(
-            "Stage 7 correction-source return does not consume its selected instruction".into()
+            "7단계 수정 출처 반환이 선택된 지침을 사용하지 않습니다".into()
         );
     }
     if expected_source_stage == CanonicalStage::Correction {
@@ -1517,7 +1530,7 @@ fn resolved_stage7_correction_source(
     let source_reference = report_evidence_reference(return_record)?;
     if expected_source_stage == CanonicalStage::Review {
         if !injection.declares_stage_review_finding_set_contract() {
-            return Err("Stage 7 review source lacks the strict finding contract".into());
+            return Err("7단계 검토 출처에 엄격한 지적 사항 계약이 없습니다".into());
         }
         let review = decode_stage_review_finding_set_v1(
             Some(return_record.source().payload()),
@@ -1600,7 +1613,7 @@ fn delegated_execution_contract(
 ) -> CliResult<(&'static str, &'static str, &'static str, &'static str, &'static str)> {
     if stage == CanonicalStage::ReportClose {
         let selected_version = reporter_contract_version
-            .ok_or("Stage 9 execution contract lacks its selected reporter version")?;
+            .ok_or("9단계 실행 계약에 선택된 보고자 버전이 없습니다")?;
         return Ok((
             stage9_reporter_declaration(selected_version).1,
             "source-record-ids-must-match-visible-attempt",
@@ -1610,7 +1623,7 @@ fn delegated_execution_contract(
         ));
     }
     if reporter_contract_version.is_some() {
-        return Err("a non-Stage 9 dispatch cannot select a reporter contract version".into());
+        return Err("9단계가 아닌 작업 배정에서는 보고자 계약 버전을 선택할 수 없습니다".into());
     }
     if stage == CanonicalStage::Verification {
         return Ok((
@@ -1618,13 +1631,14 @@ fn delegated_execution_contract(
             "실행 또는 결과 근거를 조작하지 마세요. Stage 9 재조회까지 모든 검증 근거를 \
              보존하고 갱신·삭제·이동·덮어쓰기를 하지 마세요. 관리형 v2는 runner가 생성한 출력만 \
              허용하며 기존 자유형 출력 파일은 명시적으로 선언해야 합니다.",
-            "Test starter의 실행·근거·입력 검토 규칙을 모두 적용하세요. \
-             exit_code와 명시된 결과 계약을 확인하세요; 진단 stderr만으로 FAIL이 되지는 않습니다. \
-             runner 또는 선언된 직접 캡처로 원문 바이트를 보존하고 모델에 보이는 출력에서 \
-             복원하지 마세요. 동일성·해시는 도구 코드 안에서 비교하세요. 필수 실시간 검수를 \
-             유지하세요: EOF는 입력 부재이며 checkpoint 통과가 아닙니다. 승인된 작업에 브라우저 검증이 포함될 때만 \
-             BootstrapRoot의 skills/ody_skills/references/browser-verification.md를 \
-             먼저 읽으세요. 경과 시간 만료로 실행 권한이 부여되거나 제거되지 않습니다.",
+            "테스트 starter의 실행, 증거 및 입력 검토 규칙 전체를 적용하세요. \
+             exit_code와 명시적인 결과 계약을 확인하세요. 진단용 stderr만으로는 FAIL이 아닙니다. \
+             실행기 또는 선언된 직접 캡처를 통해 원시 바이트를 보존하세요. \
+             모델에 표시된 출력에서 원시 바이트를 재구성하지 마세요. 식별자/해시는 도구 코드에서 비교하세요. \
+             필수 실시간 검토를 유지하세요. EOF는 입력 누락이지 통과한 체크포인트가 아닙니다. \
+             승인된 작업에 브라우저 검증이 포함된 경우에만 먼저 \
+             skills/ody_skills/references/browser-verification.md 파일을 BootstrapRoot 아래에서 읽으세요. \
+             시간 경과에 따른 만료는 실행 권한을 부여하거나 제거하지 않습니다.",
             "모든 필수 검사를 실제 근거와 사유를 갖춘 PASS·FAIL·UNRUN으로 반환하세요; \
              실제 반환은 루트 검토 전까지 미판정 상태입니다.",
             "첫 예상 밖 필수 검사 실패 또는 필수 근거 불일치 뒤에는 \
@@ -1637,8 +1651,8 @@ fn delegated_execution_contract(
     if matches!(stage, CanonicalStage::Implementation | CanonicalStage::Correction) {
         return Ok((
             STORED_STAGE_CODE_CHANGE_SET_OUTPUT_CONTRACT,
-            "do not infer changes from the worktree; represent only exact changes made by this attempt",
-            "Ody code-evidence 문맥이 정확한 capture/seal argv를 제공한다; 프로그램이 발급한 참조만 반환한다",
+            "작업 트리에서 변경 사항을 추론하지 말고, 이 시도가 실제로 수행한 정확한 변경 사항만 나타내세요",
+            "Ody code-evidence context가 정확한 캡처/봉인 argv를 제공합니다. 프로그램이 발급한 참조만 반환하세요",
             "수정 전에 capture하고 수정 후 seal하며 정확한 저장 근거 참조를 반환한다",
             "최초 before snapshot이 없으면 멈춘다; 모델 반환 분량에 맞추려고 큰 텍스트 diff를 생략하지 않는다",
         ));
@@ -1647,17 +1661,17 @@ fn delegated_execution_contract(
         return Ok((
             STAGE_REVIEW_FINDING_SET_OUTPUT_CONTRACT,
             "제품 파일을 수정하거나 이번 정확한 검수 시도 밖의 지적을 추정하지 않는다; 구현 반환이 XAVI_STAGE_CODE_CHANGE_REFERENCE_V1이면 설치된 Ody의 code-evidence read --repo-root <BootstrapRoot> --record-id <evidence_record_id>를 사용하고 --path로 실제 hunk를 선택한다; 짧은 참조만 보지 말고 저장된 변경과 직접 호출자를 검토한다",
-            "canonical source identity is attached by the caller and must not be emitted",
-            "return one exact structured finding set",
-            "stop on missing exact review evidence",
+            "정본 출처 식별자는 호출자가 첨부하므로 출력해서는 안 됩니다",
+            "정확한 구조화 지적 사항 집합 하나를 반환하세요",
+            "정확한 검토 증거가 누락되면 중단하세요",
         ));
     }
     Ok((
-        "one exact raw delegated result",
+        "정확한 원시 위임 결과 하나",
         "실행 또는 결과 근거를 조작하지 마세요",
         "원문 반환은 오케스트라 검토 전까지 미판정 상태입니다",
-        "the exact typed result is durable",
-        "stop on missing exact evidence",
+        "타입이 지정된 정확한 결과가 영속 저장됨",
+        "정확한 증거가 누락되면 중단하세요",
     ))
 }
 
@@ -1679,6 +1693,12 @@ const fn stage9_reporter_declaration(
         }
         Stage9ReporterContractVersion::V5 => {
             ("xavi.stage9-reporter-evidence.v5", ody_domain::canonical_delegation::STAGE9_DEVELOPER_PRESENTATION_OUTPUT_CONTRACT_V5)
+        }
+        Stage9ReporterContractVersion::V7 => {
+            ("xavi.stage9-reporter-evidence.v7", ody_domain::canonical_delegation::STAGE9_DEVELOPER_PRESENTATION_OUTPUT_CONTRACT_V7)
+        }
+        Stage9ReporterContractVersion::V6 => {
+            ("xavi.stage9-reporter-evidence.v6", ody_domain::canonical_delegation::STAGE9_DEVELOPER_PRESENTATION_OUTPUT_CONTRACT_V6)
         }
     }
 }
@@ -1706,7 +1726,7 @@ fn record_report_close(args: &[String]) -> CliResult<ProtectedMutationOutcome> {
             record.source().stage() == CanonicalStage::ReportClose
                 && record.source().kind() == CanonicalSourceKind::InjectionBundle
         })
-        .ok_or("report close requires the Stage 9 reporter injection")?;
+        .ok_or("보고 마감에는 9단계 보고자 주입이 필요합니다")?;
     let reporter_judgment = prefix
         .iter()
         .rev()
@@ -1714,12 +1734,12 @@ fn record_report_close(args: &[String]) -> CliResult<ProtectedMutationOutcome> {
             record.source().stage() == CanonicalStage::ReportClose
                 && matches!(record.action(), Some(PersistedCycleAction::Judgment(_)))
         })
-        .ok_or("report close requires the accepted Stage 9 reporter judgment")?;
+        .ok_or("보고 마감에는 수락된 9단계 보고자 판정이 필요합니다")?;
     let reporter_return_id = reporter_judgment
         .source()
         .related_source_record_ids()
         .first()
-        .ok_or("report close judgment lacks its accepted reporter return")?;
+        .ok_or("보고 마감 판정에 수락된 보고자 반환이 없습니다")?;
     let reporter_return = prefix
         .iter()
         .find(|record| {
@@ -1729,7 +1749,7 @@ fn record_report_close(args: &[String]) -> CliResult<ProtectedMutationOutcome> {
                     record,
                 )
         })
-        .ok_or("report close requires the exact accepted Stage 9 reporter return")?;
+        .ok_or("보고 마감에는 수락된 정확한 9단계 보고자 반환이 필요합니다")?;
 
     let close = open_close(database)?;
     let reporter_result = close.validate_stage9_reporter_acceptance(
@@ -1742,7 +1762,7 @@ fn record_report_close(args: &[String]) -> CliResult<ProtectedMutationOutcome> {
     )?;
 
     let authority = open_control(database)?.recovery_authority(cycle_id)?;
-    let project_text = project_root.to_str().ok_or("report project root is not valid UTF-8")?;
+    let project_text = project_root.to_str().ok_or("보고서 프로젝트 루트가 유효한 UTF-8이 아닙니다")?;
     if authority.repository_root() != project_text {
         return Err("report 저장소 루트 differs from durable cycle authority".into());
     }
@@ -1766,7 +1786,7 @@ fn record_report_close(args: &[String]) -> CliResult<ProtectedMutationOutcome> {
         if stored.source().record_id() != record_id
             || stored.source().kind() != CanonicalSourceKind::ReportClose
         {
-            return Err("report-close recovery selected a different canonical source".into());
+            return Err("report-close 복구에서 다른 정본 출처를 선택했습니다".into());
         }
         let source = stored.source().clone();
         let report = ReportCloseEvidence::decode(source.payload())?;
@@ -1794,7 +1814,7 @@ fn record_report_close(args: &[String]) -> CliResult<ProtectedMutationOutcome> {
             || artifact_set.aggregate_digest() != binding.artifact_set_hash()
             || inputs.is_empty()
         {
-            return Err("stored report-close local preparation differs from exact readback".into());
+            return Err("저장된 report-close 로컬 준비 내용이 정확한 재조회 결과와 다릅니다".into());
         }
         (source, report)
     } else {
@@ -1810,7 +1830,7 @@ fn record_report_close(args: &[String]) -> CliResult<ProtectedMutationOutcome> {
             .into_iter()
             .map(|(kind, location, hash)| {
                 let location =
-                    location.to_str().ok_or("report artifact path is not valid UTF-8")?;
+                    location.to_str().ok_or("보고서 산출물 경로가 유효한 UTF-8이 아닙니다")?;
                 Ok(ReportArtifactEvidence::new(kind, location, hash, Some(hash), Some(hash))?)
             })
             .collect::<CliResult<Vec<_>>>()?;
@@ -1867,7 +1887,7 @@ fn record_report_close(args: &[String]) -> CliResult<ProtectedMutationOutcome> {
     };
     let appended = close.record_report_close(state, order as u64, source.clone())?;
     if report.outcome() != ody_domain::canonical_close::ReportCloseOutcome::Prepared {
-        return Err("report-close must remain a local prepared result".into());
+        return Err("report-close는 로컬에서 준비된 결과로 유지되어야 합니다".into());
     }
     let receipt = appended.receipt();
     print_receipt(cycle_id, receipt);
@@ -1894,7 +1914,7 @@ fn judge_stage9_close(args: &[String]) -> CliResult<ProtectedMutationOutcome> {
             || stored.source().kind() != CanonicalSourceKind::OrchestraJudgment
             || stored.source().stage() != CanonicalStage::ReportClose
         {
-            return Err("Stage 9 outcome recovery selected a different canonical source".into());
+            return Err("9단계 결과 복구에서 다른 정본 출처를 선택했습니다".into());
         }
         let stored_outcome = Stage9PublicationOutcomeEvidenceV1::decode(stored.source().payload())?;
         match stored_outcome.outcome() {
@@ -1928,7 +1948,7 @@ fn judge_stage9_close(args: &[String]) -> CliResult<ProtectedMutationOutcome> {
                         || &current_artifact_set != receipt.current_artifact_set()
                     {
                         return Err(
-                            "stored Stage 9 outcome differs from exact current readback".into()
+                            "저장된 9단계 결과가 정확한 현재 재조회 결과와 다릅니다".into()
                         );
                     }
                     let appended = open_close(database)?.judge_stage9_close(
@@ -1949,14 +1969,14 @@ fn judge_stage9_close(args: &[String]) -> CliResult<ProtectedMutationOutcome> {
         .filter(|record| record.source().kind() == CanonicalSourceKind::ReportClose)
         .collect::<Vec<_>>();
     let [report] = report.as_slice() else {
-        return Err("Stage 9 close judgment requires one exact report-close aggregate".into());
+        return Err("9단계 마감 판정에는 정확한 report-close 집계 하나가 필요합니다".into());
     };
     let report_evidence = ReportCloseEvidence::decode(report.source().payload())?;
     let binding = report_evidence
         .publication()
-        .ok_or("Stage 9 close judgment requires a prepared publication binding")?;
+        .ok_or("9단계 마감 판정에는 준비된 게시 바인딩이 필요합니다")?;
     let report_prefix_order =
-        report.order().get().checked_sub(1).ok_or("Stage 9 report-close order must be non-zero")?;
+        report.order().get().checked_sub(1).ok_or("9단계 report-close 순서는 0이 아니어야 합니다")?;
     let close = open_close(database)?;
     let reporter_result = close.validate_stage9_reporter_acceptance(
         cycle_id,
@@ -1970,7 +1990,7 @@ fn judge_stage9_close(args: &[String]) -> CliResult<ProtectedMutationOutcome> {
     let report_cutoff = records[..order]
         .iter()
         .find(|record| record.source().record_id() == report_evidence.reporter_judgment_record_id())
-        .ok_or("Stage 9 close judgment lacks its report input cutoff")?;
+        .ok_or("9단계 마감 판정에 보고 입력의 마감 경계가 없습니다")?;
     let report_cutoff_anchor = stored_anchor(database, cycle_id, report_cutoff)?;
     let published =
         crate::project_report_entrypoint::open_existing_stage9(bootstrap_root, &report_evidence)?;
@@ -2000,7 +2020,7 @@ fn judge_stage9_close(args: &[String]) -> CliResult<ProtectedMutationOutcome> {
         .runtime()
         .runtime_turn_ref()
         .value()
-        .ok_or("Stage 9 report-close lacks runtime turn identity")?;
+        .ok_or("9단계 report-close에 런타임 턴 식별자가 없습니다")?;
     let bootstrap_text =
         bootstrap_root.to_str().ok_or("Stage 9 BootstrapRoot가 올바른 UTF-8이 아닙니다")?;
     let project_text = project_root.to_str().ok_or("Stage 9 ProjectRoot가 올바른 UTF-8이 아닙니다")?;
@@ -2036,7 +2056,7 @@ fn judge_stage9_close(args: &[String]) -> CliResult<ProtectedMutationOutcome> {
                 || snapshot.artifact_set() != &artifact_set
                 || snapshot.inputs() != inputs
             {
-                return Err("Project History Stage 9 receipt differs from prepared input".into());
+                return Err("프로젝트 이력의 9단계 영수증이 준비된 입력과 다릅니다".into());
             }
             crate::project_report_entrypoint::promote_stage9(
                 bootstrap_root,
@@ -2061,7 +2081,7 @@ fn judge_stage9_close(args: &[String]) -> CliResult<ProtectedMutationOutcome> {
             );
             let current_id = current
                 .publication_id()
-                .ok_or("trusted current Stage 9 publication lacks an identity")?;
+                .ok_or("신뢰된 현재 9단계 게시물에 식별자가 없습니다")?;
             Stage9PublicationOutcomeV1::Committed(Stage9CommittedReceiptV1::new(
                 project_id,
                 event.event_id(),
@@ -2137,19 +2157,19 @@ fn record_report_presentation(args: &[String]) -> CliResult<ProtectedMutationOut
         .collect::<Vec<_>>();
     let [stored] = presentations.as_slice() else {
         return Err(if presentations.is_empty() {
-            "report presentation is legacy exact-replay only; no durable XRP1 record exists".into()
+            "보고서 표시는 레거시 정확 재현만 허용합니다. 영속 저장된 XRP1 기록이 없습니다".into()
         } else {
-            "report presentation exact replay rejects duplicate XRP1 records".into()
+            "보고서 표시의 정확 재현은 중복 XRP1 기록을 거부합니다".into()
         });
     };
     if stored.source().record_id() != record_id {
-        return Err("presentation recovery selected a different canonical source".into());
+        return Err("표시 복구에서 다른 정본 출처를 선택했습니다".into());
     }
     let (state, order, _) = mutation_state(&records, record_id)?;
     let appended =
         open_close(database)?.record_presentation(state, order as u64, stored.source().clone())?;
     if appended.receipt().disposition() != CommitDisposition::AlreadyPresent {
-        return Err("presentation recovery did not return the stored append".into());
+        return Err("표시 복구가 저장된 추가 기록을 반환하지 않았습니다".into());
     }
     print_presentation_receipt(cycle_id, appended.receipt(), appended.evidence());
     Ok(ProtectedMutationOutcome::ExactStoredReplay)
@@ -2167,7 +2187,7 @@ fn final_close_lineage(prefix: &[StoredCanonicalSource]) -> CliResult<FinalClose
         .iter()
         .rev()
         .find(|record| record.source().kind() == CanonicalSourceKind::ReportClose)
-        .ok_or("final close requires the Stage 9 report aggregate")?;
+        .ok_or("최종 마감에는 9단계 보고 집계가 필요합니다")?;
     let report = ReportCloseEvidence::decode(report_record.source().payload())?;
     let stage9_judgment = prefix
         .iter()
@@ -2179,7 +2199,7 @@ fn final_close_lineage(prefix: &[StoredCanonicalSource]) -> CliResult<FinalClose
                     if action.kind() == JudgmentKind::Stage9Complete
             )
         })
-        .ok_or("final close requires the Stage 9 completion judgment")?;
+        .ok_or("최종 마감에는 9단계 완료 판정이 필요합니다")?;
     let presentation_records = prefix
         .iter()
         .skip(ody_application::services::stage_transition::report_epoch_start(prefix))
@@ -2193,12 +2213,12 @@ fn final_close_lineage(prefix: &[StoredCanonicalSource]) -> CliResult<FinalClose
                 || presentation.stage9_judgment_record_id() != stage9_judgment.source().record_id()
             {
                 return Err(
-                    "final close presentation lineage differs from Stage 9 completion".into()
+                    "최종 마감의 표시 계보가 9단계 완료와 다릅니다".into()
                 );
             }
             Some(*record)
         }
-        _ => return Err("final close rejects duplicate report presentation records".into()),
+        _ => return Err("최종 마감은 중복 보고서 표시 기록을 거부합니다".into()),
     };
     Ok(FinalCloseLineage { report_record, stage9_judgment, presentation_record, report })
 }
@@ -2255,16 +2275,16 @@ fn append_current_final_close<T>(
     if completion.observation() != Some(&observation)
         || completion.frozen_user_response() != frozen_user_response.as_str()
     {
-        return Err("durable FinalClose completion differs from the composed response".into());
+        return Err("영속 저장된 FinalClose 완료 내용이 구성된 응답과 다릅니다".into());
     }
     Ok(completion)
 }
 
 fn exact_summary_body(raw: Vec<u8>) -> CliResult<String> {
     let summary_body =
-        String::from_utf8(raw).map_err(|_| "final close stdin must be exact UTF-8 summary body")?;
+        String::from_utf8(raw).map_err(|_| "최종 마감의 stdin은 정확한 UTF-8 요약 본문이어야 합니다")?;
     if summary_body.trim().is_empty() {
-        return Err("final close summary body must not be blank".into());
+        return Err("최종 마감 요약 본문은 공백뿐이거나 비어 있으면 안 됩니다".into());
     }
     Ok(summary_body)
 }
@@ -2277,39 +2297,39 @@ fn validate_final_close_replay_fields(
     if stored.report_access().is_none() {
         if let Some(outcome) = optional_value(options, "outcome")? {
             if stored.outcome() != final_outcome(outcome)? {
-                return Err("final-close replay outcome differs from the durable outcome".into());
+                return Err("final-close 재현 결과가 영속 저장된 결과와 다릅니다".into());
             }
         }
         if stored.user_summary_input() != summary_body {
-            return Err("final-close replay summary body differs from the durable input".into());
+            return Err("final-close 재현 요약 본문이 영속 저장된 입력과 다릅니다".into());
         }
         return Ok(());
     }
 
     let rationale = options.required_non_blank("rationale")?;
     if stored.user_summary_input() != summary_body {
-        return Err("final-close replay summary body differs from the durable input".into());
+        return Err("final-close 재현 요약 본문이 영속 저장된 입력과 다릅니다".into());
     }
     if stored.rationale() != rationale {
-        return Err("final-close replay rationale differs from the durable input".into());
+        return Err("final-close 재현 사유가 영속 저장된 입력과 다릅니다".into());
     }
     if let Some(outcome) = optional_value(options, "outcome")? {
         if outcome != final_outcome_token(stored.outcome()) {
-            return Err("final-close replay outcome differs from the durable outcome".into());
+            return Err("final-close 재현 결과가 영속 저장된 결과와 다릅니다".into());
         }
     }
     if let Some(missing_evidence) = optional_value(options, "missing-evidence")? {
         if stored.missing_evidence().len() != 1
             || stored.missing_evidence()[0].as_str() != missing_evidence
         {
-            return Err("final-close replay missing evidence differs from the durable input".into());
+            return Err("final-close 재현의 누락 증거가 영속 저장된 입력과 다릅니다".into());
         }
     }
     if let Some(residual_risk) = optional_value(options, "residual-risk")? {
         if stored.residual_risks().len() != 1
             || stored.residual_risks()[0].as_str() != residual_risk
         {
-            return Err("final-close replay residual risk differs from the durable input".into());
+            return Err("final-close 재현의 잔여 위험이 영속 저장된 입력과 다릅니다".into());
         }
     }
     Ok(())
@@ -2395,7 +2415,7 @@ fn final_close_with_input(
     let records = evidence.read_cycle(cycle_id)?;
     let authority = open_control(database)?.recovery_authority(cycle_id)?;
     let project_text =
-        project_root.to_str().ok_or("final close project root is not valid UTF-8")?;
+        project_root.to_str().ok_or("최종 마감 프로젝트 루트가 유효한 UTF-8이 아닙니다")?;
     if authority.repository_root() != project_text {
         return Err("final close 저장소 루트 differs from durable cycle authority".into());
     }
@@ -2404,7 +2424,7 @@ fn final_close_with_input(
         if stored.source().record_id() != record_id
             || stored.source().kind() != CanonicalSourceKind::FinalClose
         {
-            return Err("final-close recovery selected a different canonical source".into());
+            return Err("final-close 복구에서 다른 정본 출처를 선택했습니다".into());
         }
         let stored_evidence = FinalReportEvidence::decode(stored.source().payload())?;
         validate_final_close_replay_fields(&options, summary_body.as_str(), &stored_evidence)?;
@@ -2412,7 +2432,7 @@ fn final_close_with_input(
             open_close(database)?.final_close(state, order as u64, stored.source().clone())?;
         let completion = FinalCloseCompletion::from_append(&appended);
         if completion.receipt().disposition() != CommitDisposition::AlreadyPresent {
-            return Err("final-close recovery did not return the stored append".into());
+            return Err("final-close 복구가 저장된 추가 기록을 반환하지 않았습니다".into());
         }
         return write_final_close_completion(completion, &mut io::stdout().lock());
     }
@@ -2441,7 +2461,7 @@ fn final_close_with_input(
         report_location: lineage
             .report
             .report_location()
-            .ok_or("complete report lacks its index artifact")?
+            .ok_or("완료된 보고서에 인덱스 산출물이 없습니다")?
             .to_owned(),
         rationale: rationale.to_owned(),
         user_summary_input: summary_body,
@@ -2568,10 +2588,10 @@ fn optional_value<'a>(options: &'a CliOptions, key: &str) -> CliResult<Option<&'
 
 fn approval_authority(record: &StoredCanonicalSource) -> CliResult<DelegatedApprovalAuthority> {
     let Some(PersistedCycleAction::WaitResume(action)) = record.action() else {
-        return Err("approval record lacks its typed wait-resume authority".into());
+        return Err("승인 기록에 타입이 지정된 대기 재개 권한이 없습니다".into());
     };
     let payload =
-        action.authority_payload().ok_or("approval record lacks approved-scope authority")?;
+        action.authority_payload().ok_or("승인 기록에 승인 범위 권한이 없습니다")?;
     Ok(DelegatedApprovalAuthority::decode(payload)?)
 }
 
@@ -2685,7 +2705,7 @@ pub(crate) fn durable_root_turn<'a>(
                 .flatten()
             })
         })
-        .ok_or_else(|| "cycle mutation requires one durable actual root turn".into())
+        .ok_or_else(|| "작업 주기 변경에는 영속 저장된 실제 루트 턴 하나가 필요합니다".into())
 }
 
 fn known(field: &'static str, value: &str) -> CliResult<ProvenanceRef> {
@@ -2725,6 +2745,8 @@ fn judgment(value: &str, active_stage: CanonicalStage) -> CliResult<(JudgmentKin
         "accepted-for-test" => {
             Ok((JudgmentKind::AcceptedForTest, NextDecision::Enter(CanonicalStage::Verification)))
         }
+        "accepted-incomplete-for-report" => Ok((JudgmentKind::AcceptedIncompleteForReport,
+            NextDecision::Enter(CanonicalStage::ReportClose))),
         "accepted-for-report" => {
             Ok((JudgmentKind::AcceptedForReport, NextDecision::Enter(CanonicalStage::ReportClose)))
         }
@@ -2756,7 +2778,7 @@ fn judgment(value: &str, active_stage: CanonicalStage) -> CliResult<(JudgmentKin
         "failed" => Ok((JudgmentKind::Failed, NextDecision::RemainBlocked)),
         "blocked" => Ok((JudgmentKind::Blocked, NextDecision::RemainBlocked)),
         "incomplete" => Ok((JudgmentKind::Incomplete, NextDecision::RemainBlocked)),
-        _ => Err(format!("unsupported cycle judgment kind: {value:?}").into()),
+        _ => Err(format!("지원하지 않는 작업 주기 판정 종류: {value:?}").into()),
     }
 }
 
@@ -2766,7 +2788,7 @@ fn final_outcome(value: &str) -> CliResult<FinalReportOutcome> {
         "failed" => Ok(FinalReportOutcome::Failed),
         "blocked" => Ok(FinalReportOutcome::Blocked),
         "incomplete" => Ok(FinalReportOutcome::Incomplete),
-        _ => Err(format!("unsupported final report outcome: {value:?}").into()),
+        _ => Err(format!("지원하지 않는 최종 보고 결과: {value:?}").into()),
     }
 }
 
@@ -2783,11 +2805,11 @@ fn normal_final_close_fields(
     options: &CliOptions,
 ) -> CliResult<(FinalReportOutcome, Vec<String>, Vec<String>)> {
     if options.value("outcome").is_some() {
-        return Err("--outcome is accepted only for exact replay of a durable FinalClose".into());
+        return Err("--outcome은 영속 저장된 FinalClose의 정확 재현에만 허용됩니다".into());
     }
     if options.value("missing-evidence").is_some() {
         return Err(
-            "--missing-evidence is accepted only for exact replay of a durable FinalClose".into()
+            "--missing-evidence는 영속 저장된 FinalClose의 정확 재현에만 허용됩니다".into()
         );
     }
     let residual_risks =
@@ -2815,13 +2837,13 @@ fn validate_exact_plan_input(
     revision: &str,
 ) -> CliResult<DelegatedPlanAuthority> {
     if raw_plan.len() != expected_byte_length {
-        return Err("cycle plan stdin byte length does not match --plan-byte-length".into());
+        return Err("작업 주기 계획 stdin의 바이트 길이가 --plan-byte-length와 일치하지 않습니다".into());
     }
     if Sha256Digest::of_payload(&raw_plan).to_string() != expected_sha256 {
-        return Err("cycle plan stdin SHA-256 does not match --plan-sha256".into());
+        return Err("작업 주기 계획 stdin의 SHA-256이 --plan-sha256과 일치하지 않습니다".into());
     }
     let plan_text = String::from_utf8(raw_plan)
-        .map_err(|_| "cycle plan stdin must be exact UTF-8 plan text")?;
+        .map_err(|_| "작업 주기 계획의 stdin은 정확한 UTF-8 계획 텍스트여야 합니다")?;
     Ok(DelegatedPlanAuthority::new(plan_text, revision)?)
 }
 
@@ -2876,17 +2898,17 @@ fn require_exact_cycle_database(
     if !matches!(components.next(), Some(Component::Normal(value)) if value.to_str() == Some(cycle_id))
         || components.next().is_some()
     {
-        return Err("logical cycle identity is not one safe path component".into());
+        return Err("논리적 작업 주기 식별자가 안전한 단일 경로 구성 요소가 아닙니다".into());
     }
     let expected_bootstrap_database =
         bootstrap_root.join(".xavi/cycles").join(cycle_id).join("canonical.sqlite3");
     for (label, path) in [
         ("supplied 정식 데이터베이스", supplied_database),
-        ("repository cycle database", expected_bootstrap_database.as_path()),
+        ("저장소 작업 주기 데이터베이스", expected_bootstrap_database.as_path()),
     ] {
         let metadata = std::fs::symlink_metadata(path)?;
         if metadata.file_type().is_symlink() || !metadata.file_type().is_file() {
-            return Err(format!("{label} is not one regular non-symlink file").into());
+            return Err(format!("{label}은(는) 심볼릭 링크가 아닌 단일 일반 파일이 아닙니다").into());
         }
     }
     if std::fs::canonicalize(supplied_database)?

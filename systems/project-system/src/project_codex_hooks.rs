@@ -40,7 +40,7 @@ impl ProjectHookMutationLock {
             Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
                 return Err(invalid_state(
-                    "다른 훅 설정·재연결·비활성화·롤백 변경이 이미 진행 중입니다",
+                    "another hook setup, rebind, disable, or rollback mutation is already in progress",
                 ));
             }
             Err(error) => return Err(unavailable(error)),
@@ -480,7 +480,7 @@ impl ProjectCodexHookManager {
         require_absolute_clean_path(root)?;
         require_plain_directory(root)?;
         if fs::canonicalize(root).map_err(unavailable)? != root {
-            return Err(invalid("저장소 루트는 이미 정식 경로여야 합니다"));
+            return Err(invalid("repository root must already be canonical"));
         }
         require_plain_directory(&root.join(".xavi"))?;
         Ok(Self { repository_root: root.to_path_buf() })
@@ -548,7 +548,7 @@ impl ProjectCodexHookManager {
         let source_hash = digest(&source);
         if gate_upgrade_pending(&self.repository_root)? {
             if input.legacy_repair_database_path.is_some() || input.legacy_repair_cycle_id.is_some() {
-                return Err(context_mismatch("관문 전환으로 싸이클 연결을 새로 만들 수 없습니다"));
+                return Err(context_mismatch("gate upgrade cannot introduce a cycle association"));
             }
             let receipt = resume_gate_upgrade(&self.repository_root, &source,
                 &input.installation_id, &input.candidate_sha256)?;
@@ -563,7 +563,7 @@ impl ProjectCodexHookManager {
                 Some(self.validate_cycle(database, cycle_id, false)?)
             }
             _ => {
-                return Err(invalid("기존 형식 복구 데이터베이스와 싸이클은 함께 제공해야 합니다"));
+                return Err(invalid("legacy repair database and cycle must be supplied together"));
             }
         };
         let Some(mut receipt) = load_receipt(&self.repository_root)? else {
@@ -600,7 +600,7 @@ impl ProjectCodexHookManager {
             self.require_unfinished_candidate(&receipt, &candidate)?;
             if legacy_repair.is_some() {
                 return Err(context_mismatch(
-                    "최초 설정 재개에서 싸이클 연결을 새로 도입할 수 없습니다",
+                    "resuming first setup cannot introduce a cycle association",
                 ));
             }
             install_saved(&self.repository_root, &receipt)?;
@@ -611,20 +611,20 @@ impl ProjectCodexHookManager {
         let gate_upgrade = receipt.format_version == 1;
         if !reconfigure && !gate_upgrade && receipt.installed_hooks_sha256 != digest(&candidate.installed) {
             return Err(configuration_drift(
-                "훅 설정 갱신에는 setup 전 hook disable이 필요합니다",
+                "hook configuration update requires hook disable before setup",
             ));
         }
         let mut association_changed = false;
         if let Some(context) = legacy_repair {
             if receipt.pending_cycle_id.is_some() {
                 return Err(context_mismatch(
-                    "기존 형식 복구가 대기 중인 최초 표식 연결을 교체할 수 없습니다",
+                    "legacy repair cannot replace a pending first-marker association",
                 ));
             }
             match receipt.active_cycle_id.as_deref() {
                 Some(active) if active != context.cycle_id() => {
                     return Err(context_mismatch(
-                        "기존 형식 복구가 기존 싸이클 연결을 교체할 수 없습니다",
+                        "legacy repair cannot replace an existing cycle association",
                     ));
                 }
                 Some(_) => {}
@@ -636,7 +636,7 @@ impl ProjectCodexHookManager {
         }
         if (payload_changed || reconfigure || gate_upgrade) && association_changed {
             return Err(context_mismatch(
-                "실행 본문 갱신은 고정 수명주기 연결을 바꿀 수 없습니다",
+                "payload update cannot change the stable lifecycle association",
             ));
         }
         let disposition = if reconfigure || gate_upgrade {
@@ -683,7 +683,7 @@ impl ProjectCodexHookManager {
             ProjectHookAssociation::Bound(active_cycle_id) => {
                 if !self.cycle_is_terminal(&active_cycle_id)? {
                     return Err(context_mismatch(
-                        "소유한 훅 설치는 미종료 싸이클에서 재연결할 수 없습니다",
+                        "owned hook installation cannot rebind from a nonterminal cycle",
                     ));
                 }
                 receipt.pending_cycle_id = Some(cycle_id.to_owned());
@@ -692,25 +692,25 @@ impl ProjectCodexHookManager {
             ProjectHookAssociation::TerminalPending { active_cycle_id, pending_cycle_id } => {
                 if pending_cycle_id != cycle_id {
                     return Err(context_mismatch(
-                        "종료 후속 예약이 다른 수명주기 식별 정보를 지정합니다",
+                        "terminal successor reservation names another lifecycle identity",
                     ));
                 }
                 if !self.cycle_is_terminal(&active_cycle_id)? {
                     return Err(context_mismatch(
-                        "종료 후속 예약에 더 이상 종료된 이전 싸이클이 없습니다",
+                        "terminal successor reservation no longer has a terminal predecessor",
                     ));
                 }
             }
             ProjectHookAssociation::Unbound | ProjectHookAssociation::Pending(_) => {
-                return Err(context_mismatch("종료 재연결에는 활성 종료 싸이클 하나가 필요합니다"));
+                return Err(context_mismatch("terminal rebind requires one active terminal cycle"));
             }
         }
         let database_path = prepare_cycle(cycle_id).map_err(|error| {
-            unavailable(format!("종료 후속 준비 실패: {error}"))
+            unavailable(format!("terminal successor preparation failed: {error}"))
         })?;
         let destination = self.validate_cycle(&database_path, cycle_id, false)?;
         if !destination.is_prepared() {
-            return Err(context_mismatch("종료 재연결 대상 싸이클이 준비되어야 합니다"));
+            return Err(context_mismatch("terminal rebind destination cycle must be prepared"));
         }
         receipt = self.require_unchanged_trusted_receipt(installation_id, &receipt)?;
         receipt.active_cycle_id = Some(cycle_id.to_owned());
@@ -754,26 +754,26 @@ impl ProjectCodexHookManager {
             ProjectHookAssociation::Bound(active) if active == cycle_id => {
                 if !self.cycle_is_terminal(cycle_id)? {
                     return Err(context_mismatch(
-                        "훅 연결 해제에는 종료된 정식 싸이클이 필요합니다",
+                        "hook association release requires a terminal canonical cycle",
                     ));
                 }
             }
             ProjectHookAssociation::Unbound => {
                 if !self.cycle_is_terminal(cycle_id)? {
                     return Err(context_mismatch(
-                        "멱등 훅 해제에는 지정된 종료 싸이클이 필요합니다",
+                        "idempotent hook release requires the named terminal cycle",
                     ));
                 }
                 return Ok(());
             }
             ProjectHookAssociation::Bound(_) => {
                 return Err(context_mismatch(
-                    "훅 연결 해제에서 다른 활성 싸이클을 선택했습니다",
+                    "hook association release selected a different active cycle",
                 ));
             }
             ProjectHookAssociation::Pending(_) | ProjectHookAssociation::TerminalPending { .. } => {
                 return Err(context_mismatch(
-                    "훅 연결 해제로 대기 중인 싸이클을 버릴 수 없습니다",
+                    "hook association release cannot discard a pending cycle",
                 ));
             }
         }
@@ -785,12 +785,12 @@ impl ProjectCodexHookManager {
         receipt.active_cycle_id = None;
         write_receipt(&self.repository_root, &receipt).map_err(|error| {
             association_release_unknown(format!(
-                "훅 연결 해제 쓰기 결과를 알 수 없습니다: {error}"
+                "hook association release write outcome is unknown: {error}"
             ))
         })?;
         let readback = self.trusted_receipt(installation_id).map_err(|error| {
             association_release_unknown(format!(
-                "훅 연결 해제 재조회 결과를 알 수 없습니다: {error}"
+                "hook association release readback is unknown: {error}"
             ))
         })?;
         if Self::association(&readback) != ProjectHookAssociation::Unbound
@@ -801,7 +801,7 @@ impl ProjectCodexHookManager {
             || readback.stable_gate_sha256 != expected_gate
         {
             return Err(association_release_unknown(
-                "훅 연결 해제의 정확한 재조회가 다릅니다",
+                "hook association release exact readback differs",
             ));
         }
         Ok(())
@@ -840,18 +840,18 @@ impl ProjectCodexHookManager {
             }
             ProjectHookAssociation::Pending(_) | ProjectHookAssociation::Bound(_) => {
                 return Err(context_mismatch(
-                    "설치된 관문이 이미 다른 수명주기 식별 정보를 지정합니다",
+                    "installed gate already names another lifecycle identity",
                 ));
             }
             ProjectHookAssociation::TerminalPending { .. } => {
-                return Err(context_mismatch("설치된 관문에 예약된 종료 후속 싸이클 하나가 있습니다"));
+                return Err(context_mismatch("installed gate has one reserved terminal successor"));
             }
         }
         let database_path = prepare_cycle(cycle_id)
-            .map_err(|error| unavailable(format!("최초 표식 준비 실패: {error}")))?;
+            .map_err(|error| unavailable(format!("first-marker preparation failed: {error}")))?;
         let destination = self.validate_cycle(&database_path, cycle_id, false)?;
         if !destination.is_prepared() {
-            return Err(context_mismatch("최초 표식 대상 싸이클이 준비되어야 합니다"));
+            return Err(context_mismatch("first-marker destination cycle must be prepared"));
         }
         receipt = self.require_unchanged_trusted_receipt(installation_id, &receipt)?;
         receipt.pending_cycle_id = None;
@@ -933,12 +933,12 @@ impl ProjectCodexHookManager {
         let status = self.status()?;
         if status.state() != ProjectHookState::Configured {
             return Err(invalid_state(
-                "저장소 유지보수에는 정확히 구성된 훅 설치 하나가 필요합니다",
+                "repository maintenance requires one exact configured hook installation",
             ));
         }
         if status.active_cycle_id().is_some() || status.pending_cycle_id().is_some() {
             return Err(context_mismatch(
-                "저장소 유지보수에는 연결되지 않은 훅 설치가 필요합니다",
+                "repository maintenance requires an unbound hook installation",
             ));
         }
         Ok(ProjectHookMaintenanceGuard { _mutation_lock: mutation_lock })
@@ -1005,13 +1005,13 @@ impl ProjectCodexHookManager {
             return Ok(false);
         };
         if receipt.installation_id != installation_id {
-            return Err(context_mismatch("훅 설치 식별 정보가 다릅니다"));
+            return Err(context_mismatch("hook installation identity differs"));
         }
         match configuration_relation(&self.repository_root, &receipt)? {
             ConfigurationRelation::Installed => return Ok(false),
             ConfigurationRelation::Drifted => {
                 return Err(configuration_drift(
-                    "hooks.json이 설치된 바이트 및 원래 바이트와 다릅니다",
+                    "hooks.json differs from installed and original bytes",
                 ));
             }
             ConfigurationRelation::Original => {}
@@ -1021,7 +1021,7 @@ impl ProjectCodexHookManager {
         }
         if artifact_relation(&self.repository_root, &receipt)? != ArtifactRelation::Exact {
             return Err(artifact_drift(
-                "캐시된 명령 폐기에는 정확히 비활성화된 훅 실행 파일이 필요합니다",
+                "exact disabled hook executable is required for cached-command retirement",
             ));
         }
         Ok(true)
@@ -1038,27 +1038,27 @@ impl ProjectCodexHookManager {
     pub fn resolve_dispatch_target(&self) -> ProjectCodexHooksResult<ProjectHookDispatchTarget> {
         self.require_finished_gate_upgrade()?;
         let receipt = load_receipt(&self.repository_root)?
-            .ok_or_else(|| invalid_state("프로젝트 로컬 훅 수신 확인서를 사용할 수 없습니다"))?;
+            .ok_or_else(|| invalid_state("project-local hook receipt is unavailable"))?;
         if receipt.stable_gate_relative_path.is_none() || receipt.stable_gate_sha256.is_none() {
             return Err(invalid_state(
-                "설치된 훅 수신 확인서가 불변 고정 관문을 식별하지 않습니다",
+                "installed hook receipt does not identify an immutable stable gate",
             ));
         }
         if configuration_relation(&self.repository_root, &receipt)?
             == ConfigurationRelation::Drifted
         {
             return Err(configuration_drift(
-                "hooks.json이 설치된 바이트 및 원래 바이트 모두와 다릅니다",
+                "hooks.json differs from both installed and original bytes",
             ));
         }
         if artifact_relation(&self.repository_root, &receipt)? != ArtifactRelation::Exact {
-            return Err(artifact_drift("고정 훅 관문 또는 활성 실행 본문이 다릅니다"));
+            return Err(artifact_drift("stable hook gate or active payload differs"));
         }
         Ok(ProjectHookDispatchTarget {
             installation_id: receipt.installation_id,
             executable_path: self.repository_root.join(receipt.executable_relative_path),
             stable_gate_path: self.repository_root.join(receipt.stable_gate_relative_path
-                .ok_or_else(|| invalid_state("설치된 훅 영수증에 관문 경로가 없습니다"))?),
+                .ok_or_else(|| invalid_state("installed hook receipt lacks a gate path"))?),
         })
     }
 
@@ -1083,7 +1083,7 @@ impl ProjectCodexHookManager {
                 && !self.cycle_is_blocked(&context.cycle_id)?
             {
                 return Err(context_mismatch(
-                    "훅 실행 세션이 저장된 권한과 다릅니다",
+                    "hook runtime session differs from durable authority",
                 ));
             }
         }
@@ -1107,7 +1107,7 @@ impl ProjectCodexHookManager {
         let cycle_id = receipt
             .active_cycle_id
             .as_deref()
-            .ok_or_else(|| context_mismatch("설치된 관문에 활성 싸이클 연결이 없습니다"))?;
+            .ok_or_else(|| context_mismatch("installed gate has no active cycle association"))?;
         let context = self.validate_cycle(&self.database_path(cycle_id), cycle_id, true)?;
         Ok(context)
     }
@@ -1119,12 +1119,12 @@ impl ProjectCodexHookManager {
     /// Returns an error for unavailable installation, configuration, artifact or cycle authority.
     pub fn resolve_current_installed_context(&self) -> ProjectCodexHooksResult<ResolvedProjectHookContext> {
         let receipt = load_receipt(&self.repository_root)?
-            .ok_or_else(|| invalid_state("프로젝트 로컬 훅 수신 확인서를 사용할 수 없습니다"))?;
+            .ok_or_else(|| invalid_state("project-local hook receipt is unavailable"))?;
         self.require_installed_receipt(&receipt)?;
         let cycle_id = receipt
             .active_cycle_id
             .as_deref()
-            .ok_or_else(|| context_mismatch("설치된 관문에 활성 싸이클 연결이 없습니다"))?;
+            .ok_or_else(|| context_mismatch("installed gate has no active cycle association"))?;
         self.validate_cycle(&self.database_path(cycle_id), cycle_id, true)
     }
 
@@ -1134,9 +1134,9 @@ impl ProjectCodexHookManager {
     ) -> ProjectCodexHooksResult<InstallationReceipt> {
         require_hex("installation_id", installation_id)?;
         let receipt = load_receipt(&self.repository_root)?
-            .ok_or_else(|| invalid_state("프로젝트 로컬 훅 수신 확인서를 사용할 수 없습니다"))?;
+            .ok_or_else(|| invalid_state("project-local hook receipt is unavailable"))?;
         if receipt.installation_id != installation_id {
-            return Err(context_mismatch("훅 설치 식별 정보가 다릅니다"));
+            return Err(context_mismatch("hook installation identity differs"));
         }
         self.require_installed_receipt(&receipt)?;
         Ok(receipt)
@@ -1150,20 +1150,20 @@ impl ProjectCodexHookManager {
         if configuration_relation(&self.repository_root, receipt)?
             != ConfigurationRelation::Installed
         {
-            return Err(configuration_drift("정확히 설치된 훅 설정이 필요합니다"));
+            return Err(configuration_drift("exact installed hook configuration is required"));
         }
         if artifact_relation(&self.repository_root, receipt)? != ArtifactRelation::Exact {
-            return Err(artifact_drift("정확히 설치된 실행 파일이 필요합니다"));
+            return Err(artifact_drift("exact installed executable is required"));
         }
         if receipt.disabled_by_codex_thread_sha256.is_some() {
-            return Err(invalid_state("설치된 훅 수신 확인서가 비활성화로 표시됐습니다"));
+            return Err(invalid_state("installed hook receipt is marked disabled"));
         }
         Ok(())
     }
 
     fn require_finished_gate_upgrade(&self) -> ProjectCodexHooksResult<()> {
         if gate_upgrade_pending(&self.repository_root)? {
-            return Err(invalid_state("훅 관문 전환이 완료되지 않았습니다; 동일한 setup 후보로 재개하세요"));
+            return Err(invalid_state("hook gate upgrade is incomplete; resume the same setup candidate"));
         }
         Ok(())
     }
@@ -1178,12 +1178,12 @@ impl ProjectCodexHookManager {
             == ConfigurationRelation::Original
         {
             if artifact_relation(&self.repository_root, receipt)? != ArtifactRelation::Exact {
-                return Err(artifact_drift("정확히 저장된 훅 실행 파일이 필요합니다"));
+                return Err(artifact_drift("exact saved hook executable is required"));
             }
             let resume = receipt.disabled_by_codex_thread_sha256.is_none();
             if resume && (receipt.active_cycle_id.is_some() || receipt.pending_cycle_id.is_some()) {
                 return Err(context_mismatch(
-                    "미완료 최초 설정에는 싸이클 연결이 없어야 합니다",
+                    "unfinished first setup must have no cycle association",
                 ));
             }
             Ok(resume)
@@ -1203,7 +1203,7 @@ impl ProjectCodexHookManager {
             || hook_snapshot(&self.repository_root)? != candidate.original
         {
             return Err(configuration_drift(
-                "미완료 설정에는 동일한 실행 파일·저장 설정·원래 훅이 필요합니다",
+                "unfinished setup requires the same executable, saved configuration, and original hooks",
             ));
         }
         Ok(())
@@ -1217,7 +1217,7 @@ impl ProjectCodexHookManager {
         let actual = self.trusted_receipt(installation_id)?;
         if &actual != expected {
             return Err(context_mismatch(
-                "싸이클 준비 중 훅 설치 신뢰 근거가 변경됐습니다",
+                "hook installation trust changed during cycle preparation",
             ));
         }
         Ok(actual)
@@ -1228,7 +1228,7 @@ impl ProjectCodexHookManager {
         expected_sha256: &str,
     ) -> ProjectCodexHooksResult<()> {
         if candidate.candidate_sha256 != expected_sha256 {
-            return Err(configuration_drift("설정 후보가 확정된 setup-plan과 다릅니다"));
+            return Err(configuration_drift("setup candidate differs from the frozen setup-plan"));
         }
         Ok(())
     }
@@ -1337,7 +1337,7 @@ impl ProjectCodexHookManager {
         let expected = fs::canonicalize(expected).map_err(unavailable)?;
         if supplied != expected || !expected.starts_with(&self.repository_root) {
             return Err(context_mismatch(
-                "정식 데이터베이스가 선택된 저장소·싸이클과 다릅니다",
+                "canonical database differs from selected repository and cycle",
             ));
         }
         let snapshot = CanonicalEvidenceStoreFactory
@@ -1355,7 +1355,7 @@ impl ProjectCodexHookManager {
             });
         }
         if !allow_terminal && snapshot.state().is_terminal() {
-            return Err(context_mismatch("종료된 싸이클에는 훅을 설정할 수 없습니다"));
+            return Err(context_mismatch("cannot set up hooks for a terminal cycle"));
         }
         let authority =
             ControlBoundaryService::recovery_authority_from_snapshot(snapshot.records())
@@ -1380,21 +1380,21 @@ pub(crate) fn require_identifier(field: &'static str, value: &str) -> ProjectCod
     require_text(field, value)?;
     if !value.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
     {
-        return Err(invalid(format!("{field}에 지원하지 않는 문자가 있습니다")));
+        return Err(invalid(format!("{field} contains unsupported characters")));
     }
     Ok(())
 }
 
 pub(crate) fn require_hex(field: &'static str, value: &str) -> ProjectCodexHooksResult<()> {
     if value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err(invalid_state(format!("{field}는 SHA-256 16진수 값 하나여야 합니다")));
+        return Err(invalid_state(format!("{field} must be one SHA-256 hex value")));
     }
     Ok(())
 }
 
 fn require_text(field: &'static str, value: &str) -> ProjectCodexHooksResult<()> {
     if value.trim().is_empty() || value.contains('\0') {
-        return Err(invalid(format!("{field}는 비어 있지 않은 텍스트여야 합니다")));
+        return Err(invalid(format!("{field} must be nonblank text")));
     }
     Ok(())
 }
@@ -1405,7 +1405,7 @@ fn require_absolute_clean_path(path: &Path) -> ProjectCodexHooksResult<()> {
             .components()
             .any(|component| matches!(component, Component::ParentDir | Component::CurDir))
     {
-        return Err(invalid("경로는 절대 경로이며 불필요한 경로 요소가 없어야 합니다"));
+        return Err(invalid("path must be absolute and lexically clean"));
     }
     Ok(())
 }
@@ -1413,7 +1413,7 @@ fn require_absolute_clean_path(path: &Path) -> ProjectCodexHooksResult<()> {
 fn require_plain_directory(path: &Path) -> ProjectCodexHooksResult<()> {
     let metadata = fs::symlink_metadata(path).map_err(unavailable)?;
     if metadata.file_type().is_symlink() || !metadata.is_dir() {
-        return Err(invalid(format!("경로는 일반 디렉터리 하나여야 합니다: {}", path.display())));
+        return Err(invalid(format!("path must be one plain directory: {}", path.display())));
     }
     Ok(())
 }
@@ -1421,7 +1421,7 @@ fn require_plain_directory(path: &Path) -> ProjectCodexHooksResult<()> {
 fn require_plain_regular_file(path: &Path) -> ProjectCodexHooksResult<()> {
     let metadata = fs::symlink_metadata(path).map_err(unavailable)?;
     if metadata.file_type().is_symlink() || !metadata.is_file() {
-        return Err(invalid(format!("경로는 일반 파일 하나여야 합니다: {}", path.display())));
+        return Err(invalid(format!("path must be one plain file: {}", path.display())));
     }
     Ok(())
 }
@@ -1430,7 +1430,7 @@ pub(crate) fn path_text<'a>(
     path: &'a Path,
     field: &'static str,
 ) -> ProjectCodexHooksResult<&'a str> {
-    path.to_str().ok_or_else(|| invalid(format!("{field} 경로가 UTF-8이 아닙니다")))
+    path.to_str().ok_or_else(|| invalid(format!("{field} path is not UTF-8")))
 }
 
 #[cfg(unix)]

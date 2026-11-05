@@ -72,7 +72,7 @@ impl DeveloperPresentationV1 {
     ) -> Result<Self, ProjectReportValidationError> {
         if source_evidence.is_empty() {
             return Err(ProjectReportValidationError::InvalidHierarchy(
-                "제공되는 개발자 설명에는 비어 있지 않은 원문 근거가 필요합니다",
+                "an available developer presentation requires nonempty source evidence",
             ));
         }
 
@@ -117,7 +117,7 @@ impl DeveloperPresentationV1 {
     ) -> Result<Self, ProjectReportValidationError> {
         if source_evidence.is_empty() {
             return Err(ProjectReportValidationError::InvalidHierarchy(
-                "미제공 개발자 설명에는 비어 있지 않은 원문 근거가 필요합니다",
+                "an unavailable developer presentation requires nonempty source evidence",
             ));
         }
 
@@ -319,7 +319,7 @@ impl Stage9DeveloperPresentationEntryInputV1 {
             )
         {
             return Err(ProjectReportValidationError::InvalidHierarchy(
-                "Stage 9 개발자 설명 근거가 원문 기록 식별자와 다릅니다",
+                "Stage 9 developer presentation evidence does not match its source record IDs",
             ));
         }
 
@@ -677,7 +677,7 @@ fn decode_stage9_presentation_stage(
 
 fn invalid_stage9_developer_presentations() -> ProjectReportValidationError {
     ProjectReportValidationError::InvalidHierarchy(
-        "엄격한 Stage 9 개발자 설명 순서가 올바르지 않습니다",
+        "invalid strict Stage 9 developer-presentation sequence",
     )
 }
 
@@ -776,13 +776,13 @@ impl StageTimelineV2 {
                     || !attempt.orchestra_decisions().is_empty())
         }) {
             return Err(ProjectReportValidationError::InvalidHierarchy(
-                "포함된 시도 조각은 설명이나 정형 근거를 소유할 수 없습니다",
+                "a covered attempt fragment cannot own presentation or typed evidence",
             ));
         }
         if stage == ReportableStageV1::Stage9 {
             if attempts.iter().any(|attempt| attempt.developer_presentation().is_some()) {
                 return Err(ProjectReportValidationError::InvalidHierarchy(
-                    "Stage 9 시도는 Stage 1부터 Stage 8까지의 개발자 설명을 소유할 수 없습니다",
+                    "Stage 9 attempts cannot own a Stage 1 through Stage 8 developer presentation",
                 ));
             }
         } else if attempts.iter().any(|attempt| {
@@ -790,7 +790,7 @@ impl StageTimelineV2 {
                 && attempt.developer_presentation().is_none()
         }) {
             return Err(ProjectReportValidationError::InvalidHierarchy(
-                "Stage 1부터 Stage 8까지의 시도에는 개발자 설명이 필요합니다",
+                "Stage 1 through Stage 8 attempts require a developer presentation",
             ));
         }
         attempts.sort_by_key(AttemptTimeline::sequence);

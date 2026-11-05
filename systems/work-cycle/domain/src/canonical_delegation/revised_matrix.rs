@@ -7,9 +7,9 @@ use std::collections::BTreeSet;
 
 /// New managed-v3 returns use a separate wire contract, never a relaxed historical matrix.
 pub const OUTPUT_CONTRACT: &str = "ODY_STAGE8_SELECTIVE_CHECK_MATRIX_CONTRACT_V2
-정확한 상관관계 줄 뒤에 XAVI_STAGE8_CHECK_MATRIX_V2와 xavi.stage8-check-matrix.v2 JSON 객체 하나를 출력하세요.
-공식 검증 결과 생성기를 사용하세요. 필수 키: schema, definition_revision, rows, coverage, scope, limitations, checks, artifacts, verification.
-모든 필수 검사에는 check_id, 상태 PASS|FAIL|UNRUN, 근거 executed|adopted|unrun을 가진 행이 있어야 합니다. coverage에는 required, active, 명시적인 사용자 제외를 보존하세요. 전체 제외된 검사는 UNRUN으로 유지하세요. 하위 검사 제외를 개별 PASS 근거로 만들면 안 됩니다. RequiredSetSatisfied는 활성 요구사항만 설명합니다. 모든 제외와 이전 FAIL/UNRUN을 보존하세요.";
+After the exact correlation line, emit XAVI_STAGE8_CHECK_MATRIX_V2 and one xavi.stage8-check-matrix.v2 JSON object.
+Use the official verification result producer. Required keys: schema, definition_revision, rows, coverage, scope, limitations, checks, artifacts, verification.
+Every required check has a row with check_id, state PASS|FAIL|UNRUN and basis executed|adopted|unrun. coverage retains required, active and explicit user exclusions. Whole excluded checks remain UNRUN. Subcheck exclusions never become individual PASS evidence. RequiredSetSatisfied describes only the active requirements; preserve all exclusions and earlier FAIL/UNRUN.";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

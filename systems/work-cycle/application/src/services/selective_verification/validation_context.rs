@@ -246,7 +246,7 @@ impl<'a> ValidationContext<'a> {
         }
         // Always obtain the exact stored plan here, never accept a caller-modified Work as
         // the key. Execution receipts and prefix-sensitive authority remain separate checks.
-        let work = self.plan(injection)?.ok_or("검증 계획이 없습니다")?;
+        let work = self.plan(injection)?.ok_or("verification plan absent")?;
         let summary = super::validate_matrix(&work, matrix)?;
         if let Some(key) = key {
             self.memo.borrow_mut().report_summaries.insert(key, summary);

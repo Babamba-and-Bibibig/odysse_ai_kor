@@ -162,11 +162,11 @@ fn persist_recoverable_terminal_delivery_prepared(
         return if authority.matches_session(input.runtime_session_id) {
             Ok(TerminalCompositionDisposition::AlreadyPresent)
         } else {
-            Err("종료 전달 복구 세션이 저장된 준비와 다릅니다".into())
+            Err("terminal delivery recovery session differs from durable preparation".into())
         };
     }
     let final_close = read_final_close(input.canonical_database, input.logical_cycle_id)?
-        .ok_or("종료 전달 복구에는 정확한 정식 FinalClose 하나가 필요합니다")?;
+        .ok_or("terminal delivery recovery requires one exact canonical FinalClose")?;
     let prepared_id = final_close.prepared_id();
     let captured_at = final_close.source.captured_at().to_owned();
     let terminal = match final_close.basis {
@@ -181,7 +181,7 @@ fn persist_recoverable_terminal_delivery_prepared(
             )
         }
         FinalCloseBasis::FinalReport { .. } => {
-            return Err("종료 전달 복구에는 복구 가능한 FinalClose가 필요합니다".into());
+            return Err("terminal delivery recovery requires a recoverable FinalClose".into());
         }
         FinalCloseBasis::NonSuccess { blocking_judgment_anchor, authorization, reason } => {
             TerminalPreparedInputV1::new_non_success(
@@ -241,7 +241,7 @@ pub(crate) fn require_exact_terminal_prepared(
     input: &TerminalPreparationCompositionInput<'_>,
 ) -> EntryResult<()> {
     let final_close = read_final_close(input.canonical_database, input.logical_cycle_id)?
-        .ok_or("종료 연결 복구에는 정확한 정식 FinalClose 하나가 필요합니다")?;
+        .ok_or("terminal association recovery requires one exact canonical FinalClose")?;
     let (reader, project_id) = open_owned_history_read_only(
         input.bootstrap_root,
         input.canonical_database,
@@ -252,7 +252,7 @@ pub(crate) fn require_exact_terminal_prepared(
     let lifecycle = reader.read_lifecycle(&project_id)?;
     let prepared = lifecycle
         .current_terminal_prepared()
-        .ok_or("종료 연결 복구에는 기존 종료 준비가 필요합니다")?;
+        .ok_or("terminal association recovery requires an existing terminal preparation")?;
     let prepared_id = final_close.prepared_id();
     let matching_events = lifecycle
         .events()
@@ -271,7 +271,7 @@ pub(crate) fn require_exact_terminal_prepared(
         || !final_close.basis.matches_exact_prepared_basis(prepared.basis())
     {
         return Err(
-            "종료 연결 복구 준비가 정식 FinalClose와 다릅니다".into()
+            "terminal association recovery preparation differs from canonical FinalClose".into()
         );
     }
     Ok(())
@@ -306,7 +306,7 @@ fn read_recoverable_terminal_delivery_authority(
             event.kind() == LifecycleEventKindV1::LogicalCycleTerminalPrepared
                 && event.logical_cycle_id() == Some(input.logical_cycle_id)
         })
-        .ok_or("현재 종료 전달 준비에 저장된 수명주기 이벤트가 없습니다")?;
+        .ok_or("current terminal delivery preparation lacks its durable lifecycle event")?;
     let prepared_id = final_close.prepared_id();
     let exact_basis = final_close.basis.matches_recoverable_prepared_basis(prepared.basis());
     if prepared.logical_cycle_id() != input.logical_cycle_id
@@ -317,7 +317,7 @@ fn read_recoverable_terminal_delivery_authority(
         || !exact_basis
     {
         return Err(
-            "종료 전달 복구 준비가 정식 FinalClose와 다릅니다".into()
+            "terminal delivery recovery preparation differs from canonical FinalClose".into()
         );
     }
     Ok(Some(UserTerminationDeliveryAuthority {
@@ -333,7 +333,7 @@ pub(crate) fn persist_terminal_bound(
         if input.stop_hook_active {
             return Ok(TerminalCompositionDisposition::NotTerminal);
         }
-        return Err("종료 연결에는 정확한 정식 FinalClose 하나가 필요합니다".into());
+        return Err("terminal binding requires one exact canonical FinalClose".into());
     };
     let (reader, project_id) = open_owned_history_read_only(
         input.bootstrap_root,
@@ -347,7 +347,7 @@ pub(crate) fn persist_terminal_bound(
         if input.stop_hook_active {
             return Ok(TerminalCompositionDisposition::NotTerminal);
         }
-        return Err("종료 Stop에 저장된 종료 준비가 없습니다".into());
+        return Err("terminal Stop lacks its durable terminal preparation".into());
     };
     let prepared_id = final_close.prepared_id();
     if prepared.logical_cycle_id() != input.logical_cycle_id
@@ -357,7 +357,7 @@ pub(crate) fn persist_terminal_bound(
             != Sha256Digest::of_payload(final_close.final_text.as_bytes())
         || !final_close.basis.matches_exact_prepared_basis(prepared.basis())
     {
-        return Err("기존 종료 준비가 정식 FinalClose와 다릅니다".into());
+        return Err("existing terminal preparation differs from canonical FinalClose".into());
     }
     let (store, project_id) = open_owned_history(
         input.bootstrap_root,
@@ -485,22 +485,22 @@ fn read_final_close(
         return Ok(None);
     }
     let records = evidence.read_cycle(logical_cycle_id)?;
-    let stored = records.last().ok_or("종료된 정식 싸이클에 FinalClose 원문이 없습니다")?;
+    let stored = records.last().ok_or("terminal canonical cycle has no FinalClose source")?;
     let source = stored.source();
     if source.cycle_id() != logical_cycle_id || source.kind() != CanonicalSourceKind::FinalClose {
-        return Err("정식 최신 종료 기록이 정확한 FinalClose 원문이 아닙니다".into());
+        return Err("terminal canonical head is not the exact FinalClose source".into());
     }
     let runtime_session_id = source
         .runtime()
         .runtime_session_ref()
         .value()
-        .ok_or("FinalClose에는 실행 세션 식별 정보가 필요합니다")?
+        .ok_or("FinalClose requires known runtime session identity")?
         .to_owned();
     let runtime_turn_id = source
         .runtime()
         .runtime_turn_ref()
         .value()
-        .ok_or("FinalClose에는 실행 턴 식별 정보가 필요합니다")?
+        .ok_or("FinalClose requires known runtime turn identity")?
         .to_owned();
     let user_terminated = matches!(
         stored.action(),
@@ -508,12 +508,12 @@ fn read_final_close(
             if action.kind() == JudgmentKind::UserTerminated
     );
     let failure_terminated = matches!(stored.action(), Some(PersistedCycleAction::Judgment(action))
-        if action.kind() == JudgmentKind::FailureTerminated);
+        if matches!(action.kind(), JudgmentKind::FailureTerminated | JudgmentKind::OperationalFailureTerminated));
     let (final_text, basis) = if failure_terminated {
         let failed = CloseLifecycleService::new(
             CanonicalEvidenceStoreFactory::new().open_read_only(canonical_database)?,
         )
-        .validate_exact_failure_termination_final_close(logical_cycle_id)?;
+        .validate_exact_any_failure_termination_final_close(logical_cycle_id)?;
         (
             failed.user_summary_input().to_owned(),
             FinalCloseBasis::FailureTerminated { reason: failed.reason().to_owned() },
@@ -541,11 +541,11 @@ fn read_final_close(
                     .find(|record| {
                         record.source().record_id() == final_report.stage9_close_record_id()
                     })
-                    .ok_or("FinalReport에 정확한 Stage 9 마감 원문이 없습니다")?;
+                    .ok_or("FinalReport lacks its exact Stage 9 close source")?;
                 let report = ReportCloseEvidence::decode(report_close.source().payload())?;
                 let publication_id = report
                     .publication()
-                    .ok_or("FinalReport Stage 9 마감에 게시본 식별 정보가 없습니다")?
+                    .ok_or("FinalReport Stage 9 close lacks its publication identity")?
                     .publication_id()
                     .to_owned();
                 (
@@ -570,7 +570,7 @@ fn read_final_close(
                     },
                 )
             }
-            _ => return Err("정식 종료 FinalClose가 지원하지 않는 단계를 사용합니다".into()),
+            _ => return Err("terminal canonical FinalClose uses an unsupported stage".into()),
         }
     };
     let receipt = CanonicalCommitReceipt::new(
@@ -601,7 +601,7 @@ fn open_owned_history(
     let store = ProjectHistoryStoreFactory::new().open_existing(&history_path)?;
     let projects = store.read_project_ids()?;
     let [project_id] = projects.as_slice() else {
-        return Err("종료 구성에는 저장된 프로젝트가 정확히 하나여야 합니다".into());
+        return Err("terminal composition requires exactly one stored project".into());
     };
     validate_current_cycle_authority(
         canonical_database,
@@ -623,7 +623,7 @@ fn open_owned_history_read_only(
     let reader = ProjectHistoryStoreFactory::new().open_read_only(&history_path)?;
     let projects = reader.read_project_ids()?;
     let [project_id] = projects.as_slice() else {
-        return Err("종료 구성에는 저장된 프로젝트가 정확히 하나여야 합니다".into());
+        return Err("terminal composition requires exactly one stored project".into());
     };
     validate_current_cycle_authority(
         canonical_database,

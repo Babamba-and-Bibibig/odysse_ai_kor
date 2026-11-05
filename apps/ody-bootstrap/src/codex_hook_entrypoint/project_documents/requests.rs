@@ -9,14 +9,14 @@ fn prompt_chain(root: &RootContext<'_>, pending: &Value) -> EntryResult<Vec<Code
     let mut seen = BTreeSet::new();
     let mut chain = Vec::new();
     loop {
-        let id = current["id"].as_str().ok_or("마감 id가 없습니다")?;
+        let id = current["id"].as_str().ok_or("missing closeout id")?;
         if !seen.insert(id.to_owned()) {
-            return Err("프로젝트 마감 영수증 계보가 반복됩니다".into());
+            return Err("project closeout receipt chain repeats".into());
         }
         chain.push(current.clone());
         let Some(previous) = current["supersedes"].as_str() else { break };
         current =
-            read_event(root, previous)?.ok_or("이전 마감 요청 영수증이 사라졌습니다")?;
+            read_event(root, previous)?.ok_or("previous closeout request receipt disappeared")?;
     }
     let mut raw_prompts = Vec::new();
     for current in chain.into_iter().rev() {
@@ -123,22 +123,22 @@ pub(super) fn validate_review(
         return Ok(());
     }
     let requests =
-        review["requests"].as_array().ok_or("실제 마감 입력을 각각 requests에서 검토하세요")?;
+        review["requests"].as_array().ok_or("review each actual closeout input in requests")?;
     let mut seen = BTreeSet::new();
     for request in requests {
-        let id = request["source_id"].as_str().ok_or("마감 요청의 source_id가 없습니다")?;
+        let id = request["source_id"].as_str().ok_or("missing closeout request source_id")?;
         if !seen.insert(id)
             || !sources.iter().any(|source| source["source_id"] == id)
             || !matches!(request["disposition"].as_str(), Some("closeout" | "after_closeout"))
             || request["reason"].as_str().is_none_or(|reason| reason.trim().is_empty())
         {
             return Err(
-                "마감 요청 검토에 알 수 없거나 반복된 출처 또는 잘못된 판단이 있습니다".into(),
+                "closeout request review has an unknown/repeated source or invalid judgment".into(),
             );
         }
     }
     if seen.len() != sources.len() {
-        return Err("완료 전에 실제 마감 입력을 모두 검토하세요".into());
+        return Err("review every actual closeout input before finishing".into());
     }
     Ok(())
 }
@@ -164,7 +164,7 @@ pub(super) fn after_release(
         return Ok(response);
     }
     let files = documents(root)?;
-    let completion_id = completion_id(pending["id"].as_str().ok_or("마감 id가 없습니다")?, &files);
+    let completion_id = completion_id(pending["id"].as_str().ok_or("missing closeout id")?, &files);
     let Some(completion) = read_event(root, &completion_id)? else { return Ok(response) };
     let Some(review) = completion["review"]["requests"].as_array() else { return Ok(response) };
     validate_review(root, &pending, &completion["review"])?;
@@ -269,7 +269,7 @@ pub(super) fn recover_output(
     let rows = RawEvidenceReadService::new(SqliteRawEvidenceReader::open_read_only(trace)?)
         .list_cycle(root.cycle_id)?;
     for row in rows.into_iter().rev().filter(|row| row.kind_raw == "ProjectDocuments") {
-        let value = read_event(&root, &row.event_id)?.ok_or("후속 요청 영수증이 사라졌습니다")?;
+        let value = read_event(&root, &row.event_id)?.ok_or("follow-up receipt disappeared")?;
         if value["phase"] != "closeout_followup_pending" {
             continue;
         }
@@ -287,7 +287,7 @@ pub(super) fn recover_output(
             root.cycle_id,
             value["root_logical_id"]
                 .as_str()
-                .ok_or("후속 요청에 원래 루트 신원이 없습니다")?,
+                .ok_or("follow-up lacks its original root identity")?,
             input.runtime_session_id(),
         )?;
         let context = handoff_context(&value);

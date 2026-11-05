@@ -24,7 +24,7 @@ pub fn bound(
     observation: &RuntimeInterruptedTurn,
 ) -> RecoveryResult<RuntimeBoundDispatch> {
     let view = DelegatedLifecycleService::project_snapshot(records, state)
-        .map_err(|_| RecoveryError("중단된 배정이 올바르지 않습니다"))?;
+        .map_err(|_| RecoveryError("invalid interrupted assignment"))?;
     let bound = match &view {
         DurableDelegatedLifecycleView::RuntimeBound(bound)
             if observation.followup_pre_id.is_none()
@@ -49,12 +49,12 @@ pub fn bound(
         {
             pending.bound()
         }
-        _ => return Err(RecoveryError("중단이 현재 미완료 담당 턴의 중단이 아닙니다")),
+        _ => return Err(RecoveryError("interruption is not the current unfinished worker turn")),
     };
     if bound.binding_record_id() != observation.binding_id
         || bound.reservation().injection_record_id() != observation.injection_id
     {
-        return Err(RecoveryError("중단이 원래 담당 연결을 변경했습니다"));
+        return Err(RecoveryError("interruption changed the original worker binding"));
     }
     Ok(bound.clone())
 }
@@ -80,16 +80,16 @@ pub fn continuation(
         return Ok(None);
     }
     let [(id, observation)] = observations.as_slice() else {
-        return Err(RecoveryError("Continue는 정확히 중단된 턴 하나를 선택해야 합니다"));
+        return Err(RecoveryError("Continue must select one exact interrupted turn"));
     };
     let bound = bound(records, state, observation)?;
     if let DurableDelegatedLifecycleView::FollowupPending(pending) =
         DelegatedLifecycleService::project_snapshot(records, state)
-            .map_err(|_| RecoveryError("계속 진행 예약이 올바르지 않습니다"))?
+            .map_err(|_| RecoveryError("invalid continuation reservation"))?
         && pending.pre().is_none()
         && pending.owner_is_current(records)
     {
-        return Err(RecoveryError("Continue가 사용하지 않은 현재 지시를 대체할 수 없습니다"));
+        return Err(RecoveryError("Continue cannot replace an unused current instruction"));
     }
     let owner = current_owner(records)?;
     if review.execution != ExecutionDisposition::Unresolved
@@ -98,7 +98,7 @@ pub fn continuation(
             != Some(bound.runtime_session_id())
     {
         return Err(RecoveryError(
-            "중단 후 계속 진행에는 미확정 효과와 원래 상위 세션이 필요합니다. 해당 담당을 계속 진행하기 전에 그 상위 세션을 다시 여세요",
+            "interrupted continuation requires unresolved effects and the original parent session; reopen that parent before continuing its worker",
         ));
     }
     Ok(Some((bound, (*id).clone(), observation.clone())))

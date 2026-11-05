@@ -33,14 +33,14 @@ impl PendingBoundary {
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         if source.envelope_hash() != receipt.envelope_hash()
             || self.exit.cycle_order().checked_add(1) != Some(receipt.order().get()) {
-            return Err("작업 토큰 인계 기준점이 변경됐습니다".into());
+            return Err("operational token handoff anchor changed".into());
         }
         let prefix = CanonicalPrefixReadService::new(
             CanonicalEvidenceStoreFactory::new().open_read_only(database)?)
             .read_prefix(cycle_id, receipt.order(), source.record_id())?;
         let entry = CanonicalAnchorV1::new(source.record_id(), receipt.order().get(),
             receipt.envelope_hash(), receipt.state().digest(), 1, prefix.digest())?;
-        self.capture.seal(database.parent().ok_or("싸이클 디렉터리가 없습니다")?, cycle_id, &self.exit, &entry)?;
+        self.capture.seal(database.parent().ok_or("missing cycle directory")?, cycle_id, &self.exit, &entry)?;
         Ok(())
     }
 }

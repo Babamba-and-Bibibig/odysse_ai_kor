@@ -12,7 +12,7 @@ use ody_domain::canonical_control::{
     CompactCheckpoint, PermissionBoundary, PermissionDecision, RecoveryAuthority,
 };
 use ody_domain::canonical_cycle::{
-    CanonicalStage, CycleState, CycleStateView, JudgmentKind, WaitReason,
+    CanonicalStage, CycleState, CycleStateView, JudgmentKind, NextDecision, WaitReason,
 };
 use ody_domain::canonical_delegation::{
     CompleteDelegatedInjection, DelegatedApprovalAuthority, DelegatedAttempt,
@@ -53,17 +53,17 @@ impl CanonicalSourceCommit {
     ) -> Result<Self, CanonicalCommitValidationError> {
         if matches!(state.view(), CycleStateView::Waiting { .. }) {
             return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
-                "대기 상태 근거에는 전용 적용 조건이 필요합니다",
+                "waiting-state evidence requires a dedicated application gate",
             ));
         }
         if is_delegated_lifecycle_source(source.kind()) {
             return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
-                "위임 수명주기 원문에는 위임 적용 조건이 필요합니다",
+                "delegated lifecycle source requires the delegated application gate",
             ));
         }
         if is_close_lifecycle_source(source.kind()) {
             return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
-                "마감 원문에는 마감 수명주기 적용 조건이 필요합니다",
+                "close source requires the close lifecycle application gate",
             ));
         }
         Self::evidence_only_internal(expected_previous_order, state, source)
@@ -108,7 +108,7 @@ impl CanonicalSourceCommit {
     ) -> Result<Self, CanonicalCommitValidationError> {
         if !is_active_delegated_stage(state) || !is_delegated_lifecycle_source(source.kind()) {
             return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
-                "위임 원문 명령에는 활성 Stage 4부터 Stage 9까지의 시도가 필요합니다",
+                "delegated source command requires an active Stage 4 through Stage 9 attempt",
             ));
         }
         Self::evidence_only_internal(expected_previous_order, state, source)
@@ -128,7 +128,7 @@ impl CanonicalSourceCommit {
         };
         if !valid {
             return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
-                "근거 전용 마감 명령에는 활성 Stage 9 보고 근거 또는 Stage 10 표시 근거가 필요합니다",
+                "evidence-only close command requires active Stage 9 report evidence or Stage 10 presentation evidence",
             ));
         }
         Self::evidence_only_internal(expected_previous_order, state, source)
@@ -171,65 +171,75 @@ impl CanonicalSourceCommit {
     ) -> Result<Self, CanonicalCommitValidationError> {
         if is_stage4_timeout_correction_action(before, &action) {
             return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
-                "차단된 Stage 4 제한 시간 정정에는 전용 복구 조건이 필요합니다",
+                "blocked Stage 4 timeout correction requires its dedicated recovery gate",
             ));
         }
         match &action {
             PersistedCycleAction::Control(_) => {
                 return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
-                    "제어 동작에는 제어 적용 조건이 필요합니다",
+                    "control action requires the control application gate",
                 ));
             }
             PersistedCycleAction::WaitResume(_) => {
                 return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
-                    "대기 재개에는 제어 적용 조건이 필요합니다",
+                    "wait resume requires the control application gate",
                 ));
             }
             PersistedCycleAction::DelegatedDispatch(_) => {
                 return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
-                    "위임 전달 동작에는 위임 수명주기 조건이 필요합니다",
+                    "delegated dispatch action requires the delegated lifecycle gate",
                 ));
             }
             PersistedCycleAction::DelegatedRuntimeStart(_) => {
                 return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
-                    "위임 실행 시작 동작에는 위임 수명주기 조건이 필요합니다",
+                    "delegated runtime-start action requires the delegated lifecycle gate",
                 ));
             }
             PersistedCycleAction::DelegatedEarlyStop(_) => {
                 return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
-                    "위임 조기 중단 동작에는 위임 수명주기 조건이 필요합니다",
+                    "delegated early-stop action requires the delegated lifecycle gate",
                 ));
             }
             PersistedCycleAction::Judgment(judgment)
                 if judgment.kind() == JudgmentKind::InterruptReceived =>
             {
                 return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
-                    "중단 판단에는 중단 제어 조건이 필요합니다",
+                    "interruption judgment requires the interruption control gate",
                 ));
             }
             PersistedCycleAction::Judgment(judgment) if judgment.kind().is_termination() => {
                 return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
-                    "종료 중단에는 전용 종료 관문이 필요합니다",
+                    "terminal interruption requires the dedicated close gate",
                 ));
             }
             PersistedCycleAction::Judgment(judgment)
-                if judgment.kind() == JudgmentKind::StageTransitionReviewed =>
+                if matches!(judgment.kind(), JudgmentKind::StageTransitionReviewed | JudgmentKind::PartialWorkForReport) =>
             {
                 return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
-                    "검토된 단계 전환에는 전용 적용 관문이 필요합니다",
+                    "reviewed stage transition requires its dedicated application gate",
                 ));
             }
             PersistedCycleAction::Judgment(_) => {}
         }
         if is_active_delegated_judgment(before, &action) {
             return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
-                "활성 Stage 4부터 Stage 9까지의 판단에는 위임 적용 조건이 필요합니다",
+                "active Stage 4 through Stage 9 judgment requires the delegated application gate",
             ));
         }
         if is_close_lifecycle_judgment(before, &action) {
             return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
-                "Stage 9 마감 또는 Stage 10 판단에는 마감 수명주기 적용 조건이 필요합니다",
+                "Stage 9 close or Stage 10 judgment requires the close lifecycle application gate",
             ));
+        }
+        Self::with_action_internal(expected_previous_order, before, after, source, action)
+    }
+
+    pub(crate) fn partial_report_with_action(
+        expected_previous_order: u64, before: CycleState, after: CycleState,
+        source: CanonicalSourceEnvelope, action: PersistedCycleAction,
+    ) -> Result<Self, CanonicalCommitValidationError> {
+        if !matches!(&action, PersistedCycleAction::Judgment(j) if j.kind() == JudgmentKind::PartialWorkForReport) {
+            return Err(CanonicalCommitValidationError::SourceSemanticMismatch("partial report requires its typed judgment"));
         }
         Self::with_action_internal(expected_previous_order, before, after, source, action)
     }
@@ -245,7 +255,7 @@ impl CanonicalSourceCommit {
             if j.kind() == JudgmentKind::StageTransitionReviewed)
         {
             return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
-                "단계 전환에는 해당 정형 판단이 필요합니다",
+                "stage transition requires its typed judgment",
             ));
         }
         Self::with_action_internal(expected_previous_order, before, after, source, action)
@@ -260,7 +270,7 @@ impl CanonicalSourceCommit {
     ) -> Result<Self, CanonicalCommitValidationError> {
         if !is_stage4_timeout_correction_action(before, &action) {
             return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
-                "Stage 4 제한 시간 정정에는 정확한 차단 재시도 동작이 필요합니다",
+                "Stage 4 timeout correction requires the exact blocked retry action",
             ));
         }
         Self::with_action_internal(expected_previous_order, before, after, source, action)
@@ -280,7 +290,7 @@ impl CanonicalSourceCommit {
                     && resume.authority_payload().is_some()
         ) {
             return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
-                "승인 명령에는 비어 있지 않은 정형 권한이 필요합니다",
+                "approval command requires nonempty typed authority",
             ));
         }
         Self::with_action_internal(expected_previous_order, before, after, source, action)
@@ -300,7 +310,7 @@ impl CanonicalSourceCommit {
                     && resume.authority_payload().is_none()
         ) {
             return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
-                "추가 확인 명령에는 정확한 권한 없는 대기 재개가 필요합니다",
+                "clarification command requires the exact authority-free wait resume",
             ));
         }
         Self::with_action_internal(expected_previous_order, before, after, source, action)
@@ -319,7 +329,7 @@ impl CanonicalSourceCommit {
                 if judgment.kind() == JudgmentKind::InterruptReceived
         ) {
             return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
-                "중단 명령에는 정확한 중단 판단이 필요합니다",
+                "interruption command requires the exact interrupt judgment",
             ));
         }
         Self::with_action_internal(expected_previous_order, before, after, source, action)
@@ -333,7 +343,7 @@ impl CanonicalSourceCommit {
     ) -> Result<Self, CanonicalCommitValidationError> {
         if !matches!(&action, PersistedCycleAction::Control(_)) {
             return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
-                "제어 명령에는 정형 제어 동작이 필요합니다",
+                "control command requires a typed control action",
             ));
         }
         Self::with_action_internal(expected_previous_order, state, state, source, action)
@@ -351,16 +361,16 @@ impl CanonicalSourceCommit {
             PersistedCycleAction::Judgment(judgment)
                 if matches!(
                     judgment.kind(),
-                    JudgmentKind::InterruptReceived | JudgmentKind::UserTerminated | JudgmentKind::FailureTerminated | JudgmentKind::StageTransitionReviewed
+                    JudgmentKind::InterruptReceived | JudgmentKind::UserTerminated | JudgmentKind::FailureTerminated | JudgmentKind::OperationalFailureTerminated | JudgmentKind::StageTransitionReviewed | JudgmentKind::PartialWorkForReport
                 )
         ) {
             return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
-                "위임 결과는 중단 또는 사용자 종료 경계를 대체할 수 없습니다",
+                "delegated result cannot replace an interruption or user-termination boundary",
             ));
         }
         if !is_active_delegated_judgment(before, &action) {
             return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
-                "위임 판단 명령에는 활성 Stage 4부터 Stage 9까지의 판단이 필요합니다",
+                "delegated judgment command requires an active Stage 4 through Stage 9 judgment",
             ));
         }
         Self::with_action_internal(expected_previous_order, before, after, source, action)
@@ -381,7 +391,7 @@ impl CanonicalSourceCommit {
             )
         {
             return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
-                "위임 경계 명령에는 활성 정형 전달 동작이 필요합니다",
+                "delegated boundary command requires an active typed dispatch action",
             ));
         }
         Self::with_action_internal(expected_previous_order, state, state, source, action)
@@ -431,7 +441,7 @@ impl CanonicalSourceCommit {
         };
         if !valid {
             return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
-                "마감 판단 명령에는 상태별 정형 마감 원문과 판단이 필요합니다",
+                "close judgment command requires the state-specific typed close source and judgment",
             ));
         }
         Self::with_action_internal(expected_previous_order, before, after, source, action)
@@ -455,7 +465,7 @@ impl CanonicalSourceCommit {
             || after.view() != CycleStateView::FinalClose
         {
             return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
-                "사용자 종료에는 미종료에서 FinalClose로 가는 정형 동작 하나가 필요합니다",
+                "user termination requires one typed nonterminal-to-FinalClose action",
             ));
         }
         Self::with_action_internal(expected_previous_order, before, after, source, action)
@@ -469,13 +479,13 @@ impl CanonicalSourceCommit {
         action: PersistedCycleAction,
     ) -> Result<Self, CanonicalCommitValidationError> {
         if !matches!(&action, PersistedCycleAction::Judgment(judgment)
-            if judgment.kind() == JudgmentKind::FailureTerminated
+            if matches!(judgment.kind(), JudgmentKind::FailureTerminated | JudgmentKind::OperationalFailureTerminated)
             && judgment.next() == ody_domain::canonical_cycle::NextDecision::FinalClose)
             || source.kind() != CanonicalSourceKind::FinalClose
             || after.view() != CycleStateView::FinalClose
         {
             return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
-                "실패 종료에는 정확히 일치하는 종료 action이 필요합니다",
+                "failure close requires its exact terminal action",
             ));
         }
         Self::with_action_internal(expected_previous_order, before, after, source, action)
@@ -500,6 +510,22 @@ impl CanonicalSourceCommit {
             after_state: CycleStateFingerprint::of(after),
             action: Some(action),
         })
+    }
+
+    /// Checks prospective progress only after the store has excluded exact stored replay.
+    /// Constructing a commit from a decoded historical action never grants a new backward write.
+    pub fn validate_new_progress(&self) -> Result<(), CanonicalCommitValidationError> {
+        use ody_domain::canonical_cycle::validate_forward_decision;
+        let direction = match self.action() {
+            Some(PersistedCycleAction::Judgment(action)) =>
+                validate_forward_decision(Some(action.expected_stage()), action.next()),
+            Some(PersistedCycleAction::WaitResume(action)) =>
+                validate_forward_decision(Some(action.expected_stage()), NextDecision::Enter(self.source.stage())),
+            _ => Ok(()),
+        };
+        direction.map_err(|_| CanonicalCommitValidationError::SourceSemanticMismatch(
+            "new progress cannot return to an earlier stage; preserve original work for reporting",
+        ))
     }
 
     /// Returns the expected last committed per-cycle order.
@@ -723,41 +749,49 @@ fn validate_direct_lineage_with_authority(
     prior: &[StoredCanonicalSource],
     authority: Option<&RecoveryAuthority>,
 ) -> Result<(), CanonicalCommitValidationError> {
+    if crate::services::operational_failure_service::is_record(record) {
+        return crate::services::operational_failure_service::validate_record(record, prior)
+            .map_err(|_| lineage_mismatch("invalid operational failure review"));
+    }
+    if crate::services::partial_report::is_record(record) {
+        return crate::services::partial_report::validate_record(record, prior)
+            .map_err(|_| lineage_mismatch("invalid partial-report entry"));
+    }
     if crate::services::stage_transition::is_record(record) {
         return crate::services::stage_transition::validate_record(record, prior)
-            .map_err(|_| lineage_mismatch("검토된 단계 전환이 올바르지 않습니다"));
+            .map_err(|_| lineage_mismatch("invalid reviewed stage transition"));
     }
     if crate::services::control_boundary_service::root_turn_recovery::is_record(record) {
         return crate::services::control_boundary_service::root_turn_recovery::record_is_exact(record, prior)
             .then_some(())
-            .ok_or_else(|| lineage_mismatch("root 턴 복구 계보가 유효하지 않습니다"));
+            .ok_or_else(|| lineage_mismatch("invalid root turn recovery lineage"));
     }
-    if matches!(record.action(), Some(PersistedCycleAction::Judgment(action)) if action.kind() == JudgmentKind::FailureTerminated)
+    if matches!(record.action(), Some(PersistedCycleAction::Judgment(action)) if matches!(action.kind(), JudgmentKind::FailureTerminated | JudgmentKind::OperationalFailureTerminated))
     {
-        let evidence = ody_domain::canonical_close::FailureTerminationEvidenceV1::decode(
+        let evidence = ody_domain::canonical_close::FailureTerminationEvidence::decode(
             record.source().payload(),
         )
-        .map_err(|_| lineage_mismatch("잘못된 실패 종료 payload입니다"))?;
+        .map_err(|_| lineage_mismatch("invalid failure close payload"))?;
         return crate::services::close_lifecycle_service::validate_failure_termination_source(
             prior,
             crate::services::canonical_evidence_service::replay_ordered_records(prior)
-                .map_err(|_| lineage_mismatch("잘못된 실패 종료 prefix입니다"))?,
+                .map_err(|_| lineage_mismatch("invalid failure close prefix"))?,
             record.source(),
             &evidence,
         )
-        .map_err(|_| lineage_mismatch("실패 종료의 계보 또는 runtime 출처가 잘못됐습니다"));
+        .map_err(|_| lineage_mismatch("invalid failure close lineage or runtime provenance"));
     }
     if crate::services::code_change_evidence::is_record(record) {
         return crate::services::code_change_evidence::validate_record(record, prior)
-            .map_err(|_| lineage_mismatch("코드 근거의 계보 또는 내용이 유효하지 않습니다"));
+            .map_err(|_| lineage_mismatch("invalid code evidence lineage or content"));
     }
     if crate::services::selective_verification::managed::execution::is_record(record) {
         return crate::services::selective_verification::managed::execution::validate_record(record, prior)
-            .map_err(|_| lineage_mismatch("잘못된 검증 실행 계보 또는 내용입니다"));
+            .map_err(|_| lineage_mismatch("invalid verification execution lineage or content"));
     }
     if crate::services::selective_verification::managed::input_review::is_record(record) {
         return crate::services::selective_verification::managed::input_review::validate_record(record, prior)
-            .map_err(|_| lineage_mismatch("검증 입력 검토의 계보 또는 내용이 올바르지 않습니다"));
+            .map_err(|_| lineage_mismatch("invalid verification input review lineage or content"));
     }
     if matches!(record.action(), Some(PersistedCycleAction::Control(action))
         if action.kind() == PersistedControlKind::UserContinuation)
@@ -769,7 +803,7 @@ fn validate_direct_lineage_with_authority(
                 )
             })
             .then_some(())
-            .ok_or_else(|| lineage_mismatch("사용자 계속 진행 계보가 올바르지 않습니다"));
+            .ok_or_else(|| lineage_mismatch("invalid user continuation lineage"));
     }
     if crate::services::runtime_recovery_service::is_retry(record) {
         return crate::services::runtime_recovery_service::validate_retry(record, prior)
@@ -787,7 +821,7 @@ fn validate_direct_lineage_with_authority(
         return crate::services::delegated_lifecycle_service::initial_review::validate_record(
             record, prior,
         )
-        .map_err(|_| lineage_mismatch("최초 전달 검토 계보가 올바르지 않습니다"));
+        .map_err(|_| lineage_mismatch("invalid initial dispatch review lineage"));
     }
     if matches!(record.action(), Some(PersistedCycleAction::Control(action))
         if action.kind() == PersistedControlKind::DelegatedFollowup)
@@ -795,7 +829,7 @@ fn validate_direct_lineage_with_authority(
         return crate::services::delegated_lifecycle_service::followup::validate_record(
             record, prior,
         )
-        .map_err(|_| lineage_mismatch("위임 후속 계보가 올바르지 않습니다"));
+        .map_err(|_| lineage_mismatch("invalid delegated followup lineage"));
     }
     if matches!(record.action(), Some(PersistedCycleAction::Control(action))
         if action.kind() == PersistedControlKind::DelegationRecovery)
@@ -839,12 +873,12 @@ fn validate_direct_lineage_with_authority(
     }
     let PersistedCycleAction::DelegatedDispatch(action) = action else { return Ok(()) };
     let Some(parent_id) = record.source.related_source_record_ids().first() else {
-        return Err(lineage_mismatch("위임 경계는 직속 상위 기록을 참조해야 합니다"));
+        return Err(lineage_mismatch("delegated boundary must reference its direct parent"));
     };
     if action.boundary().phase() == DelegatedDispatchPhase::PostToolUse
         && record.source.related_source_record_ids().len() != 1
     {
-        return Err(lineage_mismatch("위임 Post에는 직속 상위 기록이 정확히 하나여야 합니다"));
+        return Err(lineage_mismatch("delegated Post must have exactly one direct parent"));
     }
     let parent = prior
         .iter()
@@ -852,7 +886,7 @@ fn validate_direct_lineage_with_authority(
             candidate.source.cycle_id() == record.source.cycle_id()
                 && candidate.source.record_id() == parent_id
         })
-        .ok_or_else(|| lineage_mismatch("위임 경계 상위 기록이 없거나 이전 순서가 아닙니다"))?;
+        .ok_or_else(|| lineage_mismatch("delegated boundary parent is missing or not earlier"))?;
     let correlated = match action.boundary().phase() {
         DelegatedDispatchPhase::PreToolUse => reconstruct_pre(record, prior).is_some(),
         DelegatedDispatchPhase::PostToolUse => reconstruct_pre(parent, prior).is_some_and(|pre| {
@@ -862,7 +896,7 @@ fn validate_direct_lineage_with_authority(
     };
     if !correlated || has_prior_direct_child(prior, action.boundary().phase(), parent_id) {
         return Err(lineage_mismatch(
-            "위임 Pre/Post 직접 계보가 정형 상위 원문과 다릅니다",
+            "delegated Pre/Post direct lineage does not match its typed parent source",
         ));
     }
     Ok(())
@@ -899,12 +933,12 @@ fn validate_runtime_handoff_lineage(
     prior: &[StoredCanonicalSource],
 ) -> Result<(), CanonicalCommitValidationError> {
     let [predecessor_id] = record.source.related_source_record_ids() else {
-        return Err(lineage_mismatch("실행 인계는 바로 이전 기록을 참조해야 합니다"));
+        return Err(lineage_mismatch("runtime handoff must reference its immediate predecessor"));
     };
     let predecessor = prior
         .last()
         .filter(|candidate| candidate.source.record_id() == predecessor_id)
-        .ok_or_else(|| lineage_mismatch("실행 인계는 이전 기록 바로 뒤에 와야 합니다"))?;
+        .ok_or_else(|| lineage_mismatch("runtime handoff must directly follow its predecessor"))?;
     let previous_user = prior
         .iter()
         .rev()
@@ -912,7 +946,7 @@ fn validate_runtime_handoff_lineage(
             candidate.source.role() == CanonicalRole::User
                 && candidate.source.kind() == CanonicalSourceKind::UserBoundary
         })
-        .ok_or_else(|| lineage_mismatch("실행 인계에 이전 싸이클 사용자가 없습니다"))?;
+        .ok_or_else(|| lineage_mismatch("runtime handoff lacks a prior cycle user"))?;
     let cycle_user = prior
         .iter()
         .find(|candidate| {
@@ -920,7 +954,7 @@ fn validate_runtime_handoff_lineage(
                 && candidate.source.role() == CanonicalRole::User
                 && candidate.source.kind() == CanonicalSourceKind::UserBoundary
         })
-        .ok_or_else(|| lineage_mismatch("실행 인계에 싸이클 사용자 권한이 없습니다"))?;
+        .ok_or_else(|| lineage_mismatch("runtime handoff lacks cycle-user authority"))?;
     let previous_session = previous_user.source.runtime().runtime_session_ref().value();
     let previous_turn = previous_user.source.runtime().runtime_turn_ref().value();
     let incoming_session = record.source.runtime().runtime_session_ref().value();
@@ -959,7 +993,7 @@ fn validate_runtime_handoff_lineage(
         || record.before_state() != record.after_state()
     {
         return Err(lineage_mismatch(
-            "실행 인계는 상태를 보존하고 정확한 새 정식 루트 쌍 하나를 도입해야 합니다",
+            "runtime handoff must preserve state and introduce one exact new formal-root pair",
         ));
     }
     Ok(())
@@ -977,6 +1011,14 @@ fn settled_control_semantic_position(records: &[StoredCanonicalSource]) -> Optio
             continue;
         }
         match prefix[position].action() {
+            Some(PersistedCycleAction::Control(action))
+                if action.kind() == PersistedControlKind::OperationalFailureReview =>
+            {
+                crate::services::operational_failure_service::validate_record(
+                    &prefix[position], &prefix[..position],
+                ).ok()?;
+                semantic_end = position;
+            }
             Some(PersistedCycleAction::Control(action))
                 if action.kind() == PersistedControlKind::RootTurnRecovery =>
             {
@@ -1346,26 +1388,26 @@ fn validate_pending_plan_decision_lineage(
 ) -> Result<(), CanonicalCommitValidationError> {
     let [wait_id, plan_id] = record.source.related_source_record_ids() else {
         return Err(lineage_mismatch(
-            "대기 중인 계획 결정은 대기 판단 하나와 해당 계획을 참조해야 합니다",
+            "pending plan decision must reference one wait judgment and its plan",
         ));
     };
     let wait_position = prior
         .iter()
         .position(|candidate| candidate.source.record_id() == wait_id)
-        .ok_or_else(|| lineage_mismatch("대기 중인 계획 결정의 대기가 없습니다"))?;
+        .ok_or_else(|| lineage_mismatch("pending plan decision wait is missing"))?;
     let wait = &prior[wait_position];
     if settled_control_semantic_position(prior) != Some(wait_position) {
         return Err(lineage_mismatch(
-            "대기 중인 계획 결정은 해당 대기와 정확히 확정된 제어 후속 기록 뒤에만 올 수 있습니다",
+            "pending plan decision may follow only its wait and exact settled control suffix",
         ));
     }
     let Some(PersistedCycleAction::Judgment(wait_action)) = wait.action() else {
-        return Err(lineage_mismatch("대기 중인 계획 결정의 대기에 판단이 없습니다"));
+        return Err(lineage_mismatch("pending plan decision wait lacks its judgment"));
     };
     let plan = prior
         .iter()
         .find(|candidate| candidate.source.record_id() == plan_id)
-        .ok_or_else(|| lineage_mismatch("대기 중인 계획 결정의 계획이 없습니다"))?;
+        .ok_or_else(|| lineage_mismatch("pending plan decision plan is missing"))?;
     let cycle_user = prior
         .iter()
         .find(|candidate| {
@@ -1373,7 +1415,7 @@ fn validate_pending_plan_decision_lineage(
                 && candidate.source.role() == CanonicalRole::User
                 && candidate.source.kind() == CanonicalSourceKind::UserBoundary
         })
-        .ok_or_else(|| lineage_mismatch("대기 중인 계획 결정의 싸이클 권한이 없습니다"))?;
+        .ok_or_else(|| lineage_mismatch("pending plan decision cycle authority is missing"))?;
     let exact_wait = wait_action.kind() == JudgmentKind::PlanReadyForApproval
         && wait_action.next()
             == ody_domain::canonical_cycle::NextDecision::Wait {
@@ -1414,7 +1456,7 @@ fn validate_pending_plan_decision_lineage(
         || has_unconsumed_pending_plan_decision(prior)
     {
         return Err(lineage_mismatch(
-            "대기 중인 계획 결정이 실제 사용자 경계와 유일하게 일치하지 않습니다",
+            "pending plan decision does not uniquely match the actual user boundary",
         ));
     }
     Ok(())
@@ -1426,14 +1468,14 @@ fn validate_pending_plan_decision_consumption(
 ) -> Result<(), CanonicalCommitValidationError> {
     let [_, _, _] = record.source.related_source_record_ids() else {
         return Err(lineage_mismatch(
-            "계획 결정은 해당 대기·계획·대기 입력을 참조해야 합니다",
+            "plan decision must reference its wait, plan, and pending prompt",
         ));
     };
     let pending_position = settled_control_semantic_position(prior)
-        .ok_or_else(|| lineage_mismatch("계획 결정의 대기 입력이 없습니다"))?;
+        .ok_or_else(|| lineage_mismatch("plan decision pending prompt is missing"))?;
     let pending = &prior[pending_position];
     if !consumes_pending_plan_decision(pending, record) {
-        return Err(lineage_mismatch("계획 결정이 정확한 대기 입력을 사용하지 않습니다"));
+        return Err(lineage_mismatch("plan decision does not consume the exact pending prompt"));
     }
     validate_pending_plan_decision_lineage(pending, &prior[..pending_position])
 }
@@ -1444,7 +1486,7 @@ fn validate_post_judgment_recovery_lineage(
     payload: &[u8],
 ) -> Result<(), CanonicalCommitValidationError> {
     let evidence = PostJudgmentRecoveryEvidence::decode(payload)
-        .map_err(|_| lineage_mismatch("판단 후 복구의 정형 근거가 올바르지 않습니다"))?;
+        .map_err(|_| lineage_mismatch("post-judgment recovery has invalid typed evidence"))?;
     let return_position = prior
         .iter()
         .position(|candidate| {
@@ -1452,10 +1494,10 @@ fn validate_post_judgment_recovery_lineage(
                 && candidate.source().record_id() == evidence.agent_return_record_id()
                 && candidate.source().envelope_hash() == evidence.agent_return_envelope_hash()
         })
-        .ok_or_else(|| lineage_mismatch("판단 후 복구의 담당 반환이 없습니다"))?;
+        .ok_or_else(|| lineage_mismatch("post-judgment recovery agent return is missing"))?;
     let judgment_position = return_position
         .checked_add(1)
-        .ok_or_else(|| lineage_mismatch("판단 후 복구 계보 범위 초과"))?;
+        .ok_or_else(|| lineage_mismatch("post-judgment recovery lineage overflow"))?;
     let agent_return = &prior[return_position];
     let judgment = prior
         .get(judgment_position)
@@ -1466,12 +1508,12 @@ fn validate_post_judgment_recovery_lineage(
         })
         .ok_or_else(|| {
             lineage_mismatch(
-                "판단 후 복구 판단이 정확한 반환 바로 뒤에 오지 않습니다",
+                "post-judgment recovery judgment does not directly follow its exact return",
             )
         })?;
     let Some(PersistedCycleAction::Judgment(judgment_action)) = judgment.action() else {
         return Err(lineage_mismatch(
-            "판단 후 복구의 상위 기록에 저장된 판단 동작이 없습니다",
+            "post-judgment recovery parent has no durable judgment action",
         ));
     };
     let direct_recovery_order = judgment.order().get().checked_add(1) == Some(record.order().get());
@@ -1527,7 +1569,7 @@ fn validate_post_judgment_recovery_lineage(
         || duplicate_child
     {
         return Err(lineage_mismatch(
-            "판단 후 복구가 정확한 반환·판단 연결을 유일하게 사용하지 않습니다",
+            "post-judgment recovery does not uniquely consume the exact return/judgment chain",
         ));
     }
     Ok(())
@@ -1569,7 +1611,7 @@ fn validate_runtime_start_lineage(
 ) -> Result<(), CanonicalCommitValidationError> {
     let [injection_id, pre_id] = record.source.related_source_record_ids() else {
         return Err(lineage_mismatch(
-            "위임 실행 Start는 주입 하나와 선택된 Pre 하나를 참조해야 합니다",
+            "delegated runtime Start must reference one injection and one selected Pre",
         ));
     };
     let pre = prior
@@ -1579,7 +1621,7 @@ fn validate_runtime_start_lineage(
                 && candidate.source.record_id() == pre_id
         })
         .and_then(|candidate| reconstruct_pre(candidate, prior))
-        .ok_or_else(|| lineage_mismatch("위임 실행 Start에 선택된 Pre가 없습니다"))?;
+        .ok_or_else(|| lineage_mismatch("delegated runtime Start selected Pre is missing"))?;
     let correlated = pre.reservation().injection_record_id() == injection_id
         && pre.observe_runtime_start(record.source.record_id(), boundary.clone()).is_ok();
     let duplicated = prior.iter().any(|candidate| {
@@ -1589,7 +1631,7 @@ fn validate_runtime_start_lineage(
     });
     if !correlated || duplicated {
         return Err(lineage_mismatch(
-            "위임 실행 Start가 선택된 정형 Pre와 유일하게 연관되지 않습니다",
+            "delegated runtime Start does not uniquely correlate with its typed selected Pre",
         ));
     }
     Ok(())
@@ -1602,7 +1644,7 @@ fn validate_early_stop_lineage(
 ) -> Result<(), CanonicalCommitValidationError> {
     let [injection_id, pre_id] = record.source.related_source_record_ids() else {
         return Err(lineage_mismatch(
-            "위임 조기 Stop은 주입 하나와 선택된 Pre 하나를 참조해야 합니다",
+            "delegated early Stop must reference one injection and one selected Pre",
         ));
     };
     let pre = prior
@@ -1612,7 +1654,7 @@ fn validate_early_stop_lineage(
                 && candidate.source.record_id() == pre_id
         })
         .and_then(|candidate| reconstruct_pre(candidate, prior))
-        .ok_or_else(|| lineage_mismatch("위임 조기 Stop에 선택된 Pre가 없습니다"))?;
+        .ok_or_else(|| lineage_mismatch("delegated early Stop selected Pre is missing"))?;
     let correlated = pre.reservation().injection_record_id() == injection_id
         && pre.observe_early_stop(record.source.record_id(), boundary.clone()).is_ok();
     let duplicated = prior.iter().any(|candidate| {
@@ -1622,7 +1664,7 @@ fn validate_early_stop_lineage(
     });
     if !correlated || duplicated {
         return Err(lineage_mismatch(
-            "위임 조기 Stop이 선택된 정형 Pre와 유일하게 연관되지 않습니다",
+            "delegated early Stop does not uniquely correlate with its typed selected Pre",
         ));
     }
     Ok(())
@@ -1956,15 +1998,15 @@ impl From<ReplayActionError> for CanonicalCommitValidationError {
 impl fmt::Display for CanonicalCommitValidationError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Replay(error) => write!(formatter, "원자적 동작 재생 실패: {error}"),
+            Self::Replay(error) => write!(formatter, "atomic action replay failed: {error}"),
             Self::ActionResultMismatch => {
-                formatter.write_str("원자적 동작 결과가 제공된 이후 상태와 다릅니다")
+                formatter.write_str("atomic action result does not match supplied after state")
             }
             Self::StoredStateMismatch => {
-                formatter.write_str("저장된 원문 상태 지문이 정확한 재생과 다릅니다")
+                formatter.write_str("stored source state fingerprint does not match exact replay")
             }
             Self::SourceSemanticMismatch(detail) => {
-                write!(formatter, "정식 원문·동작 의미 불일치: {detail}")
+                write!(formatter, "canonical source/action semantic mismatch: {detail}")
             }
         }
     }
@@ -1984,7 +2026,7 @@ fn validate_action_source(
         PersistedCycleAction::WaitResume(_) => {
             let CycleStateView::Waiting { reason, resume_at, .. } = before.view() else {
                 return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
-                    "대기 재개 원문에는 일치하는 대기 상태가 필요합니다",
+                    "wait-resume source requires the matching waiting state",
                 ));
             };
             let kind_matches = match reason {
@@ -1995,14 +2037,14 @@ fn validate_action_source(
                 WaitReason::UserClarification => source.kind() == CanonicalSourceKind::UserBoundary,
                 _ => {
                     return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
-                        "대기 재개 원문이 지원하지 않는 대기 사유를 사용합니다",
+                        "wait-resume source uses an unsupported wait reason",
                     ));
                 }
             };
             if source.stage() != resume_at || source.role() != CanonicalRole::User || !kind_matches
             {
                 return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
-                    "대기 재개 원문은 재개 단계의 정확한 사용자 경계여야 합니다",
+                    "wait-resume source must be the exact user boundary for the resume stage",
                 ));
             }
         }
@@ -2027,20 +2069,24 @@ fn validate_judgment_source(
     source: &CanonicalSourceEnvelope,
     judgment: &PersistedJudgmentAction,
 ) -> Result<(), CanonicalCommitValidationError> {
+    if judgment.kind() == JudgmentKind::PartialWorkForReport {
+        return crate::services::partial_report::validate_source(before, source, judgment)
+            .map_err(|_| lineage_mismatch("invalid partial-report source"));
+    }
     if judgment.kind() == JudgmentKind::StageTransitionReviewed {
         return crate::services::stage_transition::validate_source(before, source, judgment)
-            .map_err(|_| lineage_mismatch("단계 전환 원문이 올바르지 않습니다"));
+            .map_err(|_| lineage_mismatch("invalid stage transition source"));
     }
     let attempt =
         before.attempt().ok_or(CanonicalCommitValidationError::SourceSemanticMismatch(
-            "판단 원문에는 활성 작업싸이클 시도가 필요합니다",
+            "judgment source requires an active cycle attempt",
         ))?;
-    if judgment.kind() == JudgmentKind::FailureTerminated {
+    if matches!(judgment.kind(), JudgmentKind::FailureTerminated | JudgmentKind::OperationalFailureTerminated) {
         let evidence =
-            ody_domain::canonical_close::FailureTerminationEvidenceV1::decode(source.payload())
+            ody_domain::canonical_close::FailureTerminationEvidence::decode(source.payload())
                 .map_err(|_| {
                     CanonicalCommitValidationError::SourceSemanticMismatch(
-                        "잘못된 실패 종료 근거입니다",
+                        "invalid failure close evidence",
                     )
                 })?;
         if source.stage() != attempt.stage()
@@ -2053,7 +2099,7 @@ fn validate_judgment_source(
             || evidence.judgment() != (judgment.kind(), judgment.next())
         {
             return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
-                "실패 종료 source와 action이 다릅니다",
+                "failure close source and action differ",
             ));
         }
         return Ok(());
@@ -2072,7 +2118,7 @@ fn validate_judgment_source(
         let evidence =
             Stage9PublicationOutcomeEvidenceV1::decode(source.payload()).map_err(|_| {
                 CanonicalCommitValidationError::SourceSemanticMismatch(
-                    "Stage 9 판단에는 정형 게시 결과 근거가 필요합니다",
+                    "Stage 9 judgment requires typed publication outcome evidence",
                 )
             })?;
         if source.stage() != CanonicalStage::ReportClose
@@ -2084,7 +2130,7 @@ fn validate_judgment_source(
             || evidence.judgment() != (judgment.kind(), judgment.next())
         {
             return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
-                "Stage 9 게시 결과와 원자적 판단이 정확히 일치해야 합니다",
+                "Stage 9 publication outcome and atomic judgment must match exactly",
             ));
         }
         return Ok(());
@@ -2095,7 +2141,7 @@ fn validate_judgment_source(
     {
         let evidence = NonSuccessTerminalEvidenceV1::decode(source.payload()).map_err(|_| {
             CanonicalCommitValidationError::SourceSemanticMismatch(
-                "차단된 Stage 9 최종 마감에는 정형 비성공 근거가 필요합니다",
+                "blocked Stage 9 final close requires typed non-success evidence",
             )
         })?;
         if source.stage() != CanonicalStage::ReportClose
@@ -2107,7 +2153,7 @@ fn validate_judgment_source(
             || evidence.judgment() != (judgment.kind(), judgment.next())
         {
             return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
-                "비성공 마감 원문·권한·원자적 판단이 정확히 일치해야 합니다",
+                "non-success close source, authority, and atomic judgment must match exactly",
             ));
         }
         return Ok(());
@@ -2117,7 +2163,7 @@ fn validate_judgment_source(
     {
         let evidence = FinalReportEvidence::decode(source.payload()).map_err(|_| {
             CanonicalCommitValidationError::SourceSemanticMismatch(
-                "최종 마감 판단에는 올바른 정형 최종 보고 본문이 필요합니다",
+                "final-close judgment requires a valid typed final-report payload",
             )
         })?;
         if source.stage() != CanonicalStage::FinalReport
@@ -2129,7 +2175,7 @@ fn validate_judgment_source(
             || evidence.judgment() != (judgment.kind(), judgment.next())
         {
             return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
-                "최종 마감 원문·실제 결과·원자적 판단이 정확히 일치해야 합니다",
+                "final-close source, factual outcome, and atomic judgment must match exactly",
             ));
         }
         return Ok(());
@@ -2139,7 +2185,7 @@ fn validate_judgment_source(
         || source.kind() != CanonicalSourceKind::OrchestraJudgment
     {
         return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
-            "판단 원문은 현재 단계와 오케스트라 판단 역할에 일치해야 합니다",
+            "judgment source must match the current stage and orchestra judgment role",
         ));
     }
     Ok(())
@@ -2153,7 +2199,7 @@ fn validate_user_termination_judgment_source(
 ) -> Result<(), CanonicalCommitValidationError> {
     let evidence = UserTerminationEvidenceV1::decode(source.payload()).map_err(|_| {
         CanonicalCommitValidationError::SourceSemanticMismatch(
-            "사용자 종료에는 올바른 정형 종료 근거가 필요합니다",
+            "user termination requires valid typed termination evidence",
         )
     })?;
     if source.stage() != expected_stage
@@ -2166,7 +2212,7 @@ fn validate_user_termination_judgment_source(
         || evidence.judgment() != (judgment.kind(), judgment.next())
     {
         return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
-            "사용자 종료 원문·정확한 근거·원자적 판단이 일치해야 합니다",
+            "user-termination source, exact evidence, and atomic judgment must match",
         ));
     }
     Ok(())
@@ -2181,19 +2227,19 @@ fn validate_control_source(
     if kind == PersistedControlKind::RootTurnRecovery {
         return crate::services::control_boundary_service::root_turn_recovery::validate_source(before, source, payload)
             .then_some(())
-            .ok_or_else(|| lineage_mismatch("root 턴 복구 원문이 유효하지 않습니다"));
+            .ok_or_else(|| lineage_mismatch("invalid root turn recovery source"));
     }
     if kind == PersistedControlKind::UserContinuation {
         return crate::services::control_boundary_service::validate_user_continuation_source(
             before, source, payload,
         )
         .then_some(())
-        .ok_or_else(|| lineage_mismatch("사용자 계속 진행 원문이 올바르지 않습니다"));
+        .ok_or_else(|| lineage_mismatch("invalid user continuation source"));
     }
     if kind == PersistedControlKind::RuntimeRecovery {
         let data =
             ody_domain::canonical_recovery::runtime::RuntimeRecoveryEvidence::decode(payload)
-                .map_err(|_| lineage_mismatch("실행 복구 조회 상태가 올바르지 않습니다"))?;
+                .map_err(|_| lineage_mismatch("invalid runtime recovery projection"))?;
         return crate::services::runtime_recovery_service::validate_source(before, source, &data)
             .map_err(|error| lineage_mismatch(error.0));
     }
@@ -2202,34 +2248,42 @@ fn validate_control_source(
             ody_domain::canonical_delegation::initial_review::InitialDispatchReview::decode(
                 payload,
             )
-            .map_err(|_| lineage_mismatch("최초 검토 조회 상태가 올바르지 않습니다"))?;
+            .map_err(|_| lineage_mismatch("invalid initial review projection"))?;
         return crate::services::delegated_lifecycle_service::initial_review::validate_source(
             before, source, &data,
         )
-        .map_err(|_| lineage_mismatch("최초 검토 원문이 올바르지 않습니다"));
+        .map_err(|_| lineage_mismatch("invalid initial review source"));
     }
     if kind == PersistedControlKind::DelegatedFollowup {
         let data =
             ody_domain::canonical_delegation::followup::DelegatedFollowupEvidenceV1::decode(
                 payload,
             )
-            .map_err(|_| lineage_mismatch("후속 조회 상태가 올바르지 않습니다"))?;
+            .map_err(|_| lineage_mismatch("invalid followup projection"))?;
         return crate::services::delegated_lifecycle_service::followup::validate_source(
             before, source, &data,
         )
-        .map_err(|_| lineage_mismatch("후속 원문이 올바르지 않습니다"));
+        .map_err(|_| lineage_mismatch("invalid followup source"));
     }
     if kind == PersistedControlKind::DelegationRecovery {
         let data = DelegationRecoveryEvidence::decode(payload)
-            .map_err(|_| lineage_mismatch("위임 복구 조회 상태가 올바르지 않습니다"))?;
+            .map_err(|_| lineage_mismatch("invalid delegation recovery projection"))?;
         return delegation_recovery_service::validate_recovery_source(before, source, &data)
             .map_err(|error| lineage_mismatch(error.0));
+    }
+    if kind == PersistedControlKind::OperationalFailureReview {
+        if payload != crate::services::code_change_evidence::projection_from_hash(source.payload_hash())
+            || source.role() != CanonicalRole::Orchestra || source.kind() != CanonicalSourceKind::RuntimeBoundary
+            || before.attempt().is_none_or(|a| source.stage() != a.stage()) {
+            return Err(lineage_mismatch("operational failure review differs from root source"));
+        }
+        return Ok(());
     }
     if kind == PersistedControlKind::DelegatedRestriction {
         if payload != crate::services::code_change_evidence::projection_from_hash(source.payload_hash())
             || !(4..=9).contains(&source.stage().number()) || source.role() != CanonicalRole::Orchestra
             || source.kind() != CanonicalSourceKind::RuntimeBoundary {
-            return Err(lineage_mismatch("권한 철회 원문이 정확한 루트 판단과 다릅니다"));
+            return Err(lineage_mismatch("withdrawal source differs from its exact root judgment"));
         }
         return Ok(());
     }
@@ -2237,7 +2291,7 @@ fn validate_control_source(
         if payload != crate::services::code_change_evidence::projection_from_hash(source.payload_hash())
             || source.stage() != CanonicalStage::Verification || source.role() != CanonicalRole::Orchestra
             || source.kind() != CanonicalSourceKind::RuntimeBoundary {
-            return Err(lineage_mismatch("입력 검토 원문이 정확한 루트 판단과 다릅니다"));
+            return Err(lineage_mismatch("input review source differs from its exact root judgment"));
         }
         return Ok(());
     }
@@ -2247,25 +2301,25 @@ fn validate_control_source(
         if payload != crate::services::code_change_evidence::projection_from_hash(source.payload_hash())
             || source.stage() != CanonicalStage::Verification || source.role() != CanonicalRole::Test
             || source.kind() != CanonicalSourceKind::RuntimeBoundary {
-            return Err(lineage_mismatch("검증 실행 출처가 정확한 실행 사실과 다릅니다"));
+            return Err(lineage_mismatch("verification execution source differs from its exact facts"));
         }
         return Ok(());
     }
     let attempt =
         before.attempt().ok_or(CanonicalCommitValidationError::SourceSemanticMismatch(
-            "제어 원문에는 활성 싸이클 시도가 필요합니다",
+            "control source requires an active cycle attempt",
         ))?;
     if kind == PersistedControlKind::PostJudgmentRecovery {
         return validate_post_judgment_recovery_source(before, source, payload);
     }
     let expected = match kind {
-        PersistedControlKind::RootTurnRecovery => unreachable!("루트 턴 복구는 위에서 검증되었습니다"),
-        PersistedControlKind::VerificationExecution | PersistedControlKind::VerificationInputReview | PersistedControlKind::DelegatedRestriction => {
-            unreachable!("검증 실행이 해당 정형 원문 검증기를 통해 반환되었습니다")
+        PersistedControlKind::RootTurnRecovery => unreachable!("root turn recovery was validated above"),
+        PersistedControlKind::VerificationExecution | PersistedControlKind::VerificationInputReview | PersistedControlKind::DelegatedRestriction | PersistedControlKind::OperationalFailureReview => {
+            unreachable!("verification execution returned through its typed source validator")
         }
         PersistedControlKind::CodeChangeEvidence => {
             if payload != crate::services::code_change_evidence::projection_from_hash(source.payload_hash()) {
-                return Err(lineage_mismatch("코드 근거의 파생 표현이 정확한 바이트와 다릅니다"));
+                return Err(lineage_mismatch("code evidence projection differs from exact bytes"));
             }
             (CanonicalRole::Codegen, CanonicalSourceKind::RuntimeBoundary)
         }
@@ -2285,19 +2339,19 @@ fn validate_control_source(
             (CanonicalRole::Orchestra, CanonicalSourceKind::RuntimeBoundary)
         }
         PersistedControlKind::PostJudgmentRecovery => {
-            unreachable!("판단 후 복구가 정형 원문 검증기를 통해 반환됐습니다")
+            unreachable!("post-judgment recovery returned through its typed source validator")
         }
         PersistedControlKind::DelegationRecovery => {
-            unreachable!("정형 복구 검증기가 반환됐습니다")
+            unreachable!("typed recovery validator returned")
         }
         PersistedControlKind::DelegatedFollowup => {
-            unreachable!("정형 후속 검증기가 반환됐습니다")
+            unreachable!("typed followup validator returned")
         }
         PersistedControlKind::InitialDispatchReview => {
-            unreachable!("정형 최초 검토 검증기가 반환됐습니다")
+            unreachable!("typed initial review validator returned")
         }
         PersistedControlKind::RuntimeRecovery => {
-            unreachable!("정형 실행 복구 검증기가 반환됐습니다")
+            unreachable!("typed runtime recovery validator returned")
         }
     };
     if source.stage() != attempt.stage()
@@ -2305,7 +2359,7 @@ fn validate_control_source(
         || source.kind() != expected.1
     {
         return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
-            "제어 원문 메타데이터가 정형 제어 동작과 다릅니다",
+            "control source metadata does not match its typed control action",
         ));
     }
     Ok(())
@@ -2318,12 +2372,12 @@ fn validate_post_judgment_recovery_source(
 ) -> Result<(), CanonicalCommitValidationError> {
     let evidence = PostJudgmentRecoveryEvidence::decode(payload).map_err(|_| {
         CanonicalCommitValidationError::SourceSemanticMismatch(
-            "판단 후 복구에는 올바른 정형 근거가 필요합니다",
+            "post-judgment recovery requires valid typed evidence",
         )
     })?;
     let attempt = DelegatedAttempt::from_active(before).map_err(|_| {
         CanonicalCommitValidationError::SourceSemanticMismatch(
-            "판단 후 복구에는 활성 위임 시도가 필요합니다",
+            "post-judgment recovery requires an active delegated attempt",
         )
     })?;
     if source.cycle_id() != evidence.cycle_id()
@@ -2341,7 +2395,7 @@ fn validate_post_judgment_recovery_source(
         || source.runtime().parent_logical_agent_id() != &ProvenanceRef::NotApplicable
     {
         return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
-            "판단 후 복구 원문·상태·정확한 확인점·출처·근거가 일치해야 합니다",
+            "post-judgment recovery source, state, exact checkpoint, provenance, and evidence must match",
         ));
     }
     Ok(())
@@ -2354,7 +2408,7 @@ fn validate_delegated_runtime_start_source(
 ) -> Result<(), CanonicalCommitValidationError> {
     let attempt = DelegatedAttempt::from_active(before).map_err(|_| {
         CanonicalCommitValidationError::SourceSemanticMismatch(
-            "위임 실행 Start에는 활성 위임 시도가 필요합니다",
+            "delegated runtime Start requires an active delegated attempt",
         )
     })?;
     if source.stage() != attempt.stage()
@@ -2367,7 +2421,7 @@ fn validate_delegated_runtime_start_source(
         || source.related_source_record_ids().len() != 2
     {
         return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
-            "위임 실행 Start의 메타데이터·정확한 원본 해시·식별 정보·계보가 정형 동작과 다릅니다",
+            "delegated runtime Start metadata, exact raw hash, identity, or lineage does not match its typed action",
         ));
     }
     Ok(())
@@ -2380,7 +2434,7 @@ fn validate_delegated_early_stop_source(
 ) -> Result<(), CanonicalCommitValidationError> {
     let attempt = DelegatedAttempt::from_active(before).map_err(|_| {
         CanonicalCommitValidationError::SourceSemanticMismatch(
-            "위임 조기 Stop에는 활성 위임 시도가 필요합니다",
+            "delegated early Stop requires an active delegated attempt",
         )
     })?;
     if source.stage() != attempt.stage()
@@ -2393,7 +2447,7 @@ fn validate_delegated_early_stop_source(
         || source.related_source_record_ids().len() != 2
     {
         return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
-            "위임 조기 Stop의 메타데이터·정확한 원본 해시·식별 정보·계보가 정형 동작과 다릅니다",
+            "delegated early Stop metadata, exact raw hash, identity, or lineage does not match its typed action",
         ));
     }
     Ok(())
@@ -2406,7 +2460,7 @@ fn validate_delegated_dispatch_source(
 ) -> Result<(), CanonicalCommitValidationError> {
     let attempt =
         before.attempt().ok_or(CanonicalCommitValidationError::SourceSemanticMismatch(
-            "위임 경계 원문에는 활성 싸이클 시도가 필요합니다",
+            "delegated boundary source requires an active cycle attempt",
         ))?;
     if !is_active_delegated_stage(before)
         || source.stage() != attempt.stage()
@@ -2425,7 +2479,7 @@ fn validate_delegated_dispatch_source(
         }
     {
         return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
-            "위임 경계 원문의 메타데이터·정확한 원본 해시·상관관계·직접 계보가 정형 동작과 다릅니다",
+            "delegated boundary source metadata, exact raw hash, correlation, or direct lineage does not match its typed action",
         ));
     }
     Ok(())
@@ -2437,14 +2491,14 @@ fn validate_evidence_only_source(
 ) -> Result<(), CanonicalCommitValidationError> {
     if is_delegated_lifecycle_source(source.kind()) && !is_active_delegated_stage(state) {
         return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
-            "위임 수명주기 원문에는 활성 Stage 4부터 Stage 9까지의 시도가 필요합니다",
+            "delegated lifecycle source requires an active Stage 4 through Stage 9 attempt",
         ));
     }
     match source.kind() {
         CanonicalSourceKind::ReportClose => {
             let evidence = ReportCloseEvidence::decode(source.payload()).map_err(|_| {
                 CanonicalCommitValidationError::SourceSemanticMismatch(
-                    "보고 마감 원문에는 올바른 정형 Stage 9 본문이 필요합니다",
+                    "report-close source requires a valid typed Stage 9 payload",
                 )
             })?;
             if source.stage() != CanonicalStage::ReportClose
@@ -2455,19 +2509,19 @@ fn validate_evidence_only_source(
                 || source.related_source_record_ids() != evidence.audited_source_record_ids()
             {
                 return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
-                    "보고 마감 원문은 활성 Stage 9 마감 작업의 정형 오케스트라 근거여야 합니다",
+                    "report-close source must be typed orchestra evidence for active Stage 9 close operations",
                 ));
             }
         }
         CanonicalSourceKind::FinalClose => {
             return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
-                "최종 마감 근거에는 원자적인 실제 판단 동작이 필요합니다",
+                "final-close evidence requires its atomic factual judgment action",
             ));
         }
         CanonicalSourceKind::ReportPresentation => {
             let evidence = ReportPresentationEvidence::decode(source.payload()).map_err(|_| {
                 CanonicalCommitValidationError::SourceSemanticMismatch(
-                    "보고 표시 원문에는 올바른 정형 Stage 10 근거가 필요합니다",
+                    "report-presentation source requires valid typed Stage 10 evidence",
                 )
             })?;
             let related = [
@@ -2481,7 +2535,7 @@ fn validate_evidence_only_source(
                 || source.related_source_record_ids() != related
             {
                 return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
-                    "보고 표시 원문은 활성 Stage 10 시도와 정확한 Stage 9 계보를 연결해야 합니다",
+                    "report-presentation source must bind the active Stage 10 attempt and exact Stage 9 lineage",
                 ));
             }
         }
@@ -2501,12 +2555,12 @@ fn validate_evidence_only_source(
         state.view()
     else {
         return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
-            "근거 전용 원문에는 활성 싸이클 상태가 필요합니다",
+            "evidence-only source requires an active cycle state",
         ));
     };
     if source.stage() != attempt.stage() {
         return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
-            "근거 전용 원문의 단계는 활성 싸이클 시도와 일치해야 합니다",
+            "evidence-only source stage must match the active cycle attempt",
         ));
     }
     if matches!(
@@ -2514,7 +2568,7 @@ fn validate_evidence_only_source(
         CanonicalSourceKind::OrchestraJudgment | CanonicalSourceKind::RuntimeBoundary
     ) {
         return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
-            "오케스트라 판단 또는 실행 경계 원문에는 해당 원자적 동작이 필요합니다",
+            "orchestra judgment or runtime boundary source requires its atomic action",
         ));
     }
     Ok(())
@@ -2526,7 +2580,7 @@ fn validate_actionless_runtime_handoff_source(
 ) -> Result<(), CanonicalCommitValidationError> {
     let Some(handoff_stage) = actionless_runtime_handoff_stage(state) else {
         return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
-            "동작 없는 실행 인계에는 지원되는 대기 또는 복구 가능한 차단 상태가 필요합니다",
+            "actionless runtime handoff requires a supported waiting or recoverable blocked state",
         ));
     };
     if source.stage() != handoff_stage
@@ -2536,7 +2590,7 @@ fn validate_actionless_runtime_handoff_source(
         || !exact_runtime_handoff_user_prompt_source(source)
     {
         return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
-            "동작 없는 실행 인계에는 정확한 실행 사용자 경계 하나가 필요합니다",
+            "actionless runtime handoff requires one exact runtime user boundary",
         ));
     }
     Ok(())
@@ -2548,7 +2602,7 @@ fn validate_stored_actionless_runtime_handoff_source(
 ) -> Result<(), CanonicalCommitValidationError> {
     let Some(handoff_stage) = actionless_runtime_handoff_stage(state) else {
         return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
-            "저장된 동작 없는 실행 인계에는 지원되는 대기 또는 복구 가능한 차단 상태가 필요합니다",
+            "stored actionless runtime handoff requires a supported waiting or recoverable blocked state",
         ));
     };
     if source.stage() != handoff_stage
@@ -2558,7 +2612,7 @@ fn validate_stored_actionless_runtime_handoff_source(
         || !exact_runtime_handoff_user_prompt_source(source)
     {
         return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
-            "저장된 동작 없는 실행 인계가 정확한 실행 근거가 아닙니다",
+            "stored actionless runtime handoff is not exact runtime evidence",
         ));
     }
     Ok(())
@@ -2578,8 +2632,8 @@ fn actionless_runtime_handoff_stage(state: CycleState) -> Option<CanonicalStage>
 
 fn exact_runtime_handoff_user_prompt_source(source: &CanonicalSourceEnvelope) -> bool {
     exact_user_prompt_source(source, |prompt| {
-        prompt.contains("작업_복구)")
-            && !["작업_시작)", "작업_계속)", "작업_종료)"]
+        prompt.contains("1작업싸이클 복구)")
+            && !["1작업싸이클 시작)", "1작업싸이클 계속)", "1작업싸이클 종료)"]
                 .iter()
                 .any(|marker| prompt.contains(marker))
     }) || exact_automatic_runtime_handoff_source(source)
@@ -2595,10 +2649,10 @@ pub(crate) fn exact_automatic_runtime_handoff_source(source: &CanonicalSourceEnv
         && exact_user_prompt_source(source, |prompt| {
             exact_nonblank_runtime_text(prompt)
                 && ![
-                    "작업_시작)",
-                    "작업_계속)",
-                    "작업_복구)",
-                    "작업_종료)",
+                    "1작업싸이클 시작)",
+                    "1작업싸이클 계속)",
+                    "1작업싸이클 복구)",
+                    "1작업싸이클 종료)",
                 ]
                 .iter()
                 .any(|marker| prompt.contains(marker))
@@ -2651,7 +2705,7 @@ fn validate_pending_plan_decision_source(
         || source.related_source_record_ids().len() != 2
     {
         return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
-            "대기 중인 계획 결정은 해당 대기·계획의 정확한 Stage 3 사용자 입력이어야 합니다",
+            "pending plan decision must be the exact Stage 3 user prompt for its wait and plan",
         ));
     }
     Ok(())

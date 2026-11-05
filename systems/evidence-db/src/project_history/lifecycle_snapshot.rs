@@ -25,7 +25,7 @@ pub(super) fn read_project_snapshot_from(
     let projections = load_projections(connection, project_id)?;
     if events.is_empty() {
         if !projections.is_empty() {
-            return Err(integrity_error("빈 프로젝트 이력에 조회 상태 행이 있습니다"));
+            return Err(integrity_error("vacant project history has projection rows"));
         }
         let first_admission = open_first_admission_stored_v1(
             project_id,
@@ -34,13 +34,13 @@ pub(super) fn read_project_snapshot_from(
             head.as_ref().map(|row| row.bytes.as_slice()),
         )
         .map_err(|error| {
-            integrity_error(format!("빈 프로젝트 이력이 올바르지 않습니다: {error:?}"))
+            integrity_error(format!("vacant project history is invalid: {error:?}"))
         })?;
         return Ok(ValidatedProjectSnapshot { first_admission, lifecycle: None });
     }
     let origin_events = events
         .get(..3)
-        .ok_or_else(|| integrity_error("프로젝트 이력에 불완전한 최초 이벤트 묶음이 있습니다"))?;
+        .ok_or_else(|| integrity_error("project history has a partial origin event bundle"))?;
     let origin_projections = origin_projection_rows(&projections)?;
     let event_bytes =
         origin_events.iter().map(|event| event.envelope.as_slice()).collect::<Vec<_>>();
@@ -50,25 +50,25 @@ pub(super) fn read_project_snapshot_from(
         &origin_projections,
         head.as_ref().map(|row| row.bytes.as_slice()),
     )
-    .map_err(|error| integrity_error(format!("저장된 최초 실행 승인이 올바르지 않습니다: {error:?}")))?;
+    .map_err(|error| integrity_error(format!("stored first admission is invalid: {error:?}")))?;
     let bundle = first_admission
         .complete_bundle()
-        .ok_or_else(|| integrity_error("비어 있지 않은 프로젝트 이력에 완전한 최초 기록이 없습니다"))?;
+        .ok_or_else(|| integrity_error("nonempty project history has no complete origin"))?;
     validate_origin_event_columns(origin_events, bundle)?;
 
     let mut lifecycle = ProjectHistoryLifecycleV1::from_first_admission(bundle)
-        .map_err(|error| integrity_error(format!("최초 수명주기가 올바르지 않습니다: {error}")))?;
+        .map_err(|error| integrity_error(format!("origin lifecycle is invalid: {error}")))?;
     for row in &events[3..] {
         let event = LifecycleEventV1::decode(&row.envelope)
-            .map_err(|error| integrity_error(format!("후속 이벤트 바이트가 올바르지 않습니다: {error}")))?;
+            .map_err(|error| integrity_error(format!("later event bytes are invalid: {error}")))?;
         validate_later_event_columns(row, &event)?;
         lifecycle = lifecycle
             .replay_stored(&event)
-            .map_err(|error| integrity_error(format!("후속 이벤트 재생 실패: {error}")))?
+            .map_err(|error| integrity_error(format!("later event replay failed: {error}")))?
             .into_lifecycle();
     }
     if lifecycle.events().len() + 3 != events.len() {
-        return Err(integrity_error("프로젝트 이벤트 개수가 수명주기 재생과 다릅니다"));
+        return Err(integrity_error("project event count differs from lifecycle replay"));
     }
     validate_projection_rows(&projections, &lifecycle)?;
     validate_head(head.as_ref(), &lifecycle)?;
@@ -81,7 +81,7 @@ pub(super) fn read_lifecycle_from(
 ) -> ProjectHistoryStoreResult<ProjectHistoryLifecycleV1> {
     read_project_snapshot_from(connection, project_id)?
         .lifecycle
-        .ok_or_else(|| integrity_error("프로젝트 이력에 완전한 수명주기가 없습니다"))
+        .ok_or_else(|| integrity_error("project history has no complete lifecycle"))
 }
 
 fn origin_projection_rows(
@@ -93,11 +93,11 @@ fn origin_projection_rows(
     let cycle =
         exactly_one(rows, |row| matches!(row.columns, ProjectionColumns::Cycle(_, _, 1, _)))?;
     let ProjectionColumns::Session(project_id, session_id, _, _) = &session.columns else {
-        unreachable!("선택된 세션 조회 상태")
+        unreachable!("selected session projection")
     };
     let cycle_id = match &cycle.columns {
         ProjectionColumns::Cycle(project, cycle, _, _) if project == project_id => cycle,
-        _ => return Err(integrity_error("최초 세션과 싸이클의 프로젝트가 다릅니다")),
+        _ => return Err(integrity_error("origin session and cycle projects differ")),
     };
     let segment = exactly_one(rows, |row| {
         matches!(
@@ -107,7 +107,7 @@ fn origin_projection_rows(
         )
     })?;
     let ProjectionColumns::Segment(_, segment_id, _, _, _, _, _, _) = &segment.columns else {
-        unreachable!("선택된 구간 조회 상태")
+        unreachable!("selected segment projection")
     };
     let anchor = exactly_one(rows, |row| {
         matches!(
@@ -127,9 +127,9 @@ fn exactly_one(
     predicate: impl Fn(&ProjectionRow) -> bool,
 ) -> ProjectHistoryStoreResult<&ProjectionRow> {
     let mut matches = rows.iter().filter(|row| predicate(row));
-    let row = matches.next().ok_or_else(|| integrity_error("최초 조회 상태가 없습니다"))?;
+    let row = matches.next().ok_or_else(|| integrity_error("origin projection is missing"))?;
     if matches.next().is_some() {
-        return Err(integrity_error("최초 조회 상태가 모호합니다"));
+        return Err(integrity_error("origin projection is ambiguous"));
     }
     Ok(row)
 }
@@ -157,7 +157,7 @@ fn validate_later_event_columns(
     if exact {
         Ok(())
     } else {
-        Err(integrity_error("후속 이벤트 열이 정확한 봉투 재생과 다릅니다"))
+        Err(integrity_error("later event columns differ from exact envelope replay"))
     }
 }
 
@@ -166,15 +166,15 @@ fn validate_projection_rows(
     lifecycle: &ProjectHistoryLifecycleV1,
 ) -> ProjectHistoryStoreResult<()> {
     let expected = ProjectHistoryProjectionRowsV1::from_lifecycle(lifecycle)
-        .map_err(|error| integrity_error(format!("조회 상태 재생 실패: {error}")))?;
+        .map_err(|error| integrity_error(format!("projection replay failed: {error}")))?;
     if actual.len() != expected.rows().len() {
-        return Err(integrity_error("조회 상태 행 개수가 수명주기 재생과 다릅니다"));
+        return Err(integrity_error("projection row count differs from lifecycle replay"));
     }
     for (actual, expected) in actual.iter().zip(expected.rows()) {
         if actual.decoded.bytes() != expected.bytes()
             || !projection_columns_match(&actual.columns, expected.columns())
         {
-            return Err(integrity_error("조회 상태 행이 수명주기 재생과 다릅니다"));
+            return Err(integrity_error("projection row differs from lifecycle replay"));
         }
     }
     Ok(())
@@ -184,22 +184,22 @@ fn validate_head(
     row: Option<&super::snapshot::HeadRow>,
     lifecycle: &ProjectHistoryLifecycleV1,
 ) -> ProjectHistoryStoreResult<()> {
-    let row = row.ok_or_else(|| integrity_error("완전한 수명주기에 프로젝트 최신 상태가 없습니다"))?;
+    let row = row.ok_or_else(|| integrity_error("complete lifecycle has no project head"))?;
     let expected = FirstAdmissionHeadV1::new(
         lifecycle.first_admission().project_id(),
         lifecycle.head_order(),
         lifecycle.head_event_hash(),
         lifecycle.head_state_hash(),
     )
-    .map_err(|error| integrity_error(format!("수명주기 최신 상태가 올바르지 않습니다: {error}")))?;
+    .map_err(|error| integrity_error(format!("lifecycle head is invalid: {error}")))?;
     let decoded = FirstAdmissionHeadV1::decode(expected.project_id(), &row.bytes)
-        .map_err(|error| integrity_error(format!("저장된 최신 상태 바이트가 올바르지 않습니다: {error}")))?;
+        .map_err(|error| integrity_error(format!("stored head bytes are invalid: {error}")))?;
     if decoded != expected
         || u64::try_from(row.last_order).ok() != Some(expected.project_order())
         || digest(&row.last_event_hash)? != expected.event_hash()
         || digest(&row.state_hash)? != expected.state_hash()
     {
-        return Err(integrity_error("프로젝트 최신 상태가 수명주기 재생과 다릅니다"));
+        return Err(integrity_error("project head differs from lifecycle replay"));
     }
     Ok(())
 }

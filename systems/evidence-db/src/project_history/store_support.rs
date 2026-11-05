@@ -25,7 +25,7 @@ pub(super) fn update_head(
         next.head_event_hash(),
         next.head_state_hash(),
     )
-    .map_err(|error| integrity_error(format!("다음 수명주기 최신 상태가 올바르지 않습니다: {error}")))?;
+    .map_err(|error| integrity_error(format!("next lifecycle head is invalid: {error}")))?;
     let changed = connection
         .execute(
             "UPDATE project_heads
@@ -43,11 +43,11 @@ pub(super) fn update_head(
                 previous.head_state_hash().as_bytes().as_slice(),
             ],
         )
-        .map_err(|error| storage_error(format!("프로젝트 최신 상태를 전진시킬 수 없습니다: {error}")))?;
+        .map_err(|error| storage_error(format!("project head cannot advance: {error}")))?;
     if changed != 1 {
         return Err(ProjectHistoryStoreError::new(
             ProjectHistoryStoreErrorKind::StaleHead,
-            "프로젝트 최신 상태가 예상한 정확한 이전 상태에서 전진하지 않았습니다",
+            "project head did not advance from the expected exact predecessor",
         ));
     }
     Ok(())
@@ -60,7 +60,7 @@ pub(super) fn open_writable(path: &Path) -> ProjectHistoryStoreResult<Connection
     let sqlite_path = resolve_sqlite_nofollow_path(path)?;
     Connection::open_with_flags(&sqlite_path, flags).map_err(|error| {
         storage_error(format!(
-            "{}에서 프로젝트 이력 파일을 쓰기 가능으로 열 수 없습니다: {error}",
+            "project-history file cannot open writable at {}: {error}",
             path.display()
         ))
     })
@@ -69,11 +69,11 @@ pub(super) fn open_writable(path: &Path) -> ProjectHistoryStoreResult<Connection
 pub(super) fn validate_snapshot(connection: &mut Connection) -> ProjectHistoryStoreResult<()> {
     let transaction = connection
         .transaction_with_behavior(TransactionBehavior::Deferred)
-        .map_err(|error| storage_error(format!("검증 트랜잭션을 시작할 수 없습니다: {error}")))?;
+        .map_err(|error| storage_error(format!("validation transaction cannot begin: {error}")))?;
     validate_all_projects(&transaction)?;
     transaction
         .commit()
-        .map_err(|error| storage_error(format!("검증 트랜잭션을 확정할 수 없습니다: {error}")))
+        .map_err(|error| storage_error(format!("validation transaction cannot commit: {error}")))
 }
 
 pub(super) fn insert_bundle(
@@ -95,9 +95,9 @@ pub(super) fn insert_bundle(
                 storage.project_head(),
             ],
         )
-        .map_err(|error| storage_error(format!("프로젝트 최신 상태를 삽입할 수 없습니다: {error}")))?;
+        .map_err(|error| storage_error(format!("project head cannot be inserted: {error}")))?;
     if changed != 1 {
-        return Err(integrity_error("프로젝트 최신 상태 삽입이 정확히 한 행에 적용되지 않았습니다"));
+        return Err(integrity_error("project head insert did not affect exactly one row"));
     }
     insert_event_rows(connection, bundle)?;
     insert_projection_rows(connection, bundle)
@@ -116,5 +116,5 @@ pub(super) fn disposition_error(error: FirstAdmissionDispositionError) -> Projec
             ProjectHistoryStoreErrorKind::IllegalTransition
         }
     };
-    ProjectHistoryStoreError::new(kind, format!("최초 실행 승인 처리 실패: {error:?}"))
+    ProjectHistoryStoreError::new(kind, format!("first-admission disposition failed: {error:?}"))
 }

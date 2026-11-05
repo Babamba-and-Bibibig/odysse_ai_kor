@@ -1449,7 +1449,7 @@ fn validate_file_bytes(
     maximum_bytes: Option<usize>,
 ) -> ProjectReportRuntimeResult<()> {
     if bytes.is_empty() {
-        return Err(invalid(format!("{name}은 비어 있을 수 없습니다")));
+        return Err(invalid(format!("{name} must not be empty")));
     }
     if maximum_bytes.is_some_and(|maximum| bytes.len() > maximum) {
         return Err(invalid(format!("{name} exceeds its byte limit")));

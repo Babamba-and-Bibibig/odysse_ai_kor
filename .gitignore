@@ -1,4 +1,5 @@
 /target
+/distribution/rust_source_filter/target/
 .DS_Store
 .env
 .env.*

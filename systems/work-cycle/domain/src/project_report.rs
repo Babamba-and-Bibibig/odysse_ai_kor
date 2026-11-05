@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::num::NonZeroU64;
 
-use crate::canonical_cycle::{CanonicalStage, JudgmentKind, NextDecision};
+use crate::canonical_cycle::{CanonicalStage, NextDecision};
 use crate::canonical_delegation::Stage8CheckMatrix;
 use crate::canonical_evidence::Sha256Digest;
 
@@ -525,7 +525,7 @@ impl AttemptTimeline {
                 >= pair[1].source_reference().record_order()
         }) {
             return Err(ProjectReportValidationError::InvalidHierarchy(
-                "오케스트라 결정은 엄격한 정식 기록 순서를 보존해야 합니다",
+                "orchestra decisions must preserve strict canonical record order",
             ));
         }
         if selected
@@ -533,7 +533,7 @@ impl AttemptTimeline {
             .is_some_and(|selected| !orchestra_decisions.iter().any(|item| item == selected))
         {
             return Err(ProjectReportValidationError::InvalidHierarchy(
-                "선택된 오케스트라 결정은 순서 있는 기록의 정확한 구성원이어야 합니다",
+                "the selected orchestra decision must be an exact ordered-log member",
             ));
         }
         self.orchestra_decision = selected;
@@ -627,14 +627,14 @@ pub(super) fn validate_typed_attempt_stage_membership(
 ) -> Result<(), ProjectReportValidationError> {
     if stage != 8 && attempts.iter().any(|attempt| attempt.stage8_check_matrix().is_some()) {
         return Err(ProjectReportValidationError::InvalidHierarchy(
-            "정형 Stage 8 검사표는 Stage 8에만 속합니다",
+            "a typed Stage 8 check matrix belongs only to Stage 8",
         ));
     }
     if !matches!(stage, 5 | 7)
         && attempts.iter().any(|attempt| attempt.code_change_set().is_some())
     {
         return Err(ProjectReportValidationError::InvalidHierarchy(
-            "정형 코드 변경 집합은 Stage 5 또는 Stage 7에만 속합니다",
+            "a typed code-change set belongs only to Stage 5 or Stage 7",
         ));
     }
     if stage == 5
@@ -645,7 +645,7 @@ pub(super) fn validate_typed_attempt_stage_membership(
         })
     {
         return Err(ProjectReportValidationError::InvalidHierarchy(
-            "Stage 5 코드 변경 집합은 정정 근거를 주장할 수 없습니다",
+            "a Stage 5 code-change set cannot claim correction bases",
         ));
     }
     if stage == 7
@@ -656,19 +656,19 @@ pub(super) fn validate_typed_attempt_stage_membership(
         })
     {
         return Err(ProjectReportValidationError::InvalidHierarchy(
-            "Stage 7 코드 변경 집합에는 정확한 정정 근거가 필요합니다",
+            "a Stage 7 code-change set requires exact correction bases",
         ));
     }
     if stage != 6 && attempts.iter().any(|attempt| attempt.review_finding_set().is_some()) {
         return Err(ProjectReportValidationError::InvalidHierarchy(
-            "정형 검토 지적 집합은 Stage 6에만 속합니다",
+            "a typed review-finding set belongs only to Stage 6",
         ));
     }
     if !(4..=8).contains(&stage)
         && attempts.iter().any(|attempt| attempt.delegated_instruction().is_some())
     {
         return Err(ProjectReportValidationError::InvalidHierarchy(
-            "위임 지시는 Stage 4부터 Stage 8까지에만 속합니다",
+            "a delegated instruction belongs only to Stage 4 through Stage 8",
         ));
     }
     if stage > 8
@@ -677,7 +677,7 @@ pub(super) fn validate_typed_attempt_stage_membership(
         })
     {
         return Err(ProjectReportValidationError::InvalidHierarchy(
-            "Stage 9와 Stage 10 결정은 HTML 보고 조회 범위 밖입니다",
+            "Stage 9 and Stage 10 decisions are outside the HTML report projection",
         ));
     }
     Ok(())
@@ -691,16 +691,16 @@ pub struct StageTimeline {
 }
 
 impl StageTimeline {
-    /// Checks the latest Stage 8 PASS matrix and its unique selected acceptance reference.
+    /// Checks the latest typed Stage 8 matrix and its unique, result-matched reporting acceptance.
     #[must_use]
     pub fn accepted_for_report(&self, reference: &ReportEvidenceReference) -> bool {
         let Some(attempt) = self.attempts.last() else { return false };
-        if self.stage != CanonicalStage::Verification
-            || !attempt.stage8_check_matrix().is_some_and(|matrix| matrix.outcome().requirements_satisfied())
-        { return false; }
+        if self.stage != CanonicalStage::Verification { return false; }
         let Some(selected) = attempt.orchestra_decision() else { return false };
+        if !attempt.stage8_check_matrix().is_some_and(|matrix|
+            matrix.outcome().accepts_report_judgment(selected.kind(), selected.next())) { return false; }
         let mut accepted = attempt.orchestra_decisions().iter().filter(|decision| {
-            decision.kind() == JudgmentKind::AcceptedForReport
+            decision.kind().is_report_acceptance()
                 && decision.next() == NextDecision::Enter(CanonicalStage::ReportClose)
         });
         accepted.next() == Some(selected) && accepted.next().is_none()
@@ -727,7 +727,7 @@ impl StageTimeline {
                 || attempt.review_finding_set().is_some()
         }) {
             return Err(ProjectReportValidationError::InvalidHierarchy(
-                "기존 형식 목록의 시간순 기록은 C15 정형 상세를 소유할 수 없습니다",
+                "legacy catalog timelines cannot own C15 typed detail",
             ));
         }
         attempts.sort_by_key(AttemptTimeline::sequence);
@@ -1068,43 +1068,43 @@ pub enum ProjectReportValidationError {
 impl fmt::Display for ProjectReportValidationError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::BlankText(field) => write!(formatter, "{field}는 비어 있을 수 없습니다"),
-            Self::NulText(field) => write!(formatter, "{field}에 NUL이 포함될 수 없습니다"),
+            Self::BlankText(field) => write!(formatter, "{field} must not be blank"),
+            Self::NulText(field) => write!(formatter, "{field} must not contain NUL"),
             Self::EvidenceReferenceMismatch => formatter.write_str(
-                "관측된 보고 근거에는 참조가 정확히 하나여야 하고 미제공 근거에는 참조가 없어야 합니다",
+                "observed report evidence requires exactly one reference and unavailable evidence requires none",
             ),
             Self::DuplicateEvidenceOrder(order) => {
-                write!(formatter, "정식 근거 순번 {order} 중복")
+                write!(formatter, "duplicate canonical evidence order {order}")
             }
             Self::EmptyAttempt(sequence) => {
-                write!(formatter, "시도 {sequence}에 보고 근거가 없습니다")
+                write!(formatter, "attempt {sequence} has no report evidence")
             }
             Self::DuplicateAttemptSequence(sequence) => {
-                write!(formatter, "시도 순번 {sequence} 중복")
+                write!(formatter, "duplicate attempt sequence {sequence}")
             }
-            Self::EmptyStage(stage) => write!(formatter, "Stage {stage}에 시도가 없습니다"),
-            Self::DuplicateStage(stage) => write!(formatter, "Stage {stage} 시간순 기록 중복"),
+            Self::EmptyStage(stage) => write!(formatter, "Stage {stage} has no attempts"),
+            Self::DuplicateStage(stage) => write!(formatter, "duplicate Stage {stage} timeline"),
             Self::CompleteCycleMissingFinalClose => {
-                formatter.write_str("완료된 싸이클에 관측된 최종 마감 근거가 없습니다")
+                formatter.write_str("complete cycle is missing observed final-close evidence")
             }
             Self::CompleteCycleMissingStageTen => {
-                formatter.write_str("완료된 싸이클에 Stage 10 시간순 기록이 없습니다")
+                formatter.write_str("complete cycle is missing its Stage 10 timeline")
             }
             Self::CompleteCycleMissingStageNineArtifactManifest => formatter
-                .write_str("완료된 싸이클에 Stage 9 산출물 명세 해시가 없습니다"),
+                .write_str("complete cycle is missing its Stage 9 artifact manifest hash"),
             Self::MissingCompletionDisclosure => formatter
-                .write_str("공개 사항이 있는 완료 싸이클에는 공개 사항이 하나 이상 필요합니다"),
+                .write_str("complete-with-disclosures cycle requires at least one disclosure"),
             Self::InterruptedCycleHasFinalClose => {
-                formatter.write_str("중단된 싸이클은 관측된 최종 마감을 주장할 수 없습니다")
+                formatter.write_str("interrupted cycle cannot claim an observed final close")
             }
             Self::DuplicateCycleIdentity(cycle_id) => {
-                write!(formatter, "싸이클 식별 정보 {cycle_id} 중복")
+                write!(formatter, "duplicate cycle identity {cycle_id}")
             }
             Self::DuplicateCycleSequence(sequence) => {
-                write!(formatter, "싸이클 표시 순번 {sequence} 중복")
+                write!(formatter, "duplicate cycle presentation sequence {sequence}")
             }
             Self::InvalidHierarchy(detail) => {
-                write!(formatter, "프로젝트 보고 계층이 올바르지 않습니다: {detail}")
+                write!(formatter, "invalid project report hierarchy: {detail}")
             }
             Self::DuplicateHierarchyIdentity(scope, identity) => {
                 write!(formatter, "duplicate {scope} identity {identity}")

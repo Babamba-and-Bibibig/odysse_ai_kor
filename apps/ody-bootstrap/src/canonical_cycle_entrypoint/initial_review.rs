@@ -16,19 +16,19 @@ pub(super) fn review(args: &[String], input: Vec<u8>) -> CliResult<ProtectedMuta
     let (state, order, timestamp) = mutation_state(&records, record_id)?;
     let prior = &records[..order];
     let (source, data) = if let Some(stored) = records.get(order) {
-        let data = lifecycle::decode(stored)?.ok_or("최초 검토 재생의 동작이 다릅니다")?;
+        let data = lifecycle::decode(stored)?.ok_or("initial review replay has another action")?;
         if stored.source().payload() != input || data.injection_id != injection_id {
-            return Err("최초 검토 재생이 원래 제출을 변경했습니다".into());
+            return Err("initial review replay changed the original submission".into());
         }
         (stored.source().clone(), data)
     } else {
         let DurableDelegatedLifecycleView::DispatchReserved(reservation) =
             DelegatedLifecycleService::project_snapshot(prior, state)?
         else {
-            return Err("최초 검토에는 실행되지 않은 지시 자료가 필요합니다".into());
+            return Err("initial review requires unexecuted instruction material".into());
         };
         if reservation.injection_record_id() != injection_id {
-            return Err("최초 검토에서 오래된 자료를 선택했습니다".into());
+            return Err("initial review selected stale material".into());
         }
         let injection = reservation.injection();
         let authority = open_control(database)?.recovery_authority(cycle_id)?;
@@ -47,7 +47,7 @@ pub(super) fn review(args: &[String], input: Vec<u8>) -> CliResult<ProtectedMuta
                             == Some(authority.runtime_session_id())
                         && r.source().runtime().runtime_turn_ref().value() == Some(turn)
                 })
-                .ok_or("최초 검토에 채택된 정식 소유자가 없습니다")?
+                .ok_or("initial review lacks its adopted formal owner")?
                 .1;
             related.push(owner.source().record_id().to_owned());
         }

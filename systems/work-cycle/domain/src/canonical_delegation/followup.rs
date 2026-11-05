@@ -62,25 +62,25 @@ impl DelegatedFollowupEvidenceV1 {
     /// # Errors
     /// Rejects blank/NUL identities, empty reviews/instructions and invalid text.
     pub fn validate(&self) -> Result<(), DelegationError> {
-        validate_text("후속 주입", &self.injection_id)?;
-        validate_text("후속 이전 기록", &self.predecessor_record_id)?;
+        validate_text("followup injection", &self.injection_id)?;
+        validate_text("followup predecessor", &self.predecessor_record_id)?;
         match &self.event {
             DelegatedFollowupEvent::Review { summary, rationale, instruction } => {
-                validate_text("후속 검토", summary)?;
-                validate_text("후속 근거", rationale)?;
-                validate_text("후속 지시", instruction)?;
+                validate_text("followup review", summary)?;
+                validate_text("followup rationale", rationale)?;
+                validate_text("followup instruction", instruction)?;
             }
             DelegatedFollowupEvent::Pre { review_id, call_id, target } => {
-                validate_text("후속 검토 식별자", review_id)?;
-                validate_text("후속 호출 식별자", call_id)?;
-                validate_text("후속 대상", target)?;
+                validate_text("followup review ID", review_id)?;
+                validate_text("followup call ID", call_id)?;
+                validate_text("followup target", target)?;
             }
             DelegatedFollowupEvent::Post { pre_id, call_id, .. } => {
-                validate_text("후속 Pre 식별자", pre_id)?;
-                validate_text("후속 호출 식별자", call_id)?;
+                validate_text("followup Pre ID", pre_id)?;
+                validate_text("followup call ID", call_id)?;
             }
             DelegatedFollowupEvent::Returned { pre_id, .. } => {
-                validate_text("후속 Pre 식별자", pre_id)?;
+                validate_text("followup Pre ID", pre_id)?;
             }
         }
         Ok(())

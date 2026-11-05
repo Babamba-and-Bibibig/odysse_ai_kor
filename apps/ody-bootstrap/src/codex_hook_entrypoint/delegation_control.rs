@@ -58,7 +58,7 @@ fn previous_wait_input_confirmed(
         "wait_rewrite_scope", &wait_scope(input, window))? else { return Ok(true) };
     let metadata: serde_json::Value = serde_json::from_str(&proposal.metadata_json_raw)?;
     let body: serde_json::Value = serde_json::from_str(&proposal.body)?;
-    let tool = input.tool_activity().ok_or("대기 입력이 없습니다")?;
+    let tool = input.tool_activity().ok_or("missing wait input")?;
     if metadata["producer"] != "codex_hook" || body["decision"] != "allow_updated_input"
         || metadata["session_id"].as_str() != Some(input.runtime_session_id())
         || metadata["turn_id"].as_str() != input.runtime_turn_id()
@@ -115,7 +115,7 @@ fn wait_input_checked(
     // Ordinary Stage 3/user approval waiting is not a delegated execution.
     if DelegatedAttempt::from_active(snapshot.state()).is_err() { return Ok(None); }
     if root_formal_turn_status_in_records(input, snapshot.records()) != RootFormalTurnStatus::Current {
-        return Ok(Some(CodexHookResponse::DenyPreTool { reason: "위임 대기는 현재 정식 루트 턴에서만 가능합니다".into() }));
+        return Ok(Some(CodexHookResponse::DenyPreTool { reason: "위임 대기는 현재 정식 root turn에서만 가능합니다".into() }));
     }
     let contract = NextOperationService::project_snapshot(cycle_id, snapshot)?;
     if contract.disposition() != NextOperationDisposition::AwaitExternalBoundary

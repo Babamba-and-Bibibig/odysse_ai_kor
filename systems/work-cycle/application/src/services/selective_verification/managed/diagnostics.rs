@@ -34,7 +34,7 @@ pub fn inspect(records: &[StoredCanonicalSource], state: CycleState) -> Result<V
             continue;
         }
         let owner = owners.get(receipt.injection_record_id.as_str())
-            .ok_or("실행 지시가 없습니다")?;
+            .ok_or("execution instruction is absent")?;
         let instruction = context.instruction(owner).map_err(|e| e.to_string())?;
         let current_attempt = state.attempt().is_some_and(|attempt|
             attempt.stage() == CanonicalStage::Verification
@@ -58,15 +58,15 @@ pub fn inspect(records: &[StoredCanonicalSource], state: CycleState) -> Result<V
         "runs":runs,
         "execution_authorized":false,
         "selection_guidance":if managed_selected {
-            "이 작업싸이클은 관리형 검증을 선택했습니다. 정의가 잠겨 있지 않아도 기존 형식/자유 형식으로 낮출 수 없습니다."
+            "This cycle selected managed verification; an unlocked definition does not permit a legacy/free-form downgrade."
         } else {
-            "저장된 관리형 계약이 없습니다. 새 관리형 또는 legacy 요청에도 현재 역할·단계·위임 보호 조건이 필요합니다; 직접 실행 권한이 아닙니다."
+            "No managed contract is stored. A fresh managed or legacy request still requires the current role, stage and dispatch guards; this is not direct execution permission."
         },
         "correction_guidance":if locked_by.is_some() {
-            "잠긴 정의와 실제 반환을 보존하세요. 좁은 범위의 명령/준비 변경 또는 명시적 사용자 제외에는 검토된 verification_revision 전환으로 Stage 7 준비 또는 새 Stage 8에 진입한 뒤 해당 v3 요청을 사용하세요. 새로운 목표·아키텍처·수용 조건에는 Stage 2와 새 Stage 3 승인이 필요합니다. 관측된 실행이 없다는 사실로 잠금이 해제되지는 않습니다."
+            "Preserve the locked definition and actual return. A narrow command/preparation change or explicit user exclusion uses a reviewed verification_revision transition to Stage 7 preparation or fresh Stage 8, then its v3 request. New goals, architecture or acceptance require Stage 2 and fresh Stage 3 approval; no executions observed is not an unlock."
         } else {
-            "승인된 범위 안에서 거부된 입력을 교정한 뒤 현재 동작을 사용하세요. 준비 누락은 UNRUN이며 FAIL을 만들어내지 마세요."
+            "Correct the rejected input within the approved scope, then use the current operation. Missing preparation is UNRUN, not a manufactured FAIL."
         },
-        "execution_guidance":"예약됐거나 시작됐지만 완료가 없는 실행은 조회만 하세요. 이번 요청의 거부는 이전 작업에 효과가 없었다는 증거가 아닙니다. 원래 영수증·FAIL/UNRUN·봉인된 반환을 보존하세요."
+        "execution_guidance":"Reserved or started runs with no completion are query-only. This request's rejection does not prove that earlier work had no effects. Preserve original receipts, FAIL/UNRUN and sealed returns."
     }))
 }

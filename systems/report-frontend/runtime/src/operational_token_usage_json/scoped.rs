@@ -74,7 +74,7 @@ impl OperationalScopedTokenUsage {
                 .map(|(index, part)| {
                     let (_, session) =
                         sessions.iter().find(|(id, _)| id == part.runtime_session_id()).ok_or(
-                            OperationalTokenUsageJsonError::InvalidObservation("부분 세션"),
+                            OperationalTokenUsageJsonError::InvalidObservation("part session"),
                         )?;
                     Ok(json!({"sequence": index + 1, "project_session_sequence": session.get(),
                     "availability": availability_json(part.total())}))

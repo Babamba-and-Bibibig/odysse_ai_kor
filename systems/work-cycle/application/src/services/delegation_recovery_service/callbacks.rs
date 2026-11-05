@@ -21,25 +21,25 @@ pub(super) fn target<'a>(
     let returned = lineage::record(records, return_id)?;
     let judged = lineage::record(records, judgment_id)?;
     let [injection_id, binding_id] = returned.source().related_source_record_ids() else {
-        return Err(RecoveryError("정리 대상에 원래 주입과 연결이 없습니다"));
+        return Err(RecoveryError("cleanup target lacks original injection and binding"));
     };
     let (injection_row, injected) = injection(records, injection_id)?;
     let binding = lineage::record(records, binding_id)?;
     let judgment_position = records
         .iter()
         .position(|row| row.source().record_id() == judgment_id)
-        .ok_or(RecoveryError("정리 판단이 없습니다"))?;
+        .ok_or(RecoveryError("cleanup judgment is missing"))?;
     let prefix = &records[..judgment_position];
     let view =
         crate::services::delegated_lifecycle_service::DelegatedLifecycleService::project_snapshot(
             prefix,
             lineage::replay(prefix)?,
         )
-        .map_err(|_| RecoveryError("정리 대상의 원래 수명주기 검증에 실패했습니다"))?;
+        .map_err(|_| RecoveryError("cleanup target's original lifecycle does not validate"))?;
     if !matches!(view, crate::services::delegated_lifecycle_service::DurableDelegatedLifecycleView::ResultReceivedUnjudged(ref result)
         if result.return_record_id() == return_id && result.bound().binding_record_id() == binding_id)
     {
-        return Err(RecoveryError("정리 판단이 정확히 연결된 이 결과를 사용하지 않았습니다"));
+        return Err(RecoveryError("cleanup judgment did not consume this exact bound result"));
     }
     let runtime = returned.source().runtime();
     if returned.source().kind() != CanonicalSourceKind::AgentReturn
@@ -60,7 +60,7 @@ pub(super) fn target<'a>(
         || runtime.logical_agent_id().value() != Some(injected.logical_agent_id())
         || runtime.parent_logical_agent_id().value() != Some(current.expected_logical_parent_id())
     {
-        return Err(RecoveryError("정리 대상이 이 루트가 이미 판단한 담당이 아닙니다"));
+        return Err(RecoveryError("cleanup target is not this root's already judged worker"));
     }
     Ok(returned)
 }
@@ -91,7 +91,7 @@ pub fn prepare_cleanup_callback(
         CanonicalSourceInput, ProvenanceRef, RuntimeProvenance, Sha256Digest,
     };
     let value: Value =
-        serde_json::from_slice(raw).map_err(|_| RecoveryError("네이티브 콜백이 올바르지 않습니다"))?;
+        serde_json::from_slice(raw).map_err(|_| RecoveryError("invalid native callback"))?;
     let event = value.get("hook_event_name").and_then(Value::as_str).unwrap_or_default();
     if !matches!(event, "PreToolUse" | "PostToolUse" | "SubagentStop") {
         return Ok(None);
@@ -102,9 +102,9 @@ pub fn prepare_cleanup_callback(
         records.iter().enumerate().find(|(_, row)| row.source().record_id() == record_id)
     {
         let projection =
-            decode(stored)?.ok_or(RecoveryError("정리 재생이 다른 원문과 충돌합니다"))?;
+            decode(stored)?.ok_or(RecoveryError("cleanup replay collides with another source"))?;
         if stored.source().payload() != raw {
-            return Err(RecoveryError("정리 재생 바이트가 변경됐습니다"));
+            return Err(RecoveryError("cleanup replay bytes changed"));
         }
         return Ok(Some(PreparedCleanupCallback {
             state: lineage::replay(&records[..position])?,
@@ -118,7 +118,7 @@ pub fn prepare_cleanup_callback(
             .get(name)
             .and_then(Value::as_str)
             .filter(|s| !s.trim().is_empty())
-            .ok_or(RecoveryError("정리 콜백에 실제 네이티브 식별 정보가 없습니다"))
+            .ok_or(RecoveryError("cleanup callback lacks its actual native identity"))
     };
     let mut selected = None;
     for row in records {
@@ -147,7 +147,7 @@ pub fn prepare_cleanup_callback(
         };
         if matches {
             if selected.is_some() {
-                return Err(RecoveryError("네이티브 콜백이 여러 정리 예약과 일치합니다"));
+                return Err(RecoveryError("native callback matches multiple cleanup reservations"));
             }
             selected = Some((row, data, returned));
         }
@@ -168,7 +168,7 @@ pub fn prepare_cleanup_callback(
         "PostToolUse" => DelegationRecoveryEvent::Post {
             reservation_id,
             pre_id: pre
-                .ok_or(RecoveryError("정리 Post에 사용된 Pre가 없습니다"))?
+                .ok_or(RecoveryError("cleanup Post has no consumed Pre"))?
                 .source()
                 .record_id()
                 .to_owned(),
@@ -177,7 +177,7 @@ pub fn prepare_cleanup_callback(
         "SubagentStop" => DelegationRecoveryEvent::Stop {
             reservation_id,
             pre_id: pre
-                .ok_or(RecoveryError("정리 Stop에 사용된 Pre가 없습니다"))?
+                .ok_or(RecoveryError("cleanup Stop has no consumed Pre"))?
                 .source()
                 .record_id()
                 .to_owned(),
@@ -191,11 +191,11 @@ pub fn prepare_cleanup_callback(
         hash,
         projected_event,
     )
-    .map_err(|_| RecoveryError("콜백 조회 상태가 올바르지 않습니다"))?;
+    .map_err(|_| RecoveryError("invalid callback projection"))?;
     let (injection_row, injected) = injection(records, reserved.injection_id())?;
     let actor = if event == "SubagentStop" { returned } else { injection_row };
     let known = |name, value: &str| {
-        ProvenanceRef::known(name, value).map_err(|_| RecoveryError("콜백 근거가 올바르지 않습니다"))
+        ProvenanceRef::known(name, value).map_err(|_| RecoveryError("invalid callback provenance"))
     };
     let runtime = RuntimeProvenance::new(
         known("runtime_session_ref", field("session_id")?)?,
@@ -226,7 +226,7 @@ pub fn prepare_cleanup_callback(
         },
         raw.to_vec(),
     )
-    .map_err(|_| RecoveryError("정리 원문 봉투가 올바르지 않습니다"))?;
+    .map_err(|_| RecoveryError("invalid cleanup source envelope"))?;
     Ok(Some(PreparedCleanupCallback {
         state: lineage::replay(records)?,
         order: records.len() as u64,
@@ -248,10 +248,10 @@ pub(super) fn launch(
     records: &[StoredCanonicalSource],
     reservation: &StoredCanonicalSource,
 ) -> RecoveryResult<CleanupLaunch> {
-    let data = decode(reservation)?.ok_or(RecoveryError("정리 예약이 없습니다"))?;
+    let data = decode(reservation)?.ok_or(RecoveryError("missing cleanup reservation"))?;
     let DelegationRecoveryEvent::Reserve { return_id, judgment_id, correlation, .. } = data.event()
     else {
-        return Err(RecoveryError("정리 실행에는 예약이 필요합니다"));
+        return Err(RecoveryError("cleanup launch requires a reservation"));
     };
     let (_, injected) = injection(records, data.injection_id())?;
     let returned = target(records, return_id, judgment_id, &injected)?;
@@ -259,7 +259,7 @@ pub(super) fn launch(
     Ok(CleanupLaunch {
         target: returned.source().runtime().runtime_agent_id().value().unwrap().to_owned(),
         message: format!(
-            "운영 정리만 수행하세요. 이전 작업을 반복하지 말고 대기 중인 메시지를 수신하세요. 파일 편집·도구 실행·검사·위임·이전 결과 수정을 하지 마세요. 다음 수신 확인서만 정확히 반환하세요:\n{receipt}"
+            "Operational cleanup only. Receive pending messages without repeating prior work. Do not edit files, run tools or tests, delegate, or revise your previous result. Return only this exact receipt:\n{receipt}"
         ),
         reservation_id: reservation.source().record_id().to_owned(),
     })
@@ -270,19 +270,19 @@ pub(super) fn validate_shape(
     data: &DelegationRecoveryEvidence,
 ) -> RecoveryResult<()> {
     let raw: Value = serde_json::from_slice(source.payload())
-        .map_err(|_| RecoveryError("정리 콜백 JSON이 올바르지 않습니다"))?;
+        .map_err(|_| RecoveryError("invalid cleanup callback JSON"))?;
     let expected_event = match data.event() {
         DelegationRecoveryEvent::Pre { .. } => "PreToolUse",
         DelegationRecoveryEvent::Post { .. } => "PostToolUse",
         DelegationRecoveryEvent::Stop { .. } => "SubagentStop",
-        _ => return Err(RecoveryError("네이티브 정리 콜백이 아닙니다")),
+        _ => return Err(RecoveryError("not a native cleanup callback")),
     };
     if raw.get("hook_event_name").and_then(Value::as_str) != Some(expected_event)
         || raw.get("session_id").and_then(Value::as_str)
             != source.runtime().runtime_session_ref().value()
         || raw.get("turn_id").and_then(Value::as_str) != source.runtime().runtime_turn_ref().value()
     {
-        return Err(RecoveryError("정리 콜백 근거가 원본 이벤트와 다릅니다"));
+        return Err(RecoveryError("cleanup callback provenance differs from raw event"));
     }
     match data.event() {
         DelegationRecoveryEvent::Pre { call_id, .. }
@@ -298,7 +298,7 @@ pub(super) fn validate_shape(
                 )
                 || raw.get("tool_use_id").and_then(Value::as_str) != Some(call_id)
             {
-                return Err(RecoveryError("정리 콜백이 정확한 후속 작업을 설명하지 않습니다"));
+                return Err(RecoveryError("cleanup callback does not describe its exact followup"));
             }
         }
         DelegationRecoveryEvent::Stop { child_turn_id, .. } => {
@@ -310,7 +310,7 @@ pub(super) fn validate_shape(
                 || raw.get("stop_hook_active").and_then(Value::as_bool) != Some(false)
             {
                 return Err(RecoveryError(
-                    "정리 수신 확인에는 실제 최초 하위 담당 Stop이 필요합니다",
+                    "cleanup receipt requires the actual initial child Stop",
                 ));
             }
         }
@@ -324,31 +324,31 @@ pub(super) fn validate_callback(
     source: &CanonicalSourceEnvelope,
     data: &DelegationRecoveryEvidence,
 ) -> RecoveryResult<()> {
-    let id = reservation_id(data.event()).ok_or(RecoveryError("콜백에 예약이 없습니다"))?;
+    let id = reservation_id(data.event()).ok_or(RecoveryError("callback has no reservation"))?;
     let reservation = lineage::record(records, id)?;
     let reserved = decode(reservation)?
-        .ok_or(RecoveryError("콜백이 복구 예약이 아닌 예약을 선택했습니다"))?;
+        .ok_or(RecoveryError("callback selected a non-recovery reservation"))?;
     if reserved.first_failure_id() != data.first_failure_id()
         || reserved.injection_id() != data.injection_id()
     {
-        return Err(RecoveryError("콜백이 다른 복구에 속합니다"));
+        return Err(RecoveryError("callback belongs to another recovery"));
     }
     let launch = launch(records, reservation)?;
     let raw: Value = serde_json::from_slice(source.payload())
-        .map_err(|_| RecoveryError("콜백 JSON이 올바르지 않습니다"))?;
+        .map_err(|_| RecoveryError("invalid callback JSON"))?;
     match data.event() {
         DelegationRecoveryEvent::Pre { .. } | DelegationRecoveryEvent::Post { .. } => {
             if raw.pointer("/tool_input/target").and_then(Value::as_str) != Some(&launch.target)
                 || raw.pointer("/tool_input/message").and_then(Value::as_str)
                     != Some(&launch.message)
             {
-                return Err(RecoveryError("정리 대상 또는 지시가 변경됐습니다"));
+                return Err(RecoveryError("cleanup target or instruction changed"));
             }
             if matches!(data.event(), DelegationRecoveryEvent::Post { .. }) {
                 // This is the supported followup success result. Spawn-result fields do not apply.
                 if raw.get("tool_response") != Some(&Value::String(String::new())) {
                     return Err(RecoveryError(
-                        "정리 후속 접수가 지원되는 빈 성공 응답이 아닙니다",
+                        "cleanup followup acceptance is not the supported empty success response",
                     ));
                 }
             }
@@ -373,34 +373,34 @@ pub(super) fn validate_callback(
                     != Some(receipt(data.first_failure_id(), id, correlation).as_str())
             {
                 return Err(RecoveryError(
-                    "정리 Stop이 선택된 담당의 새 연관 턴이 아닙니다",
+                    "cleanup Stop is not the selected worker's new correlated turn",
                 ));
             }
         }
-        _ => return Err(RecoveryError("지원하지 않는 정리 콜백입니다")),
+        _ => return Err(RecoveryError("unsupported cleanup callback")),
     }
     if let DelegationRecoveryEvent::Post { pre_id, call_id, .. } = data.event() {
         let pre_row = lineage::record(records, pre_id)?;
         let pre_raw: Value = serde_json::from_slice(pre_row.source().payload())
-            .map_err(|_| RecoveryError("정리 Pre JSON이 올바르지 않습니다"))?;
+            .map_err(|_| RecoveryError("invalid cleanup Pre JSON"))?;
         if pre_raw.get("tool_input") != raw.get("tool_input")
             || pre_raw.get("tool_name") != raw.get("tool_name")
         {
-            return Err(RecoveryError("정리 Post가 정확히 사용된 도구 입력을 변경했습니다"));
+            return Err(RecoveryError("cleanup Post changed the exact consumed tool input"));
         }
-        let pre = decode(pre_row)?.ok_or(RecoveryError("정리 Pre가 없습니다"))?;
+        let pre = decode(pre_row)?.ok_or(RecoveryError("cleanup Pre is absent"))?;
         if !matches!(pre.event(), DelegationRecoveryEvent::Pre { reservation_id, call_id: original }
             if reservation_id == id && original == call_id)
         {
-            return Err(RecoveryError("정리 Post의 호출 또는 예약이 다릅니다"));
+            return Err(RecoveryError("cleanup Post has another call or reservation"));
         }
     }
     if let DelegationRecoveryEvent::Stop { pre_id, .. } = data.event() {
         let pre = decode(lineage::record(records, pre_id)?)?
-            .ok_or(RecoveryError("정리 Pre가 없습니다"))?;
+            .ok_or(RecoveryError("cleanup Pre is absent"))?;
         if !matches!(pre.event(), DelegationRecoveryEvent::Pre { reservation_id, .. } if reservation_id == id)
         {
-            return Err(RecoveryError("정리 Stop에 사용된 예약이 없습니다"));
+            return Err(RecoveryError("cleanup Stop has no consumed reservation"));
         }
     }
     Ok(())

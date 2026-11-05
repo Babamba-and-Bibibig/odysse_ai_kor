@@ -16,7 +16,7 @@ use super::{
 };
 
 const FORMAL_MARKERS: [&str; 4] =
-    ["작업_시작)", "작업_계속)", "작업_복구)", "작업_종료)"];
+    ["1작업싸이클 시작)", "1작업싸이클 계속)", "1작업싸이클 복구)", "1작업싸이클 종료)"];
 
 fn continuation_stage(state: CycleState) -> Option<CanonicalStage> {
     match state.view() {

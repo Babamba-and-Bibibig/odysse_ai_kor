@@ -5,6 +5,7 @@ use std::fs;
 use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 
+use ody_application::ports::canonical_evidence_store::StoredCanonicalSource;
 use ody_application::ports::cycle_catalog_reader::{CycleCatalogReadResult, Stage9ReportReader};
 use ody_application::ports::project_history_store::ProjectHistoryReader;
 use ody_application::services::canonical_evidence_service::CanonicalPrefixReadService;
@@ -53,6 +54,7 @@ pub struct FrozenStage9ReporterInput {
 }
 
 
+
 impl FrozenStage9ReporterInput {
     /// Binds one serialized reporter handoff to its selected version and exact format.
     ///
@@ -68,23 +70,35 @@ impl FrozenStage9ReporterInput {
         let serialized_handoff = serialized_handoff.into();
         let expected_format = reporter_input_format_identifier(reporter_contract_version);
         let encoded: serde_json::Value = serde_json::from_str(&serialized_handoff)
-            .map_err(|error| integrity(format!("Stage 9 보고 담당 입력을 해독할 수 없습니다: {error}")))?;
+            .map_err(|error| integrity(format!("Stage 9 reporter input cannot decode: {error}")))?;
         if reporter_contract_version == Stage9ReporterContractVersion::V5
             && (encoded.pointer("/report_reentry/report_attempt").and_then(serde_json::Value::as_u64).is_none_or(|n| n == 0)
                 || encoded.pointer("/report_reentry/transition").is_none()
                 || encoded.pointer("/report_reentry/selected_verification").is_none()
                 || encoded.pointer("/report_reentry/selected_artifacts").and_then(serde_json::Value::as_array).is_none())
-        { return Err(integrity("보고 재진입 입력에 정확한 시도와 선택 정보가 없습니다")); }
+        { return Err(integrity("report reentry input lacks its exact attempt and selection")); }
         if format_identifier != expected_format
             || encoded.get("format_identifier").and_then(serde_json::Value::as_str)
                 != Some(expected_format)
         {
-            return Err(integrity("Stage 9 보고 담당 입력 버전과 형식 식별자가 다릅니다"));
+            return Err(integrity("Stage 9 reporter input version and format identifier differ"));
         }
+        if reporter_contract_version == Stage9ReporterContractVersion::V6 {
+            validate_incomplete_report_packet(&encoded)?;
+        }
+        if reporter_contract_version == Stage9ReporterContractVersion::V7 { validate_partial_report_packet(&encoded)?; }
         let stage1_through_stage8_token_intervals = encoded
             .get("stage1_through_stage8_token_intervals")
             .map(token_interval_codec::decode)
             .transpose()?;
+        if stage1_through_stage8_token_intervals.as_ref().is_some_and(|intervals|
+            intervals.intervals().last().is_some_and(|interval|
+                (interval.cutoff_judgment() == JudgmentKind::AcceptedIncompleteForReport)
+                    != (reporter_contract_version == Stage9ReporterContractVersion::V6)
+                || (interval.cutoff_judgment() == JudgmentKind::PartialWorkForReport)
+                    != (reporter_contract_version == Stage9ReporterContractVersion::V7))) {
+            return Err(integrity("token reporting judgment differs from the input version"));
+        }
         let requires_inner_binding = reporter_contract_version.uses_authority_owner()
             || stage1_through_stage8_token_intervals.is_some();
         let (triggering_logical_cycle_id, pre_reporter_anchor) = if requires_inner_binding {
@@ -92,12 +106,12 @@ impl FrozenStage9ReporterInput {
                 .get("triggering_logical_cycle_id")
                 .and_then(serde_json::Value::as_str)
                 .ok_or_else(|| {
-                    integrity("Stage 9 보고 담당 입력에 해당 논리 싸이클이 없습니다")
+                    integrity("Stage 9 reporter input lacks its triggering logical cycle")
                 })?
                 .to_owned();
             let pre_reporter_anchor = encoded
                 .pointer("/pre_reporter_boundary/canonical")
-                .ok_or_else(|| integrity("Stage 9 보고 담당 입력에 정식 경계가 없습니다"))
+                .ok_or_else(|| integrity("Stage 9 reporter input lacks its canonical boundary"))
                 .and_then(token_interval_codec::decode_anchor)?;
             (Some(triggering_logical_cycle_id), Some(pre_reporter_anchor))
         } else {
@@ -108,7 +122,7 @@ impl FrozenStage9ReporterInput {
                 (triggering_logical_cycle_id.as_deref(), pre_reporter_anchor.as_ref())
             else {
                 return Err(integrity(
-                    "토큰 정보를 담은 Stage 9 보고 담당 입력에 정식 연결이 없습니다",
+                    "token-bearing Stage 9 reporter input lacks its canonical binding",
                 ));
             };
             validate_token_interval_binding(intervals, triggering_cycle_id, pre_reporter_anchor)?;
@@ -151,29 +165,29 @@ impl FrozenStage9ReporterInput {
                 Stage9DeveloperPresentationReturn::Full(sequence),
             ) => return Ok(sequence),
             (
-                Stage9ReporterContractVersion::V3 | Stage9ReporterContractVersion::V4 | Stage9ReporterContractVersion::V5,
+                Stage9ReporterContractVersion::V3 | Stage9ReporterContractVersion::V4 | Stage9ReporterContractVersion::V5 | Stage9ReporterContractVersion::V6 | Stage9ReporterContractVersion::V7,
                 Stage9DeveloperPresentationReturn::Compact(sequence),
             ) => sequence,
-            _ => return Err(integrity("보고 담당 반환이 확정된 입력 버전과 다릅니다")),
+            _ => return Err(integrity("reporter return differs from the frozen input version")),
         };
         let packet: serde_json::Value = serde_json::from_str(self.serialized_handoff())
-            .map_err(|error| integrity(format!("간결한 보고 담당 입력을 해독할 수 없습니다: {error}")))?;
+            .map_err(|error| integrity(format!("compact reporter input cannot decode: {error}")))?;
         let attempts = packet["attempts"]
             .as_array()
-            .ok_or_else(|| integrity("간결한 보고 담당 입력에 순서가 있는 항목이 없습니다"))?;
+            .ok_or_else(|| integrity("compact reporter input lacks ordered entries"))?;
         let mut bindings = Vec::with_capacity(attempts.len());
         for (index, attempt) in attempts.iter().enumerate() {
             if attempt["entry"].as_u64() != Some((index + 1) as u64) {
-                return Err(integrity("간결한 보고 담당 항목 번호가 확정된 순서와 다릅니다"));
+                return Err(integrity("compact reporter entry numbers differ from frozen order"));
             }
             let text = |key: &str| {
                 attempt[key]
                     .as_str()
                     .map(str::to_owned)
-                    .ok_or_else(|| integrity(format!("간결한 보고 담당 항목에 {key}가 없습니다")))
+                    .ok_or_else(|| integrity(format!("compact reporter entry lacks {key}")))
             };
             if attempt["logical_cycle_id"].as_str() != self.triggering_logical_cycle_id() {
-                return Err(integrity("간결한 보고 담당 항목이 다른 싸이클에 속합니다"));
+                return Err(integrity("compact reporter entry belongs to another cycle"));
             }
             let stage = attempt["stage"]
                 .as_u64()
@@ -181,20 +195,20 @@ impl FrozenStage9ReporterInput {
                 .and_then(|value| {
                     ody_domain::project_history::ReportableStageV1::try_from_code(value).ok()
                 })
-                .ok_or_else(|| integrity("간결한 보고 담당 항목의 단계가 올바르지 않습니다"))?;
+                .ok_or_else(|| integrity("compact reporter entry has an invalid stage"))?;
             let attempt_sequence =
                 attempt["attempt_sequence"]
                     .as_u64()
                     .and_then(NonZeroU64::new)
-                    .ok_or_else(|| integrity("간결한 보고 담당 항목의 시도가 올바르지 않습니다"))?;
+                    .ok_or_else(|| integrity("compact reporter entry has an invalid attempt"))?;
             let source_record_ids = attempt["source_record_ids"]
                 .as_array()
-                .ok_or_else(|| integrity("간결한 보고 담당 항목에 원문 식별 정보가 없습니다"))?
+                .ok_or_else(|| integrity("compact reporter entry has no source identities"))?
                 .iter()
                 .map(|id| {
                     id.as_str()
                         .map(str::to_owned)
-                        .ok_or_else(|| integrity("간결한 보고 담당 원문 식별 정보가 올바르지 않습니다"))
+                        .ok_or_else(|| integrity("compact reporter source identity is invalid"))
                 })
                 .collect::<CycleCatalogReadResult<Vec<_>>>()?;
             bindings.push(Stage9PresentationBindingV3 {
@@ -231,6 +245,60 @@ impl FrozenStage9ReporterInput {
     }
 }
 
+pub(super) fn partial_report_binding(entry: &StoredCanonicalSource) -> CycleCatalogReadResult<serde_json::Value> {
+    let data = ody_application::services::partial_report::decode(entry.source()).map_err(integrity)?;
+    Ok(serde_json::json!({"entry":ody_application::services::stage_transition::SourceRef::of(entry), "data":data}))
+}
+fn validate_partial_report_packet(packet: &serde_json::Value) -> CycleCatalogReadResult<()> {
+    let data: ody_application::services::partial_report::PartialReport = serde_json::from_value(packet["partial_report"]["data"].clone())
+        .map_err(|e|integrity(format!("partial-report data absent or invalid: {e}")))?;
+    ody_application::services::partial_report::validate_shape(&data).map_err(integrity)?;
+    let entry: ody_application::services::stage_transition::SourceRef = serde_json::from_value(packet["partial_report"]["entry"].clone())
+        .map_err(|e|integrity(format!("partial-report entry absent or invalid: {e}")))?;
+    let boundary = &packet["pre_reporter_boundary"]["canonical"];
+    if packet["triggering_logical_cycle_id"] != data.cycle || boundary["record_id"] != entry.record_id
+        || boundary["cycle_order"] != entry.order || boundary["envelope_hash"] != entry.envelope_sha256
+        || data.head.order.checked_add(1) != Some(entry.order) {
+        return Err(integrity("partial-report entry differs from the frozen cutoff"));
+    }
+    let attempts = packet["attempts"].as_array().ok_or_else(||integrity("partial-report attempts absent"))?;
+    let matching = attempts.iter().flat_map(|a|a["orchestra_decisions"].as_array().into_iter().flatten().map(move |d|(a,d)))
+        .filter(|(_,d)|d["source_reference"]["record_id"] == entry.record_id).collect::<Vec<_>>();
+    let [(attempt, decision)] = matching.as_slice() else { return Err(integrity("partial-report entry has no unique actual decision")); };
+    if attempt["stage"] != data.from_stage || attempt["attempt_sequence"] != data.from_attempt
+        || decision["kind"] != "PartialWorkForReport"
+        || decision["source_reference"]["payload_hash"] != entry.payload_sha256
+        || decision["next"] != "Enter(ReportClose)" || decision["source_reference"]["record_order"] != entry.order {
+        return Err(integrity("partial-report attempt/decision identity changed"));
+    }
+    Ok(())
+}
+
+// V6 reuses the existing exact attempt/decision/matrix data instead of duplicating a result field.
+fn validate_incomplete_report_packet(packet: &serde_json::Value) -> CycleCatalogReadResult<()> {
+    let boundary = &packet["pre_reporter_boundary"]["canonical"];
+    let id = boundary["record_id"].as_str().ok_or_else(|| integrity("V6 report cutoff absent"))?;
+    let order = boundary["cycle_order"].as_u64().ok_or_else(|| integrity("V6 report cutoff order absent"))?;
+    let attempts = packet["attempts"].as_array().ok_or_else(|| integrity("V6 report attempts absent"))?;
+    let mut matches = 0;
+    for attempt in attempts {
+        if attempt["stage"].as_u64() != Some(8) { continue; }
+        let Some(decisions) = attempt["orchestra_decisions"].as_array() else { continue; };
+        for decision in decisions {
+            if decision["source_reference"]["record_id"].as_str() != Some(id) { continue; }
+            if decision["source_reference"]["record_order"].as_u64() != Some(order)
+                || decision["kind"] != "AcceptedIncompleteForReport"
+                || decision["next"] != "Enter(ReportClose)"
+                || !matches!(attempt["stage8_check_matrix"]["outcome"].as_str(), Some("fail" | "unrun")) {
+                return Err(integrity("V6 report cutoff does not bind a failed or unrun Stage 8 matrix"));
+            }
+            matches += 1;
+        }
+    }
+    if matches != 1 { return Err(integrity("V6 report requires one exact Stage 8 reporting decision")); }
+    Ok(())
+}
+
 fn validate_token_interval_binding(
     intervals: &OperationalTokenExecutionIntervals,
     triggering_cycle_id: &str,
@@ -239,13 +307,13 @@ fn validate_token_interval_binding(
     let final_interval = intervals
         .intervals()
         .last()
-        .ok_or_else(|| integrity("Stage 9 토큰 구간이 비어 있습니다"))?;
+        .ok_or_else(|| integrity("Stage 9 token intervals are empty"))?;
     if intervals.logical_cycle_id() != triggering_cycle_id
-        || final_interval.cutoff_judgment() != JudgmentKind::AcceptedForReport
+        || !final_interval.cutoff_judgment().is_reporting_basis()
         || final_interval.cutoff_anchor() != pre_reporter_anchor
     {
         return Err(integrity(
-            "Stage 9 토큰 구간이 해당 싸이클 또는 최종 Stage 8 기준점과 다릅니다",
+            "Stage 9 token intervals differ from the triggering cycle or final Stage 8 cutoff",
         ));
     }
     Ok(())
@@ -260,6 +328,8 @@ pub(super) const fn reporter_input_format_identifier(
         Stage9ReporterContractVersion::V3 => STAGE9_REPORTER_INPUT_FORMAT_V3,
         Stage9ReporterContractVersion::V4 => STAGE9_REPORTER_INPUT_FORMAT_V4,
         Stage9ReporterContractVersion::V5 => "xavi.stage9-reporter-evidence.v5",
+        Stage9ReporterContractVersion::V6 => "xavi.stage9-reporter-evidence.v6",
+        Stage9ReporterContractVersion::V7 => "xavi.stage9-reporter-evidence.v7",
     }
 }
 
@@ -272,6 +342,8 @@ pub(super) const fn reporter_contract_version_wire_value(
         Stage9ReporterContractVersion::V3 => "v3",
         Stage9ReporterContractVersion::V4 => "v4",
         Stage9ReporterContractVersion::V5 => "v5",
+        Stage9ReporterContractVersion::V6 => "v6",
+        Stage9ReporterContractVersion::V7 => "v7",
     }
 }
 
@@ -341,7 +413,7 @@ impl ProjectDevelopmentReportReader {
     /// as separate fields. It does not render or publish a report.
     ///
     /// # Errors
-    /// Returns an integrity error unless the supplied cutoff is the exact accepted Stage 8 judgment
+    /// Returns an integrity error unless the cutoff is the exact selected reporting judgment
     /// that entered Stage 9 and every visible segment can be projected from immutable evidence.
     pub fn freeze_stage9_reporter_input(
         &self,
@@ -353,7 +425,12 @@ impl ProjectDevelopmentReportReader {
         let project_history_cutoff = history_cutoff(&lifecycle)?;
         require_triggering_cycle_membership(&lifecycle, triggering_cycle_id)?;
         let draft = self.cycles.read_exact_draft(triggering_cycle_id)?;
-        validate_stage9_reporter_boundary(&draft, canonical_cutoff)?;
+        validate_stage9_reporter_boundary(&draft, canonical_cutoff, reporter_contract_version)?;
+        let partial = if reporter_contract_version == Stage9ReporterContractVersion::V7 {
+            let entry = draft.snapshot.records().iter().find(|r|r.source().record_id() == canonical_cutoff.record_id())
+                .ok_or_else(|| integrity("partial-report cutoff absent"))?;
+            Some(partial_report_binding(entry)?)
+        } else { None };
         let drafts = BTreeMap::from([(draft.cycle_id.clone(), draft)]);
         let attempts = assembly::first_class_reporter_attempts(
             &drafts,
@@ -364,15 +441,16 @@ impl ProjectDevelopmentReportReader {
         )?;
         if attempts.is_empty() {
             return Err(integrity(
-                "Stage 9 보고 담당 입력에 Stage 1부터 Stage 8까지의 시도가 없습니다",
+                "Stage 9 reporter input contains no Stage 1 through Stage 8 attempts",
             ));
         }
-        encode_stage9_reporter_input(
+        encode_stage9_reporter_input_inner(
             triggering_cycle_id,
             canonical_cutoff,
             project_history_cutoff,
             reporter_contract_version,
             &attempts,
+            partial,
         )
     }
 
@@ -382,31 +460,31 @@ impl ProjectDevelopmentReportReader {
     ) -> CycleCatalogReadResult<(String, ProjectHistoryLifecycleV1)> {
         let ody_root = require_plain_directory(
             &self.bootstrap_root.join(".xavi"),
-            "BootstrapRoot .xavi 디렉터리",
+            "BootstrapRoot .xavi directory",
             ody_application::ports::cycle_catalog_reader::CycleCatalogReadErrorKind::Unavailable,
         )?;
         let history_path = require_plain_file(
             &ody_root.join("bootstrap_history.sqlite3"),
-            "프로젝트 이력 데이터베이스",
+            "project-history database",
         )?;
-        require_direct_child(&ody_root, &history_path, "프로젝트 이력 데이터베이스")?;
+        require_direct_child(&ody_root, &history_path, "project-history database")?;
         let reader = ody_evidence_db::ProjectHistoryStoreFactory::new()
             .open_read_only(&history_path)
             .map_err(|error| {
-                integrity(format!("프로젝트 이력을 읽기 전용으로 열 수 없습니다: {error}"))
+                integrity(format!("project history cannot open read-only: {error}"))
             })?;
         let project_ids = reader
             .read_project_ids()
-            .map_err(|error| integrity(format!("프로젝트 식별 정보를 읽을 수 없습니다: {error}")))?;
+            .map_err(|error| integrity(format!("project identities cannot be read: {error}")))?;
         let [project_id] = project_ids.as_slice() else {
             return Err(integrity(format!(
-                "프로젝트 이력에는 프로젝트가 정확히 하나여야 합니다; 관측 개수 {}",
+                "project history must contain exactly one project; observed {}",
                 project_ids.len()
             )));
         };
         let lifecycle = reader
             .read_lifecycle(project_id)
-            .map_err(|error| integrity(format!("프로젝트 이력을 재생할 수 없습니다: {error}")))?;
+            .map_err(|error| integrity(format!("project history cannot replay: {error}")))?;
         self.cycles.require_project_root_authority(triggering_cycle_id, &self.project_root)?;
         Ok((project_id.clone(), lifecycle))
     }
@@ -420,7 +498,7 @@ fn validate_stored_reporter_handoff(
     stored_reporter_handoff: &str,
 ) -> CycleCatalogReadResult<FrozenStage9ReporterInput> {
     if stored_reporter_handoff.lines().next() != Some(STAGE9_REPORTER_HANDOFF_HEADER) {
-        return Err(integrity("저장된 Stage 9 보고 담당 인계 헤더가 올바르지 않습니다"));
+        return Err(integrity("stored Stage 9 reporter handoff header is invalid"));
     }
     let file_path = required_handoff_field(stored_reporter_handoff, "REPORTER_INPUT_FILE_PATH")?;
     let expected_hash =
@@ -428,9 +506,9 @@ fn validate_stored_reporter_handoff(
     let expected_length =
         required_handoff_field(stored_reporter_handoff, "REPORTER_INPUT_FILE_BYTE_LENGTH")?
             .parse::<u64>()
-            .map_err(|_| integrity("저장된 Stage 9 보고 담당 인계 바이트 길이가 올바르지 않습니다"))?;
+            .map_err(|_| integrity("stored Stage 9 reporter handoff byte length is invalid"))?;
     if required_handoff_field(stored_reporter_handoff, "LOGICAL_CYCLE_ID")? != triggering_cycle_id {
-        return Err(integrity("저장된 Stage 9 보고 담당 인계의 논리 싸이클이 다릅니다"));
+        return Err(integrity("stored Stage 9 reporter handoff has a different logical cycle"));
     }
     let stored_version =
         optional_handoff_field(stored_reporter_handoff, "REPORTER_CONTRACT_VERSION")?;
@@ -439,68 +517,68 @@ fn validate_stored_reporter_handoff(
 
     let ody_root = require_plain_directory(
         &bootstrap_root.join(".xavi"),
-        "BootstrapRoot .xavi 디렉터리",
+        "BootstrapRoot .xavi directory",
         ody_application::ports::cycle_catalog_reader::CycleCatalogReadErrorKind::Unavailable,
     )?;
     let cycles_root = require_plain_directory(
         &ody_root.join("cycles"),
-        "BootstrapRoot 싸이클 디렉터리",
+        "BootstrapRoot cycle directory",
         ody_application::ports::cycle_catalog_reader::CycleCatalogReadErrorKind::Unavailable,
     )?;
-    require_direct_child(&ody_root, &cycles_root, "BootstrapRoot 싸이클 디렉터리")?;
+    require_direct_child(&ody_root, &cycles_root, "BootstrapRoot cycle directory")?;
     let cycle_root = require_plain_directory(
         &cycles_root.join(triggering_cycle_id),
-        "Stage 9 보고 담당 싸이클 디렉터리",
+        "Stage 9 reporter cycle directory",
         ody_application::ports::cycle_catalog_reader::CycleCatalogReadErrorKind::Unavailable,
     )?;
-    require_direct_child(&cycles_root, &cycle_root, "Stage 9 보고 담당 싸이클 디렉터리")?;
+    require_direct_child(&cycles_root, &cycle_root, "Stage 9 reporter cycle directory")?;
     let requested_path = PathBuf::from(file_path);
-    let canonical_path = require_plain_file(&requested_path, "저장된 Stage 9 보고 담당 입력")?;
+    let canonical_path = require_plain_file(&requested_path, "stored Stage 9 reporter input")?;
     if requested_path != canonical_path {
-        return Err(integrity("저장된 Stage 9 보고 담당 입력 경로가 정식 경로가 아닙니다"));
+        return Err(integrity("stored Stage 9 reporter input path is not canonical"));
     }
-    require_direct_child(&cycle_root, &canonical_path, "저장된 Stage 9 보고 담당 입력")?;
+    require_direct_child(&cycle_root, &canonical_path, "stored Stage 9 reporter input")?;
     let expected_file_name = format!("stage9-reporter-input-{expected_hash}.md");
     if canonical_path.file_name().and_then(|value| value.to_str())
         != Some(expected_file_name.as_str())
     {
         return Err(integrity(
-            "저장된 Stage 9 보고 담당 입력 파일 이름이 선언된 해시와 다릅니다",
+            "stored Stage 9 reporter input file name differs from its declared hash",
         ));
     }
     let bytes = fs::read(&canonical_path).map_err(|error| {
-        integrity(format!("저장된 Stage 9 보고 담당 입력을 읽을 수 없습니다: {error}"))
+        integrity(format!("stored Stage 9 reporter input cannot be read: {error}"))
     })?;
     let observed_length = u64::try_from(bytes.len())
-        .map_err(|_| integrity("저장된 Stage 9 보고 담당 입력 길이가 u64 범위를 초과합니다"))?;
+        .map_err(|_| integrity("stored Stage 9 reporter input length exceeds u64"))?;
     if observed_length != expected_length
         || Sha256Digest::of_payload(&bytes).to_string() != expected_hash
     {
         return Err(integrity(
-            "저장된 Stage 9 보고 담당 입력이 정확한 인계 연결과 다릅니다",
+            "stored Stage 9 reporter input differs from its exact handoff binding",
         ));
     }
     let text = std::str::from_utf8(&bytes)
-        .map_err(|_| integrity("저장된 Stage 9 보고 담당 입력이 올바른 UTF-8이 아닙니다"))?;
+        .map_err(|_| integrity("stored Stage 9 reporter input is not valid UTF-8"))?;
     if text.matches(STAGE9_REPORTER_JSON_BEGIN).count() != 1
         || text.matches(STAGE9_REPORTER_JSON_END).count() != 1
     {
-        return Err(integrity("저장된 Stage 9 보고 담당 입력의 JSON 표식이 올바르지 않습니다"));
+        return Err(integrity("stored Stage 9 reporter input has invalid JSON markers"));
     }
     let (_, after_begin) = text
         .split_once(STAGE9_REPORTER_JSON_BEGIN)
-        .ok_or_else(|| integrity("저장된 Stage 9 보고 담당 입력에 JSON 시작 표식이 없습니다"))?;
+        .ok_or_else(|| integrity("stored Stage 9 reporter input lacks its JSON start marker"))?;
     let (serialized_handoff, _) = after_begin
         .split_once(STAGE9_REPORTER_JSON_END)
-        .ok_or_else(|| integrity("저장된 Stage 9 보고 담당 입력에 JSON 끝 표식이 없습니다"))?;
+        .ok_or_else(|| integrity("stored Stage 9 reporter input lacks its JSON end marker"))?;
     let encoded: serde_json::Value =
         serde_json::from_str(serialized_handoff.trim()).map_err(|error| {
-            integrity(format!("저장된 Stage 9 보고 담당 입력 JSON이 올바르지 않습니다: {error}"))
+            integrity(format!("stored Stage 9 reporter input JSON is invalid: {error}"))
         })?;
     let frozen_format = encoded
         .get("format_identifier")
         .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| integrity("저장된 Stage 9 보고 담당 입력에 형식 식별자가 없습니다"))?;
+        .ok_or_else(|| integrity("stored Stage 9 reporter input lacks its format identifier"))?;
     validate_reporter_binding_values(
         reporter_contract_version,
         stored_reporter_format_identifier,
@@ -516,19 +594,19 @@ fn validate_stored_reporter_handoff(
     if reporter_contract_version.uses_authority_owner() {
         if frozen.triggering_logical_cycle_id() != Some(triggering_cycle_id) {
             return Err(integrity(
-                "저장된 Stage 9 보고 담당 입력의 내부 논리 싸이클이 다릅니다",
+                "stored Stage 9 reporter input has a different inner logical cycle",
             ));
         }
         let accepted_stage8_cutoff = required_handoff_field(
             stored_reporter_handoff,
-            "ACCEPTED_STAGE8_CUTOFF_PREFIX_SHA256",
+            reporter_contract_version.cutoff_field(),
         )?;
         if frozen
             .pre_reporter_anchor()
             .is_none_or(|anchor| anchor.prefix_digest().to_string() != accepted_stage8_cutoff)
         {
             return Err(integrity(
-                "저장된 Stage 9 보고 담당 입력의 채택된 Stage 8 기준점이 다릅니다",
+                "stored Stage 9 reporter input has a different accepted Stage 8 cutoff",
             ));
         }
     }
@@ -537,7 +615,7 @@ fn validate_stored_reporter_handoff(
 
 fn required_handoff_field<'a>(handoff: &'a str, field: &str) -> CycleCatalogReadResult<&'a str> {
     optional_handoff_field(handoff, field)?
-        .ok_or_else(|| integrity(format!("저장된 Stage 9 보고 담당 인계에 {field}가 없습니다")))
+        .ok_or_else(|| integrity(format!("stored Stage 9 reporter handoff lacks {field}")))
 }
 
 fn optional_handoff_field<'a>(
@@ -549,7 +627,7 @@ fn optional_handoff_field<'a>(
     let value = values.next();
     if values.next().is_some() || value.is_some_and(|value| value.is_empty()) {
         return Err(integrity(format!(
-            "저장된 Stage 9 보고 담당 인계의 {field}가 잘못 중복되거나 비어 있습니다",
+            "stored Stage 9 reporter handoff has invalid duplicate or blank {field}",
         )));
     }
     Ok(value)
@@ -570,13 +648,13 @@ fn validate_reporter_binding_values(
             if version == expected_version && format == expected_format => {}
         _ => {
             return Err(integrity(
-                "저장된 Stage 9 보고 담당 인계 연결이 채택된 결과 버전과 다릅니다",
+                "stored Stage 9 reporter handoff binding differs from the accepted result version",
             ));
         }
     }
     if stored_reporter_format_identifier != expected_format || frozen_format != expected_format {
         return Err(integrity(
-            "저장된 Stage 9 보고 담당 선언 또는 입력 형식이 채택된 결과 버전과 다릅니다",
+            "stored Stage 9 reporter declaration or input format differs from the accepted result version",
         ));
     }
     Ok(())
@@ -608,8 +686,9 @@ impl Stage9ReportReader for ProjectDevelopmentReportReader {
             validate_stage9_reporter_boundary(
                 &draft,
                 frozen_reporter_input.pre_reporter_anchor().ok_or_else(|| {
-                    integrity("저장된 Stage 9 보고 담당 입력에 채택된 Stage 8 경계가 없습니다")
+                    integrity("stored Stage 9 reporter input lacks its accepted Stage 8 boundary")
                 })?,
+                reporter_contract_version,
             )?;
         }
         let developer_presentations =
@@ -632,7 +711,7 @@ impl Stage9ReportReader for ProjectDevelopmentReportReader {
         )?;
         if !represented.contains_key(boundary.triggering_cycle_id()) {
             return Err(integrity(
-                "Stage 9를 발생시킨 싸이클이 정식 프로젝트 이력 구간이 아닙니다",
+                "triggering Stage 9 cycle is not a first-class project-history segment",
             ));
         }
         ProjectDevelopmentReport::new_with_stage1_through_stage8_token_intervals(
@@ -658,7 +737,7 @@ fn require_triggering_cycle_membership(
         .is_some_and(|segment| segment.logical_cycle_id() == triggering_cycle_id);
     if lifecycle.phase() != LifecyclePhaseV1::Active || !current_segment_matches {
         return Err(integrity(
-            "Stage 9를 발생시킨 싸이클이 현재 활성 프로젝트 이력 구간이 아닙니다",
+            "triggering Stage 9 cycle is not the current active project-history segment",
         ));
     }
     Ok(())
@@ -675,7 +754,7 @@ fn adoption_snapshot(
                 .snapshot
                 .records()
                 .last()
-                .ok_or_else(|| integrity("채택된 정식 싸이클이 비어 있습니다"))?
+                .ok_or_else(|| integrity("adopted canonical cycle is empty"))?
                 .order();
             let database = CanonicalDatabaseIdentityV1::new(
                 CANONICAL_EVIDENCE_APPLICATION_ID_V1,
@@ -683,7 +762,7 @@ fn adoption_snapshot(
                 &draft.cycle_id,
             )
             .map_err(|error| {
-                integrity(format!("정식 데이터베이스 식별 정보가 올바르지 않습니다: {error}"))
+                integrity(format!("canonical database identity is invalid: {error}"))
             })?;
             Ok(AdoptedCycleHead::new(database, exact_anchor(draft, last_order)?))
         })
@@ -699,7 +778,7 @@ fn verify_adoption(
         || expected.cycle_heads() != observed.cycle_heads()
     {
         return Err(integrity(
-            "채택 후 정식 싸이클 집합 또는 정확한 전체 싸이클 최신 상태가 변경됐습니다",
+            "canonical cycle set or exact whole-cycle head changed after adoption",
         ));
     }
     Ok(())
@@ -709,7 +788,7 @@ fn history_cutoff(
     lifecycle: &ProjectHistoryLifecycleV1,
 ) -> CycleCatalogReadResult<ProjectHistoryReportCutoff> {
     Ok(ProjectHistoryReportCutoff::new(
-        positive(lifecycle.head_order(), "프로젝트 이력 기준점 순번")?,
+        positive(lifecycle.head_order(), "project-history cutoff order")?,
         lifecycle.head_event_hash(),
         lifecycle.head_state_hash(),
     ))
@@ -723,22 +802,22 @@ fn lifecycle_at_cutoff(
         .order()
         .get()
         .checked_sub(3)
-        .ok_or_else(|| integrity("프로젝트 이력 기준점이 최초 실행 승인보다 앞섭니다"))?;
+        .ok_or_else(|| integrity("project-history cutoff precedes first admission"))?;
     let event_count = usize::try_from(event_count)
-        .map_err(|_| integrity("프로젝트 이력 기준점 이벤트 개수가 usize 범위를 초과합니다"))?;
+        .map_err(|_| integrity("project-history cutoff event count overflows usize"))?;
     if event_count > current.events().len() {
-        return Err(integrity("프로젝트 이력 기준점이 검증된 최신 상태보다 뒤에 있습니다"));
+        return Err(integrity("project-history cutoff is ahead of the validated head"));
     }
     let mut frozen = ProjectHistoryLifecycleV1::from_first_admission(current.first_admission())
-        .map_err(|error| integrity(format!("프로젝트 이력 최초 기록을 재생할 수 없습니다: {error}")))?;
+        .map_err(|error| integrity(format!("project-history origin cannot replay: {error}")))?;
     for event in current.events().iter().take(event_count) {
         frozen = frozen
             .replay_stored(event)
-            .map_err(|error| integrity(format!("프로젝트 이력 이전 기록을 재생할 수 없습니다: {error}")))?
+            .map_err(|error| integrity(format!("project-history prefix cannot replay: {error}")))?
             .into_lifecycle();
     }
     if history_cutoff(&frozen)? != cutoff {
-        return Err(integrity("프로젝트 이력 기준점 해시가 정확한 이전 기록과 다릅니다"));
+        return Err(integrity("project-history cutoff hash does not match its exact prefix"));
     }
     Ok(frozen)
 }
@@ -749,14 +828,14 @@ fn validate_canonical_boundary(
 ) -> CycleCatalogReadResult<()> {
     let draft = drafts
         .get(boundary.triggering_cycle_id())
-        .ok_or_else(|| integrity("Stage 9를 발생시킨 싸이클에 정식 데이터베이스가 없습니다"))?;
-    let order = positive(boundary.cutoff().cycle_order(), "Stage 9 기준점 순번")?;
+        .ok_or_else(|| integrity("triggering Stage 9 cycle has no canonical database"))?;
+    let order = positive(boundary.cutoff().cycle_order(), "Stage 9 cutoff order")?;
     let record = draft
         .snapshot
         .records()
         .iter()
         .find(|record| record.order() == order)
-        .ok_or_else(|| integrity("Stage 9 기준점 기록이 없습니다"))?;
+        .ok_or_else(|| integrity("Stage 9 cutoff record is absent"))?;
     let accepted_reporter_judgment = matches!(
         record.action(),
         Some(PersistedCycleAction::Judgment(action))
@@ -768,11 +847,11 @@ fn validate_canonical_boundary(
         || !accepted_reporter_judgment
     {
         return Err(integrity(
-            "Stage 9 기준점은 정확히 채택된 보고 담당 판단 경계여야 합니다",
+            "Stage 9 cutoff must be the exact accepted reporter judgment boundary",
         ));
     }
     if exact_anchor(draft, order)? != *boundary.cutoff() {
-        return Err(integrity("Stage 9 기준점이 정식 근거와 다릅니다"));
+        return Err(integrity("Stage 9 cutoff anchor differs from canonical evidence"));
     }
     Ok(())
 }
@@ -780,18 +859,26 @@ fn validate_canonical_boundary(
 fn validate_stage9_reporter_boundary(
     draft: &CycleProjectionDraft,
     cutoff: &CanonicalAnchorV1,
+    reporter_contract_version: Stage9ReporterContractVersion,
 ) -> CycleCatalogReadResult<()> {
-    let order = positive(cutoff.cycle_order(), "Stage 8 보고 담당 입력 기준점 순번")?;
+    let order = positive(cutoff.cycle_order(), "Stage 8 reporter-input cutoff order")?;
     let record = draft
         .snapshot
         .records()
         .iter()
         .find(|record| record.order() == order)
-        .ok_or_else(|| integrity("Stage 8 보고 담당 입력 기준점 기록이 없습니다"))?;
+        .ok_or_else(|| integrity("Stage 8 reporter-input cutoff record is absent"))?;
+    if reporter_contract_version == Stage9ReporterContractVersion::V7 {
+        if !ody_application::services::partial_report::is_record(record) || exact_anchor(draft, order)? != *cutoff {
+            return Err(integrity("partial-report cutoff differs from its exact entry"));
+        }
+        ody_application::services::partial_report::decode(record.source()).map_err(integrity)?;
+        return Ok(());
+    }
     let accepted_for_report = matches!(
         record.action(),
         Some(PersistedCycleAction::Judgment(action))
-            if action.kind() == JudgmentKind::AcceptedForReport
+            if action.kind().is_report_acceptance()
                 && action.next() == NextDecision::Enter(CanonicalStage::ReportClose)
     );
     if record.source().stage() != CanonicalStage::Verification
@@ -799,32 +886,22 @@ fn validate_stage9_reporter_boundary(
         || !accepted_for_report
     {
         return Err(integrity(
-            "Stage 9 보고 담당 입력 기준점은 정확히 채택된 Stage 8 판단이어야 합니다",
+            "Stage 9 reporter input cutoff must be the exact accepted Stage 8 judgment",
         ));
+    }
+    if matches!(record.action(), Some(PersistedCycleAction::Judgment(action))
+        if action.kind() == JudgmentKind::AcceptedIncompleteForReport)
+        != (reporter_contract_version == Stage9ReporterContractVersion::V6) {
+        return Err(integrity("Stage 8 report acceptance differs from the requested input version"));
     }
     if exact_anchor(draft, order)? != *cutoff {
         return Err(integrity(
-            "Stage 9 보고 담당 입력 기준점이 정식 근거와 다릅니다",
+            "Stage 9 reporter input cutoff anchor differs from canonical evidence",
         ));
     }
     Ok(())
 }
 
-fn encode_stage9_reporter_input(
-    triggering_cycle_id: &str,
-    canonical_cutoff: &CanonicalAnchorV1,
-    history_cutoff: ProjectHistoryReportCutoff,
-    reporter_contract_version: Stage9ReporterContractVersion,
-    attempts: &[projection::Stage9ReporterAttemptEvidence],
-) -> CycleCatalogReadResult<FrozenStage9ReporterInput> {
-    encode_stage9_reporter_input_inner(
-        triggering_cycle_id,
-        canonical_cutoff,
-        history_cutoff,
-        reporter_contract_version,
-        attempts,
-    )
-}
 
 fn encode_stage9_reporter_input_inner(
     triggering_cycle_id: &str,
@@ -832,6 +909,7 @@ fn encode_stage9_reporter_input_inner(
     history_cutoff: ProjectHistoryReportCutoff,
     reporter_contract_version: Stage9ReporterContractVersion,
     attempts: &[projection::Stage9ReporterAttemptEvidence],
+    partial_report: Option<serde_json::Value>,
 ) -> CycleCatalogReadResult<FrozenStage9ReporterInput> {
     let mut keys = BTreeSet::new();
     let mut source_record_ids = BTreeSet::new();
@@ -852,7 +930,7 @@ fn encode_stage9_reporter_input_inner(
             })
         {
             return Err(integrity(
-                "Stage 9 보고 담당 입력의 시도 키 또는 원문 기록 집합이 올바르지 않습니다",
+                "Stage 9 reporter input has an invalid attempt key or source-record set",
             ));
         }
     }
@@ -864,7 +942,7 @@ fn encode_stage9_reporter_input_inner(
             if reporter_contract_version.uses_compact_entries() {
                 compact_reporter_attempt(&mut value, index + 1);
             }
-            if matches!(reporter_contract_version, Stage9ReporterContractVersion::V4 | Stage9ReporterContractVersion::V5) {
+            if matches!(reporter_contract_version, Stage9ReporterContractVersion::V4 | Stage9ReporterContractVersion::V5 | Stage9ReporterContractVersion::V6 | Stage9ReporterContractVersion::V7) {
                 compact_reporter_narrative(&mut value);
             }
             value
@@ -891,6 +969,7 @@ fn encode_stage9_reporter_input_inner(
         },
         "attempts": attempts,
     });
+    if let Some(partial) = partial_report { packet["partial_report"] = partial; }
     if reporter_contract_version.uses_compact_entries() {
         // Reading aids use the already validated identities; the lists retain binding authority.
         packet["entry_count"] = serde_json::json!(keys.len());
@@ -911,7 +990,7 @@ fn serialize_reporter_packet(
     } else {
         serde_json::to_string(packet)
     }
-    .map_err(|error| integrity(format!("Stage 9 보고 담당 입력을 인코딩할 수 없습니다: {error}")))
+    .map_err(|error| integrity(format!("Stage 9 reporter input cannot encode: {error}")))
 }
 
 // V3 keeps the V2 factual projections. Canonical source wrappers and duplicated prompts are
@@ -928,13 +1007,13 @@ fn compact_reporter_attempt(value: &mut serde_json::Value, entry: usize) {
         }
     }
     if value["delegated_instruction"]["availability"].as_str() == Some("available") {
-        value.as_object_mut().expect("시도 객체").remove("delegated_instruction_exact_prompt");
+        value.as_object_mut().expect("attempt object").remove("delegated_instruction_exact_prompt");
         if let Some(exchange) = value["orchestration_exchange"].as_object_mut() {
             exchange.remove("injection");
         }
     }
     if value["orchestra_decisions"].as_array().is_some_and(|decisions| !decisions.is_empty()) {
-        value.as_object_mut().expect("시도 객체").remove("orchestra_decision");
+        value.as_object_mut().expect("attempt object").remove("orchestra_decision");
         if let Some(exchange) = value["orchestration_exchange"].as_object_mut() {
             for key in ["orchestra_judgment", "orchestra_rationale", "next_decision"] {
                 exchange.remove(key);
@@ -1341,14 +1420,14 @@ pub(super) fn exact_anchor(
         .iter()
         .find(|record| record.order() == order)
         .ok_or_else(|| {
-            integrity(format!("싸이클 {:?}의 순번 {}에 정식 행이 없습니다", draft.cycle_id, order))
+            integrity(format!("cycle {:?} has no canonical row at order {}", draft.cycle_id, order))
         })?;
     let store = ody_evidence_db::CanonicalEvidenceStoreFactory::new()
         .open_read_only(&draft.database_path)
-        .map_err(|error| integrity(format!("정식 이전 원문을 열 수 없습니다: {error}")))?;
+        .map_err(|error| integrity(format!("canonical prefix source cannot open: {error}")))?;
     let prefix = CanonicalPrefixReadService::new(store)
         .read_prefix(&draft.cycle_id, order, record.source().record_id())
-        .map_err(|error| integrity(format!("정식 이전 기록을 읽을 수 없습니다: {error}")))?;
+        .map_err(|error| integrity(format!("canonical prefix cannot be read: {error}")))?;
     CanonicalAnchorV1::new(
         record.source().record_id(),
         order.get(),
@@ -1357,7 +1436,7 @@ pub(super) fn exact_anchor(
         1,
         prefix.digest(),
     )
-    .map_err(|error| integrity(format!("정식 기준점이 올바르지 않습니다: {error}")))
+    .map_err(|error| integrity(format!("canonical anchor is invalid: {error}")))
 }
 
 pub(super) fn last_reportable_order(
@@ -1370,14 +1449,14 @@ pub(super) fn last_reportable_order(
             post_report_scope_seen = true;
         } else {
             if post_report_scope_seen {
-                return Err(integrity("Stage 9 또는 Stage 10 뒤에 Stage 1~8 근거가 나타납니다"));
+                return Err(integrity("Stage 1~8 evidence appears after Stage 9 or Stage 10"));
             }
             reportable = Some(record.order());
         }
     }
-    reportable.ok_or_else(|| integrity("정식 싸이클에 Stage 1~8 근거가 없습니다"))
+    reportable.ok_or_else(|| integrity("canonical cycle has no Stage 1~8 evidence"))
 }
 
 pub(super) fn positive(value: u64, label: &str) -> CycleCatalogReadResult<NonZeroU64> {
-    NonZeroU64::new(value).ok_or_else(|| integrity(format!("{label}이 0입니다")))
+    NonZeroU64::new(value).ok_or_else(|| integrity(format!("{label} is zero")))
 }

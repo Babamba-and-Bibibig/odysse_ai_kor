@@ -18,11 +18,11 @@ use ody_domain::project_history::CanonicalAnchorV1;
 use super::super::integrity;
 
 pub(super) fn decode(value: &Value) -> CycleCatalogReadResult<OperationalTokenExecutionIntervals> {
-    let object = require_object(value, "실행 구간")?;
+    let object = require_object(value, "execution intervals")?;
     if require_string(object, "format_identifier")?
         != OPERATIONAL_TOKEN_EXECUTION_INTERVALS_FORMAT_V1
     {
-        return Err(integrity("실행 구간 형식 식별자를 지원하지 않습니다"));
+        return Err(integrity("execution interval format identifier is unsupported"));
     }
     let logical_cycle_id = require_string(object, "logical_cycle_id")?;
     let encoded_clean_final = require_bool(object, "clean_final")?;
@@ -35,14 +35,14 @@ pub(super) fn decode(value: &Value) -> CycleCatalogReadResult<OperationalTokenEx
         .map_err(domain_error)?;
     if decoded.clean_final() != encoded_clean_final {
         return Err(integrity(
-            "실행 구간 clean_final이 검증된 도메인 값과 다릅니다",
+            "execution interval clean_final differs from the validated domain value",
         ));
     }
     Ok(decoded)
 }
 
 fn decode_interval(value: &Value) -> CycleCatalogReadResult<OperationalTokenExecutionInterval> {
-    let object = require_object(value, "실행 구간")?;
+    let object = require_object(value, "execution interval")?;
     let sequence = require_u64(object, "sequence")?;
     let entry_stage = decode_stage(require_string(object, "entry_stage")?)?;
     let entry_anchor = decode_anchor(required(object, "entry_anchor")?)?;
@@ -78,12 +78,12 @@ fn decode_interval(value: &Value) -> CycleCatalogReadResult<OperationalTokenExec
             decode_unavailable_reason(require_string(availability, "reason")?)?,
         )
         .map_err(domain_error),
-        _ => Err(integrity("실행 구간 가용성 상태를 지원하지 않습니다")),
+        _ => Err(integrity("execution interval availability status is unsupported")),
     }
 }
 
 fn decode_attribution(value: &Value) -> CycleCatalogReadResult<OperationalTokenUsageAttribution> {
-    let object = require_object(value, "토큰 귀속")?;
+    let object = require_object(value, "token attribution")?;
     let target = decode_target(required(object, "target")?)?;
     let previous = match required(object, "previous_checkpoint")? {
         Value::Null => None,
@@ -95,14 +95,14 @@ fn decode_attribution(value: &Value) -> CycleCatalogReadResult<OperationalTokenU
     let attribution = OperationalTokenUsageAttribution::new(target, delta).map_err(domain_error)?;
     if attribution.usage() != encoded_usage {
         return Err(integrity(
-            "토큰 귀속 사용량이 검증된 확인점 차이와 다릅니다",
+            "token attribution usage differs from its validated checkpoint delta",
         ));
     }
     Ok(attribution)
 }
 
 fn decode_target(value: &Value) -> CycleCatalogReadResult<OperationalTokenUsageTarget> {
-    let object = require_object(value, "토큰 귀속 대상")?;
+    let object = require_object(value, "token attribution target")?;
     match require_string(object, "kind")? {
         "root" => OperationalTokenUsageTarget::root(
             require_string(object, "runtime_session_id")?,
@@ -116,16 +116,16 @@ fn decode_target(value: &Value) -> CycleCatalogReadResult<OperationalTokenUsageT
             require_string(object, "logical_task_name")?,
         )
         .map_err(domain_error),
-        _ => Err(integrity("지원하지 않는 토큰 귀속 대상 종류입니다")),
+        _ => Err(integrity("token attribution target kind is unsupported")),
     }
 }
 
 fn decode_checkpoint(value: &Value) -> CycleCatalogReadResult<OperationalTokenCheckpoint> {
-    let object = require_object(value, "토큰 확인점")?;
+    let object = require_object(value, "token checkpoint")?;
     let parent = match required(object, "parent")? {
         Value::Null => None,
         value => {
-            let parent = require_object(value, "토큰 확인점 상위 항목")?;
+            let parent = require_object(value, "token checkpoint parent")?;
             Some(
                 OperationalThreadParent::new(
                     require_string(parent, "thread_id")?,
@@ -142,11 +142,11 @@ fn decode_checkpoint(value: &Value) -> CycleCatalogReadResult<OperationalTokenCh
             let basis = match value.as_str() {
                 Some("legacy-token-count") => OperationalTokenAggregationBasis::LegacyTokenCount,
                 Some("response-usage-including-compaction") => OperationalTokenAggregationBasis::ResponseUsageIncludingCompaction,
-                _ => return Err(integrity("지원하지 않는 토큰 확인점 집계 기준입니다")),
+                _ => return Err(integrity("token checkpoint aggregation basis is unsupported")),
             };
             (basis, require_u64(object, "usage_record_ordinal")?)
         }
-        _ => return Err(integrity("토큰 확인점 순번이 집계 기준과 다릅니다")),
+        _ => return Err(integrity("token checkpoint ordinal does not match its aggregation basis")),
     };
     let boundary = OperationalTokenCheckpointBoundary::with_basis(
         require_string(object, "thread_id")?,
@@ -166,7 +166,7 @@ fn decode_checkpoint(value: &Value) -> CycleCatalogReadResult<OperationalTokenCh
 }
 
 fn decode_usage(value: &Value) -> CycleCatalogReadResult<OperationalTokenUsage> {
-    let object = require_object(value, "토큰 사용량")?;
+    let object = require_object(value, "token usage")?;
     OperationalTokenUsage::new(
         require_u64(object, "input")?,
         require_u64(object, "cached_input")?,
@@ -179,9 +179,9 @@ fn decode_usage(value: &Value) -> CycleCatalogReadResult<OperationalTokenUsage> 
 }
 
 pub(super) fn decode_anchor(value: &Value) -> CycleCatalogReadResult<CanonicalAnchorV1> {
-    let object = require_object(value, "정식 기준점")?;
+    let object = require_object(value, "canonical anchor")?;
     let prefix_digest_version = u16::try_from(require_u64(object, "prefix_digest_version")?)
-        .map_err(|_| integrity("정식 기준점의 이전 기록 해시 버전이 u16 범위를 초과합니다"))?;
+        .map_err(|_| integrity("canonical anchor prefix digest version exceeds u16"))?;
     CanonicalAnchorV1::new(
         require_string(object, "record_id")?,
         require_u64(object, "cycle_order")?,
@@ -190,7 +190,7 @@ pub(super) fn decode_anchor(value: &Value) -> CycleCatalogReadResult<CanonicalAn
         prefix_digest_version,
         decode_digest(require_string(object, "prefix_digest")?)?,
     )
-    .map_err(|error| integrity(format!("정식 기준점이 올바르지 않습니다: {error}")))
+    .map_err(|error| integrity(format!("canonical anchor is invalid: {error}")))
 }
 
 fn decode_stage(value: &str) -> CycleCatalogReadResult<CanonicalStage> {
@@ -205,7 +205,7 @@ fn decode_stage(value: &str) -> CycleCatalogReadResult<CanonicalStage> {
         "verification" => Ok(CanonicalStage::Verification),
         "report-close" => Ok(CanonicalStage::ReportClose),
         "final-report" => Ok(CanonicalStage::FinalReport),
-        _ => Err(integrity("정식 단계 전송 값을 지원하지 않습니다")),
+        _ => Err(integrity("canonical stage wire value is unsupported")),
     }
 }
 
@@ -228,6 +228,8 @@ fn decode_judgment(value: &str) -> CycleCatalogReadResult<JudgmentKind> {
         "accepted-for-test" => Ok(JudgmentKind::AcceptedForTest),
         "retry-correction" => Ok(JudgmentKind::RetryCorrection),
         "accepted-for-report" => Ok(JudgmentKind::AcceptedForReport),
+        "accepted-incomplete-for-report" => Ok(JudgmentKind::AcceptedIncompleteForReport),
+        "partial-work-for-report" => Ok(JudgmentKind::PartialWorkForReport),
         "retry-test" => Ok(JudgmentKind::RetryTest),
         "accepted-for-close-operations" => Ok(JudgmentKind::AcceptedForCloseOperations),
         "retry-report" => Ok(JudgmentKind::RetryReport),
@@ -241,10 +243,11 @@ fn decode_judgment(value: &str) -> CycleCatalogReadResult<JudgmentKind> {
         "final-close-ready" => Ok(JudgmentKind::FinalCloseReady),
         "user-terminated" => Ok(JudgmentKind::UserTerminated),
         "failure-terminated" => Ok(JudgmentKind::FailureTerminated),
+        "operational-failure-terminated" => Ok(JudgmentKind::OperationalFailureTerminated),
         "verification-correction-required" => Ok(JudgmentKind::VerificationCorrectionRequired),
         "verification-plan-revision-required" => Ok(JudgmentKind::VerificationPlanRevisionRequired),
         "stage-transition-reviewed" => Ok(JudgmentKind::StageTransitionReviewed),
-        _ => Err(integrity("정식 판단의 전송 형식 값을 지원하지 않습니다")),
+        _ => Err(integrity("canonical judgment wire value is unsupported")),
     }
 }
 
@@ -260,16 +263,16 @@ fn decode_unavailable_reason(
         "indistinct-checkpoint-boundary" => {
             Ok(OperationalTokenUsageUnavailableReason::IndistinctCheckpointBoundary)
         }
-        _ => Err(integrity("토큰 사용량 미제공 사유를 지원하지 않습니다")),
+        _ => Err(integrity("token usage unavailable reason is unsupported")),
     }
 }
 
 fn decode_digest(value: &str) -> CycleCatalogReadResult<Sha256Digest> {
     if value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err(integrity("SHA-256 해시가 정확한 소문자 16진수가 아닙니다"));
+        return Err(integrity("SHA-256 digest is not exact lowercase hexadecimal"));
     }
     if value.bytes().any(|byte| byte.is_ascii_uppercase()) {
-        return Err(integrity("SHA-256 해시가 정확한 소문자 16진수가 아닙니다"));
+        return Err(integrity("SHA-256 digest is not exact lowercase hexadecimal"));
     }
     let mut bytes = [0_u8; 32];
     for (index, pair) in value.as_bytes().chunks_exact(2).enumerate() {
@@ -278,53 +281,53 @@ fn decode_digest(value: &str) -> CycleCatalogReadResult<Sha256Digest> {
         bytes[index] = (high << 4) | low;
     }
     Sha256Digest::try_from_slice(&bytes)
-        .map_err(|error| integrity(format!("SHA-256 해시가 올바르지 않습니다: {error}")))
+        .map_err(|error| integrity(format!("SHA-256 digest is invalid: {error}")))
 }
 
 fn hex_digit(value: u8) -> CycleCatalogReadResult<u8> {
     match value {
         b'0'..=b'9' => Ok(value - b'0'),
         b'a'..=b'f' => Ok(value - b'a' + 10),
-        _ => Err(integrity("SHA-256 해시에 16진수가 아닌 바이트가 있습니다")),
+        _ => Err(integrity("SHA-256 digest contains a non-hexadecimal byte")),
     }
 }
 
 fn required<'a>(object: &'a Map<String, Value>, field: &str) -> CycleCatalogReadResult<&'a Value> {
     object
         .get(field)
-        .ok_or_else(|| integrity(format!("실행 구간 JSON에 {field}가 없습니다")))
+        .ok_or_else(|| integrity(format!("execution interval JSON lacks {field}")))
 }
 
 fn require_object<'a>(value: &'a Value, field: &str) -> CycleCatalogReadResult<&'a Map<String, Value>> {
     value
         .as_object()
-        .ok_or_else(|| integrity(format!("{field}가 JSON 객체가 아닙니다")))
+        .ok_or_else(|| integrity(format!("{field} is not a JSON object")))
 }
 
 fn require_array<'a>(object: &'a Map<String, Value>, field: &str) -> CycleCatalogReadResult<&'a Vec<Value>> {
     required(object, field)?
         .as_array()
-        .ok_or_else(|| integrity(format!("{field}가 JSON 배열이 아닙니다")))
+        .ok_or_else(|| integrity(format!("{field} is not a JSON array")))
 }
 
 fn require_string<'a>(object: &'a Map<String, Value>, field: &str) -> CycleCatalogReadResult<&'a str> {
     required(object, field)?
         .as_str()
-        .ok_or_else(|| integrity(format!("{field}가 JSON 문자열이 아닙니다")))
+        .ok_or_else(|| integrity(format!("{field} is not a JSON string")))
 }
 
 fn require_u64(object: &Map<String, Value>, field: &str) -> CycleCatalogReadResult<u64> {
     required(object, field)?
         .as_u64()
-        .ok_or_else(|| integrity(format!("{field}가 JSON u64가 아닙니다")))
+        .ok_or_else(|| integrity(format!("{field} is not a JSON u64")))
 }
 
 fn require_bool(object: &Map<String, Value>, field: &str) -> CycleCatalogReadResult<bool> {
     required(object, field)?
         .as_bool()
-        .ok_or_else(|| integrity(format!("{field}가 JSON 불리언이 아닙니다")))
+        .ok_or_else(|| integrity(format!("{field} is not a JSON boolean")))
 }
 
 fn domain_error(error: impl std::fmt::Display) -> ody_application::ports::cycle_catalog_reader::CycleCatalogReadError {
-    integrity(format!("실행 구간 도메인 검증 실패: {error}"))
+    integrity(format!("execution interval domain validation failed: {error}"))
 }

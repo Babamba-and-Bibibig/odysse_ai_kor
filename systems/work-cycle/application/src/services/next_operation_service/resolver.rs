@@ -122,7 +122,22 @@ pub(super) fn resolve(
                     )
                 }
             }
-            CanonicalStage::UserApproval => decision(&projection, NextOperation::SubmitJudgment),
+            CanonicalStage::UserApproval => {
+                let correction = crate::services::control_boundary_service::resolve_settled_control_suffix(projection.records)
+                    .is_ok_and(|boundary| {
+                        let source = boundary.semantic_subject();
+                        source.source().kind() == CanonicalSourceKind::UserBoundary
+                            && matches!(source.action(), Some(ody_domain::canonical_evidence::PersistedCycleAction::WaitResume(a))
+                                if a.reason() == WaitReason::UserApproval)
+                    });
+                if correction {
+                    projection.contract(NextOperationDisposition::DecisionRequired,
+                        Some(NextOperation::ReviewPartialReport), Vec::new(), None,
+                        ExpectedEffect::JudgmentDependent, None, None)
+                } else {
+                    decision(&projection, NextOperation::SubmitJudgment)
+                }
+            },
             CanonicalStage::ImplementationPlanning
             | CanonicalStage::Implementation
             | CanonicalStage::Review
@@ -144,7 +159,16 @@ pub(super) fn resolve(
         }
         CycleStateView::Waiting { reason, resume_at, .. } => projection.contract(
             NextOperationDisposition::WaitingForUser,
-            (reason == WaitReason::UserApproval && resume_at == CanonicalStage::UserApproval)
+            (reason == WaitReason::UserApproval && resume_at == CanonicalStage::UserApproval
+                && crate::services::control_boundary_service::resolve_settled_control_suffix(projection.records)
+                    .is_ok_and(|boundary| {
+                        let pending = boundary.semantic_subject();
+                        pending.action().is_none()
+                            && pending.source().stage() == CanonicalStage::UserApproval
+                            && pending.source().role() == CanonicalRole::User
+                            && pending.source().kind() == CanonicalSourceKind::UserBoundary
+                            && pending.source().related_source_record_ids().len() == 2
+                    }))
                 .then_some(NextOperation::SubmitPlanDecision),
             Vec::new(),
             Some(OfficialBoundary::UserPrompt),

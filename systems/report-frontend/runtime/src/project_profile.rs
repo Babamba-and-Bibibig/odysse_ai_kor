@@ -52,16 +52,16 @@ impl fmt::Display for ProjectProfileError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidInput(message) => {
-                write!(formatter, "프로젝트 프로필 입력이 올바르지 않습니다: {message}")
+                write!(formatter, "invalid project profile input: {message}")
             }
             Self::UnsafePath(message) => {
-                write!(formatter, "프로젝트 프로필 경로가 안전하지 않습니다: {message}")
+                write!(formatter, "unsafe project profile path: {message}")
             }
-            Self::Conflict(message) => write!(formatter, "프로젝트 프로필 충돌: {message}"),
+            Self::Conflict(message) => write!(formatter, "project profile conflict: {message}"),
             Self::Integrity(message) => {
-                write!(formatter, "프로젝트 프로필 무결성 실패: {message}")
+                write!(formatter, "project profile integrity failure: {message}")
             }
-            Self::Io(error) => write!(formatter, "프로젝트 프로필 입출력 실패: {error}"),
+            Self::Io(error) => write!(formatter, "project profile I/O failure: {error}"),
         }
     }
 }
@@ -96,8 +96,8 @@ impl ProjectProfileV1 {
     fn expected(roots: &ProjectRoots, project_name: &str) -> ProjectProfileResult<Self> {
         Ok(Self {
             format_identifier: PROJECT_PROFILE_FORMAT_IDENTIFIER.to_owned(),
-            bootstrap_root: path_text(&roots.bootstrap_root, "정식 BootstrapRoot")?.to_owned(),
-            project_root: path_text(&roots.project_root, "정식 ProjectRoot")?.to_owned(),
+            bootstrap_root: path_text(&roots.bootstrap_root, "canonical BootstrapRoot")?.to_owned(),
+            project_root: path_text(&roots.project_root, "canonical ProjectRoot")?.to_owned(),
             project_name: project_name.to_owned(),
         })
     }
@@ -116,15 +116,15 @@ impl ProjectProfileV1 {
 
     fn decode(bytes: &[u8]) -> ProjectProfileResult<Self> {
         let value: serde_json::Value = serde_json::from_slice(bytes)
-            .map_err(|error| integrity(format!("프로필이 올바른 UTF-8 JSON이 아닙니다: {error}")))?;
+            .map_err(|error| integrity(format!("profile is not valid UTF-8 JSON: {error}")))?;
         let object =
-            value.as_object().ok_or_else(|| integrity("프로필 JSON은 객체 하나여야 합니다"))?;
+            value.as_object().ok_or_else(|| integrity("profile JSON must be one object"))?;
         let expected_fields =
             ["format_identifier", "bootstrap_root", "project_root", "project_name"];
         if object.len() != expected_fields.len()
             || expected_fields.iter().any(|field| !object.contains_key(*field))
         {
-            return Err(integrity("프로필 JSON에는 v1 필드 네 개만 있어야 합니다"));
+            return Err(integrity("profile JSON must contain exactly the four v1 fields"));
         }
         let profile = Self {
             format_identifier: json_string_field(object, "format_identifier")?.to_owned(),
@@ -133,13 +133,13 @@ impl ProjectProfileV1 {
             project_name: json_string_field(object, "project_name")?.to_owned(),
         };
         if profile.format_identifier != PROJECT_PROFILE_FORMAT_IDENTIFIER {
-            return Err(integrity("프로필 형식 식별자가 정확한 v1이 아닙니다"));
+            return Err(integrity("profile format identifier is not exact v1"));
         }
         if !is_valid_project_name(&profile.project_name) {
-            return Err(integrity("저장된 프로젝트 이름이 정확한 v1 경로 안전 ASCII가 아닙니다"));
+            return Err(integrity("stored project name is not exact v1 path-safe ASCII"));
         }
         if profile.encode()? != bytes {
-            return Err(integrity("프로필 바이트가 정확한 정식 v1 인코딩이 아닙니다"));
+            return Err(integrity("profile bytes are not the exact canonical v1 encoding"));
         }
         Ok(profile)
     }
@@ -156,7 +156,7 @@ impl ProjectRoots {
         let project_root = bootstrap_root.join(PROJECT_DIRECTORY);
         let project_root = require_exact_canonical_directory(&project_root, "ProjectRoot")?;
         if project_root.parent() != Some(bootstrap_root.as_path()) {
-            return Err(unsafe_path("ProjectRoot가 BootstrapRoot/project의 직속 하위 경로가 아닙니다"));
+            return Err(unsafe_path("ProjectRoot is not the direct BootstrapRoot/project child"));
         }
         Ok(Self { bootstrap_root, project_root })
     }
@@ -183,17 +183,17 @@ pub fn resolve_automatic_project_state_root(
     let state_root = require_direct_canonical_directory(
         &roots.bootstrap_root.join(STATE_DIRECTORY),
         &roots.bootstrap_root,
-        "BootstrapRoot .xavi 디렉터리",
+        "BootstrapRoot .xavi directory",
     )?;
     let projects_root = require_direct_canonical_directory(
         &state_root.join(PROJECTS_DIRECTORY),
         &state_root,
-        "BootstrapRoot 프로젝트 디렉터리",
+        "BootstrapRoot projects directory",
     )?;
     let project_root = require_direct_canonical_directory(
         &expected,
         &projects_root,
-        "자동 프로젝트 상태 디렉터리",
+        "automatic project state directory",
     )?;
     Ok(project_root)
 }
@@ -209,8 +209,8 @@ pub fn ensure_automatic_cycle_html_report_root(
     runtime_session_id: &str,
     triggering_cycle_id: &str,
 ) -> ProjectProfileResult<PathBuf> {
-    validate_hierarchy_component("실행 세션 식별 정보", runtime_session_id)?;
-    validate_hierarchy_component("해당 싸이클 식별 정보", triggering_cycle_id)?;
+    validate_hierarchy_component("runtime session identity", runtime_session_id)?;
+    validate_hierarchy_component("triggering cycle identity", triggering_cycle_id)?;
     let roots = ProjectRoots::resolve(bootstrap_root.as_ref())?;
     require_exact_project_root(&roots, project_root.as_ref())?;
     let project_name = automatic_project_name(&roots)?;
@@ -218,42 +218,42 @@ pub fn ensure_automatic_cycle_html_report_root(
     let state_root = ensure_owned_directory(
         &roots.bootstrap_root.join(STATE_DIRECTORY),
         &roots.bootstrap_root,
-        "BootstrapRoot .xavi 디렉터리",
+        "BootstrapRoot .xavi directory",
     )?;
     let projects_root = ensure_owned_directory(
         &state_root.join(PROJECTS_DIRECTORY),
         &state_root,
-        "BootstrapRoot 프로젝트 디렉터리",
+        "BootstrapRoot projects directory",
     )?;
     let project_state_root = ensure_owned_directory(
         &projects_root.join(project_name),
         &projects_root,
-        "자동 프로젝트 상태 디렉터리",
+        "automatic project state directory",
     )?;
     let sessions_root = ensure_owned_directory(
         &project_state_root.join(SESSIONS_DIRECTORY),
         &project_state_root,
-        "프로젝트 세션 디렉터리",
+        "project sessions directory",
     )?;
     let session_root = ensure_owned_directory(
         &sessions_root.join(runtime_session_id),
         &sessions_root,
-        "실행 세션 디렉터리",
+        "runtime session directory",
     )?;
     let cycles_root = ensure_owned_directory(
         &session_root.join(CYCLES_DIRECTORY),
         &session_root,
-        "세션 싸이클 디렉터리",
+        "session cycles directory",
     )?;
     let cycle_root = ensure_owned_directory(
         &cycles_root.join(triggering_cycle_id),
         &cycles_root,
-        "작업싸이클 디렉터리",
+        "work cycle directory",
     )?;
     ensure_owned_directory(
         &cycle_root.join(HTML_REPORT_DIRECTORY),
         &cycle_root,
-        "싸이클 html-report 디렉터리",
+        "cycle html-report directory",
     )
 }
 
@@ -264,35 +264,35 @@ pub fn resolve_automatic_cycle_html_report_root(
     runtime_session_id: &str,
     triggering_cycle_id: &str,
 ) -> ProjectProfileResult<PathBuf> {
-    validate_hierarchy_component("실행 세션 식별 정보", runtime_session_id)?;
-    validate_hierarchy_component("해당 싸이클 식별 정보", triggering_cycle_id)?;
+    validate_hierarchy_component("runtime session identity", runtime_session_id)?;
+    validate_hierarchy_component("triggering cycle identity", triggering_cycle_id)?;
     let roots = ProjectRoots::resolve(bootstrap_root.as_ref())?;
     require_exact_project_root(&roots, project_root.as_ref())?;
     let project_state_root = resolve_automatic_project_state_root(&roots.bootstrap_root)?;
     let sessions_root = require_direct_canonical_directory(
         &project_state_root.join(SESSIONS_DIRECTORY),
         &project_state_root,
-        "프로젝트 세션 디렉터리",
+        "project sessions directory",
     )?;
     let session_root = require_direct_canonical_directory(
         &sessions_root.join(runtime_session_id),
         &sessions_root,
-        "실행 세션 디렉터리",
+        "runtime session directory",
     )?;
     let cycles_root = require_direct_canonical_directory(
         &session_root.join(CYCLES_DIRECTORY),
         &session_root,
-        "세션 싸이클 디렉터리",
+        "session cycles directory",
     )?;
     let cycle_root = require_direct_canonical_directory(
         &cycles_root.join(triggering_cycle_id),
         &cycles_root,
-        "작업싸이클 디렉터리",
+        "work cycle directory",
     )?;
     require_direct_canonical_directory(
         &cycle_root.join(HTML_REPORT_DIRECTORY),
         &cycle_root,
-        "싸이클 html-report 디렉터리",
+        "cycle html-report directory",
     )
 }
 
@@ -307,11 +307,11 @@ pub(crate) fn resolve_existing_report_root_for_read(
 ) -> ProjectProfileResult<PathBuf> {
     let roots = ProjectRoots::resolve(bootstrap_root.as_ref())?;
     let report_root =
-        require_exact_canonical_directory(report_root.as_ref(), "기존 보고서 루트")?;
+        require_exact_canonical_directory(report_root.as_ref(), "existing report root")?;
     let state_root = require_direct_canonical_directory(
         &roots.bootstrap_root.join(STATE_DIRECTORY),
         &roots.bootstrap_root,
-        "BootstrapRoot .xavi 디렉터리",
+        "BootstrapRoot .xavi directory",
     )?;
 
     let legacy_report_root = state_root.join(LEGACY_PROJECT_REPORT_DIRECTORY);
@@ -319,17 +319,17 @@ pub(crate) fn resolve_existing_report_root_for_read(
         return require_direct_canonical_directory(
             &legacy_report_root,
             &state_root,
-            "기존 형식 프로젝트 보고서 디렉터리",
+            "legacy project-report directory",
         );
     }
 
     let projects_root = require_direct_canonical_directory(
         &state_root.join(PROJECTS_DIRECTORY),
         &state_root,
-        "BootstrapRoot 프로젝트 디렉터리",
+        "BootstrapRoot projects directory",
     )?;
     let relative = report_root.strip_prefix(&projects_root).map_err(|_| {
-        unsafe_path("기존 보고서 루트가 Bootstrap 소유 보고서 루트 밖에 있습니다")
+        unsafe_path("existing report root is outside the Bootstrap-owned report roots")
     })?;
     let components = relative.components().collect::<Vec<_>>();
     let automatic_project_name = automatic_project_name(&roots)?;
@@ -348,11 +348,11 @@ pub(crate) fn resolve_existing_report_root_for_read(
             && *html_report == HTML_REPORT_DIRECTORY
         {
             let runtime_session_id = runtime_session_id.to_str().ok_or_else(|| {
-                unsafe_path("자동 보고서 세션 식별 정보가 올바른 UTF-8이 아닙니다")
+                unsafe_path("automatic report session identity is not valid UTF-8")
             })?;
             let triggering_cycle_id = triggering_cycle_id
                 .to_str()
-                .ok_or_else(|| unsafe_path("자동 보고서 싸이클 식별 정보가 올바른 UTF-8이 아닙니다"))?;
+                .ok_or_else(|| unsafe_path("automatic report cycle identity is not valid UTF-8"))?;
             return resolve_automatic_cycle_html_report_root(
                 &roots.bootstrap_root,
                 &roots.project_root,
@@ -367,18 +367,18 @@ pub(crate) fn resolve_existing_report_root_for_read(
     {
         let project_name = project_name
             .to_str()
-            .ok_or_else(|| unsafe_path("기존 형식 프로젝트 이름이 올바른 UTF-8이 아닙니다"))?;
+            .ok_or_else(|| unsafe_path("legacy project name is not valid UTF-8"))?;
         validate_project_name(project_name)?;
         let profile_root = projects_root.join(project_name);
         let expected = ProjectProfileV1::expected(&roots, project_name)?;
         verify_project_directory(&profile_root, &expected)?;
         if report_root != profile_root.join(HTML_REPORT_DIRECTORY) {
-            return Err(unsafe_path("기존 형식 프로젝트 html-report가 정확한 프로필 하위 경로가 아닙니다"));
+            return Err(unsafe_path("legacy project html-report is not the exact profile child"));
         }
         return Ok(report_root);
     }
 
-    Err(unsafe_path("기존 보고서 루트가 허용된 Bootstrap 소유 배치와 다릅니다"))
+    Err(unsafe_path("existing report root does not match an allowed Bootstrap-owned layout"))
 }
 
 fn automatic_project_name(roots: &ProjectRoots) -> ProjectProfileResult<&str> {
@@ -386,7 +386,7 @@ fn automatic_project_name(roots: &ProjectRoots) -> ProjectProfileResult<&str> {
         .project_root
         .file_name()
         .and_then(|value| value.to_str())
-        .ok_or_else(|| unsafe_path("정식 ProjectRoot에 UTF-8 기본 이름이 없습니다"))?;
+        .ok_or_else(|| unsafe_path("canonical ProjectRoot has no UTF-8 basename"))?;
     validate_project_name(project_name)?;
     Ok(project_name)
 }
@@ -398,7 +398,7 @@ fn require_exact_project_root(
     let project_root = require_exact_canonical_directory(project_root, "ProjectRoot")?;
     if project_root != roots.project_root {
         return Err(unsafe_path(
-            "ProjectRoot가 정식 BootstrapRoot/project 디렉터리와 다릅니다",
+            "ProjectRoot does not match the canonical BootstrapRoot/project directory",
         ));
     }
     Ok(())
@@ -410,7 +410,7 @@ fn validate_hierarchy_component(label: &str, value: &str) -> ProjectProfileResul
         || components.next().is_some()
     {
         return Err(ProjectProfileError::InvalidInput(format!(
-            "{label}은 비어 있지 않은 안전한 단일 경로 요소여야 합니다"
+            "{label} must be one non-empty safe path component"
         )));
     }
     Ok(())
@@ -422,7 +422,7 @@ fn require_direct_canonical_directory(
     label: &str,
 ) -> ProjectProfileResult<PathBuf> {
     if path.parent() != Some(parent) {
-        return Err(unsafe_path(format!("{label}은 정확한 직속 하위 경로가 아닙니다")));
+        return Err(unsafe_path(format!("{label} is not an exact direct child")));
     }
     require_exact_canonical_directory(path, label)
 }
@@ -448,12 +448,12 @@ pub fn connect_project(
     let state_root = ensure_owned_directory(
         &roots.bootstrap_root.join(STATE_DIRECTORY),
         &roots.bootstrap_root,
-        "BootstrapRoot .xavi 디렉터리",
+        "BootstrapRoot .xavi directory",
     )?;
     let projects_root = ensure_owned_directory(
         &state_root.join(PROJECTS_DIRECTORY),
         &state_root,
-        "BootstrapRoot 프로젝트 디렉터리",
+        "BootstrapRoot projects directory",
     )?;
 
     if let Some(existing_name) = inspect_existing_connection(&projects_root, &roots)? {
@@ -481,27 +481,27 @@ pub fn resolve_connected_project_html_report_root(
     let state_root =
         require_exact_canonical_directory(&roots.bootstrap_root.join(STATE_DIRECTORY), ".xavi")?;
     if state_root.parent() != Some(roots.bootstrap_root.as_path()) {
-        return Err(unsafe_path(".xavi가 BootstrapRoot의 직속 하위 경로가 아닙니다"));
+        return Err(unsafe_path(".xavi is not the direct BootstrapRoot child"));
     }
     let projects_root = require_exact_canonical_directory(
         &state_root.join(PROJECTS_DIRECTORY),
-        "프로젝트 등록부",
+        "project registry",
     )?;
     if projects_root.parent() != Some(state_root.as_path()) {
-        return Err(unsafe_path("프로젝트 등록부가 .xavi/projects의 직속 하위 경로가 아닙니다"));
+        return Err(unsafe_path("project registry is not the direct .xavi/projects child"));
     }
     let project_name = inspect_existing_connection(&projects_root, &roots)?
-        .ok_or_else(|| integrity("프로젝트 등록부에는 연결된 프로젝트가 정확히 하나여야 합니다"))?;
+        .ok_or_else(|| integrity("project registry must contain exactly one connected project"))?;
     let profile_root = projects_root.join(project_name);
     if profile_root.parent() != Some(projects_root.as_path()) {
-        return Err(unsafe_path("프로젝트 프로필이 등록부의 직속 하위 경로가 아닙니다"));
+        return Err(unsafe_path("project profile is not a direct registry child"));
     }
     let html_report_root = require_exact_canonical_directory(
         &profile_root.join(HTML_REPORT_DIRECTORY),
-        "프로젝트 html-report 디렉터리",
+        "project html-report directory",
     )?;
     if html_report_root.parent() != Some(profile_root.as_path()) {
-        return Err(unsafe_path("html-report가 프로젝트 프로필의 직속 하위 경로가 아닙니다"));
+        return Err(unsafe_path("html-report is not the direct project profile child"));
     }
     Ok(html_report_root)
 }
@@ -521,7 +521,7 @@ fn commit_new_project(
 
     let html_report = stage.path.join(HTML_REPORT_DIRECTORY);
     create_directory(&html_report)?;
-    require_exact_canonical_directory(&html_report, "준비된 html-report 디렉터리")?;
+    require_exact_canonical_directory(&html_report, "staged html-report directory")?;
     sync_directory(&html_report)?;
     write_new_profile(&stage.path.join(PROFILE_FILE), &expected.encode()?)?;
     sync_directory(&stage.path)?;
@@ -551,7 +551,7 @@ fn disposition_for_existing(
         Ok(ProjectConnectDisposition::AlreadyConnected)
     } else {
         Err(ProjectProfileError::Conflict(format!(
-            "BootstrapRoot는 요청한 {requested_name:?}가 아니라 이미 {existing_name:?}로 연결됐습니다"
+            "BootstrapRoot is already connected as {existing_name:?}, not {requested_name:?}"
         )))
     }
 }
@@ -588,10 +588,10 @@ fn inspect_existing_connection_except(
         let name = entry
             .file_name()
             .into_string()
-            .map_err(|_| unsafe_path("프로젝트 등록부에 UTF-8이 아닌 알 수 없는 항목이 있습니다"))?;
+            .map_err(|_| unsafe_path("project registry contains a non-UTF-8 unknown entry"))?;
         if !is_valid_project_name(&name) {
             return Err(unsafe_path(format!(
-                "프로젝트 등록부에 알 수 없는 항목이 있습니다: {}",
+                "project registry contains an unknown entry: {}",
                 entry.path().display()
             )));
         }
@@ -600,7 +600,7 @@ fn inspect_existing_connection_except(
         names.push(name);
     }
     if names.len() > 1 {
-        return Err(integrity("프로젝트 등록부에 연결된 프로젝트는 최대 하나여야 합니다"));
+        return Err(integrity("project registry must contain at most one connected project"));
     }
     Ok(names.pop())
 }
@@ -624,16 +624,16 @@ fn verify_project_directory_with_report_state(
     expected: &ProjectProfileV1,
     require_empty_html_report: bool,
 ) -> ProjectProfileResult<()> {
-    require_exact_canonical_directory(directory, "프로젝트 프로필 디렉터리")?;
+    require_exact_canonical_directory(directory, "project profile directory")?;
     require_exact_names(directory, &[HTML_REPORT_DIRECTORY, PROFILE_FILE])?;
     let html_report = directory.join(HTML_REPORT_DIRECTORY);
-    require_exact_canonical_directory(&html_report, "프로젝트 html-report 디렉터리")?;
+    require_exact_canonical_directory(&html_report, "project html-report directory")?;
     if require_empty_html_report {
         require_exact_names(&html_report, &[])?;
     }
     let observed = ProjectProfileV1::decode(&read_plain_profile(&directory.join(PROFILE_FILE))?)?;
     if &observed != expected {
-        return Err(integrity("저장된 프로젝트 프로필이 정확한 경로 식별 정보와 다릅니다"));
+        return Err(integrity("stored project profile differs from its exact path identity"));
     }
     Ok(())
 }
@@ -643,7 +643,7 @@ fn validate_project_name(value: &str) -> ProjectProfileResult<()> {
         Ok(())
     } else {
         Err(ProjectProfileError::InvalidInput(
-            "--project-name은 UTF-8 1..=64바이트이며 ^[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?$와 정확히 일치해야 합니다"
+            "--project-name must be 1..=64 UTF-8 bytes and match ^[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?$ exactly"
                 .to_owned(),
         ))
     }
@@ -665,7 +665,7 @@ fn ensure_owned_directory(
     label: &str,
 ) -> ProjectProfileResult<PathBuf> {
     if path.parent() != Some(parent) {
-        return Err(unsafe_path(format!("{label}은 정확한 직속 하위 경로가 아닙니다")));
+        return Err(unsafe_path(format!("{label} is not an exact direct child")));
     }
     match fs::symlink_metadata(path) {
         Ok(_) => require_exact_canonical_directory(path, label),
@@ -687,15 +687,15 @@ fn require_exact_canonical_directory(path: &Path, label: &str) -> ProjectProfile
             .components()
             .any(|component| matches!(component, Component::CurDir | Component::ParentDir))
     {
-        return Err(unsafe_path(format!("{label}은 정규화된 절대 경로여야 합니다")));
+        return Err(unsafe_path(format!("{label} must be an absolute normalized path")));
     }
     let metadata = fs::symlink_metadata(path)?;
     if metadata.file_type().is_symlink() || !metadata.is_dir() {
-        return Err(unsafe_path(format!("{label}은 일반 디렉터리 하나여야 합니다")));
+        return Err(unsafe_path(format!("{label} must be one plain directory")));
     }
     let canonical = fs::canonicalize(path)?;
     if canonical.as_os_str() != path.as_os_str() {
-        return Err(unsafe_path(format!("{label}은 정확한 정식 경로로 제공해야 합니다")));
+        return Err(unsafe_path(format!("{label} must be supplied by its exact canonical path")));
     }
     Ok(canonical)
 }
@@ -706,7 +706,7 @@ fn require_exact_names(directory: &Path, expected: &[&str]) -> ProjectProfileRes
             entry?
                 .file_name()
                 .into_string()
-                .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "UTF-8이 아닌 소유 항목"))
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "non-UTF-8 owned entry"))
         })
         .collect::<Result<Vec<_>, _>>()?;
     observed.sort();
@@ -714,7 +714,7 @@ fn require_exact_names(directory: &Path, expected: &[&str]) -> ProjectProfileRes
     expected.sort();
     if observed != expected {
         return Err(integrity(format!(
-            "소유 디렉터리에 누락되거나 알 수 없는 항목이 있습니다: {}",
+            "owned directory contains partial or unknown entries: {}",
             directory.display()
         )));
     }
@@ -730,30 +730,30 @@ fn write_new_profile(path: &Path, bytes: &[u8]) -> ProjectProfileResult<()> {
 
 fn read_plain_profile(path: &Path) -> ProjectProfileResult<Vec<u8>> {
     let before = fs::symlink_metadata(path)?;
-    require_plain_file_metadata(&before, "프로젝트 프로필")?;
+    require_plain_file_metadata(&before, "project profile")?;
     let mut file = File::open(path)?;
     let opened = file.metadata()?;
     let maximum = u64::try_from(MAX_PROFILE_BYTES)
-        .map_err(|_| integrity("프로필 바이트 한도를 표현할 수 없습니다"))?;
+        .map_err(|_| integrity("profile byte limit is not representable"))?;
     if !opened.is_file() || !same_file_identity(&before, &opened) || opened.len() > maximum {
-        return Err(unsafe_path("프로젝트 프로필 식별 정보가 변경됐거나 크기 제한 내 일반 파일이 아닙니다"));
+        return Err(unsafe_path("project profile changed identity or is not a bounded plain file"));
     }
     let mut bytes = Vec::new();
     Read::by_ref(&mut file).take(maximum + 1).read_to_end(&mut bytes)?;
     if bytes.is_empty() || u64::try_from(bytes.len()).unwrap_or(u64::MAX) > maximum {
-        return Err(integrity("프로젝트 프로필이 비어 있거나 바이트 한도를 초과합니다"));
+        return Err(integrity("project profile is empty or exceeds its byte limit"));
     }
     let after = fs::symlink_metadata(path)?;
-    require_plain_file_metadata(&after, "재조회 후 프로젝트 프로필")?;
+    require_plain_file_metadata(&after, "project profile after readback")?;
     if !same_file_identity(&opened, &after) {
-        return Err(unsafe_path("재조회 중 프로젝트 프로필 식별 정보가 변경됐습니다"));
+        return Err(unsafe_path("project profile changed identity during readback"));
     }
     Ok(bytes)
 }
 
 fn require_plain_file_metadata(metadata: &fs::Metadata, label: &str) -> ProjectProfileResult<()> {
     if metadata.file_type().is_symlink() || !metadata.is_file() {
-        return Err(unsafe_path(format!("{label}은 일반 파일 하나여야 합니다")));
+        return Err(unsafe_path(format!("{label} must be one plain regular file")));
     }
     Ok(())
 }
@@ -772,7 +772,7 @@ fn same_file_identity(left: &fs::Metadata, right: &fs::Metadata) -> bool {
 
 fn encode_json_string(value: &str) -> ProjectProfileResult<String> {
     serde_json::to_string(value)
-        .map_err(|error| integrity(format!("프로필 문자열 인코딩 실패: {error}")))
+        .map_err(|error| integrity(format!("profile string encoding failed: {error}")))
 }
 
 fn json_string_field<'a>(
@@ -782,11 +782,11 @@ fn json_string_field<'a>(
     object
         .get(field)
         .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| integrity(format!("프로필 필드 {field:?}는 문자열 하나여야 합니다")))
+        .ok_or_else(|| integrity(format!("profile field {field:?} must be one string")))
 }
 
 fn path_text<'a>(path: &'a Path, label: &str) -> ProjectProfileResult<&'a str> {
-    path.to_str().ok_or_else(|| unsafe_path(format!("{label}은 올바른 UTF-8이어야 합니다")))
+    path.to_str().ok_or_else(|| unsafe_path(format!("{label} must be valid UTF-8")))
 }
 
 fn sync_directory(path: &Path) -> ProjectProfileResult<()> {
@@ -813,11 +813,11 @@ impl OwnedStage {
         let path = parent.join(STAGED_PROJECT_DIRECTORY);
         match create_directory(&path) {
             Ok(()) => {
-                require_exact_canonical_directory(&path, "준비된 프로젝트 프로필 디렉터리")?;
+                require_exact_canonical_directory(&path, "staged project profile directory")?;
                 Ok(Self { path, parent: parent.to_path_buf(), armed: true })
             }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                Err(unsafe_path("프로젝트 등록부에 기존 준비 항목 또는 알 수 없는 항목이 있습니다"))
+                Err(unsafe_path("project registry contains an existing staged or unknown entry"))
             }
             Err(error) => Err(error.into()),
         }
@@ -843,7 +843,7 @@ impl Drop for OwnedStage {
 }
 
 fn cleanup_stage_directory(path: &Path) -> ProjectProfileResult<()> {
-    require_exact_canonical_directory(path, "소유한 준비 프로젝트 디렉터리")?;
+    require_exact_canonical_directory(path, "owned staged project directory")?;
     let mut has_profile = false;
     let mut has_html_report = false;
     for entry in fs::read_dir(path)? {
@@ -851,24 +851,24 @@ fn cleanup_stage_directory(path: &Path) -> ProjectProfileResult<()> {
         let name = entry
             .file_name()
             .into_string()
-            .map_err(|_| unsafe_path("소유한 준비 영역에 UTF-8이 아닌 알 수 없는 항목이 있습니다"))?;
+            .map_err(|_| unsafe_path("owned stage contains a non-UTF-8 unknown entry"))?;
         match name.as_str() {
             PROFILE_FILE => {
                 let metadata = fs::symlink_metadata(entry.path())?;
-                require_plain_file_metadata(&metadata, "준비된 프로젝트 프로필")?;
+                require_plain_file_metadata(&metadata, "staged project profile")?;
                 has_profile = true;
             }
             HTML_REPORT_DIRECTORY => {
                 require_exact_canonical_directory(
                     &entry.path(),
-                    "준비된 프로젝트 html-report 디렉터리",
+                    "staged project html-report directory",
                 )?;
                 require_exact_names(&entry.path(), &[])?;
                 has_html_report = true;
             }
             _ => {
                 return Err(unsafe_path(format!(
-                    "소유한 준비 영역에 알 수 없는 항목이 있습니다: {}",
+                    "owned stage contains an unknown entry: {}",
                     entry.path().display()
                 )));
             }

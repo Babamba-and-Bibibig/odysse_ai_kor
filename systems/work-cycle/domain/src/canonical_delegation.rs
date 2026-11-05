@@ -43,17 +43,17 @@ const AUTHORITY_CHECKSUM_LENGTH: usize = 32;
 const DELEGATED_RETURN_CORRELATION_DOMAIN: &[u8] = b"xavi:delegated-return-correlation:sha256:v1";
 const DELEGATED_RETURN_CORRELATION_PREFIX: &str = "XAVI_DELEGATED_RETURN_V1:";
 const DELEGATED_RETURN_CORRELATION_DIRECTIVE: &str =
-    "최종 위임 응답은 위의 정확한 ASCII 줄로 변경 없이 시작해야 합니다.";
+    "The final delegated response must begin with the exact ASCII line above, unchanged.";
 const DELEGATED_PROMPT_V1_PREFIX: &str = "XAVI_DELEGATED_PROMPT_V1\n";
 const DELEGATED_PROMPT_V2_PREFIX: &str = "XAVI_DELEGATED_PROMPT_V2\n";
 const DELEGATED_PROMPT_V3_PREFIX: &str = "XAVI_DELEGATED_PROMPT_V3\n";
 const DELEGATED_PROMPT_V4_PREFIX: &str = "ODY_DELEGATED_PROMPT_V4\n";
 const STAGE7_TWO_SOURCE_CORRECTION_BOUNDARY: &str =
-    "정확히 하나의 루트 승인 원문에서 Stage 7 정정만 수행하세요. 원문은 Stage 6 지적 목록 또는 정정 대상으로 선택된 정확한 Stage 8 검증 반환입니다. 기존 Stage 5 구현·인계받은 변경·허용 파일 경계를 보존하세요. 롤백·전체 승인 범위 재구현·승인되지 않은 정리·이후 단계 수행을 하지 마세요. 정정 결과를 반환하고 중단하세요.";
+    "Perform only Stage 7 correction from exactly one root-approved source: either the Stage 6 finding list or the exact Stage 8 verification return selected for correction. Preserve the existing Stage 5 implementation, inherited changes, and the allowed-file boundary. Do not roll back, reimplement the full approved scope, perform unapproved cleanup, or perform later stages. Return the correction result and stop.";
 const LEGACY_STAGE7_FULL_EVIDENCE_BOUNDARY: &str =
-    "채택된 수정 목록에 대해 Stage 7 정정만 수행하세요. Stage 8 검증·Stage 9 보고서 생성·Stage 10 마감을 수행하거나 수행했다고 주장하지 마세요. 오케스트라 계획의 이후 단계 참조는 배경 정보일 뿐입니다.";
+    "Perform only Stage 7 correction for the accepted fix list. Do not perform or claim Stage 8 verification, Stage 9 report build, or Stage 10 close. References to later stages in the orchestra plan are context only.";
 const LEGACY_STAGE7_ROLE_SCOPED_BOUNDARY: &str =
-    "채택된 지적 사항에 대해 Stage 7 정정만 수행하세요. 이후 단계를 수행하지 마세요. 정정 결과를 반환하고 중단하세요.";
+    "Perform only Stage 7 correction for accepted findings. Do not perform later stages. Return the correction result and stop.";
 const STAGE8_CHECK_MATRIX_MAGIC: &str = "XAVI_STAGE8_CHECK_MATRIX_V1";
 const STAGE8_CHECK_MATRIX_END: &str = "XAVI_STAGE8_CHECK_MATRIX_END_V1";
 
@@ -62,30 +62,30 @@ const STAGE8_CHECK_MATRIX_END: &str = "XAVI_STAGE8_CHECK_MATRIX_END_V1";
 /// The injection-specific correlation line is prepended separately. This constant owns the
 /// remaining wire format so composition code does not duplicate or drift from the decoder.
 const LEGACY_STAGE8_CHECK_MATRIX_OUTPUT_CONTRACT: &str = "XAVI_STAGE8_CHECK_MATRIX_CONTRACT_V1
-필수 첫 상관관계 줄 다음에 아래 기록을 LF로 구분하여 정확히 출력하세요:
+After the required first correlation line, emit these exact LF-delimited records:
 XAVI_STAGE8_CHECK_MATRIX_V1
-CHECK\t<고유하고 비어 있지 않은 check-id>\t<PASS|FAIL|UNRUN>
+CHECK\t<unique nonblank check-id>\t<PASS|FAIL|UNRUN>
 XAVI_STAGE8_CHECK_MATRIX_END_V1
-CHECK 행을 하나 이상 출력하세요. check-id에 탭·제어 문자·앞뒤 공백이 없어야 합니다. 끝 표식 앞에 설명문을 출력하지 마세요. 선택적으로 상세 원본 UTF-8 근거를 끝 표식 다음 줄에 변경 없이 덧붙일 수 있습니다.";
+Emit one or more CHECK rows. A check-id must have no tab, control character, or leading/trailing whitespace. Emit no prose before the end marker. Optional detailed raw UTF-8 evidence may follow the end marker on the next line unchanged.";
 
 /// New production instructions bind readable check results and retained files to the return.
 /// The strict matrix remains the result authority; historical V1 declarations remain readable.
 pub const STAGE8_CHECK_MATRIX_OUTPUT_CONTRACT: &str = "XAVI_STAGE8_CHECK_MATRIX_CONTRACT_V2
-필수 첫 상관관계 줄 다음에 아래 기록을 LF로 구분하여 정확히 출력하세요:
+After the required first correlation line, emit these exact LF-delimited records:
 XAVI_STAGE8_CHECK_MATRIX_V1
-CHECK\t<고유하고 비어 있지 않은 check-id>\t<PASS|FAIL|UNRUN>
+CHECK\t<unique nonblank check-id>\t<PASS|FAIL|UNRUN>
 XAVI_STAGE8_CHECK_MATRIX_END_V1
-지시된 검사 식별자를 보존하며 CHECK 행을 하나 이상 출력하세요. check-id에 탭·제어 문자·앞뒤 공백이 없어야 합니다. 끝 표식 앞에 설명문을 출력하지 마세요.
-다음 줄에 Markdown 코드 울타리 없이 JSON 객체 하나를 출력하세요:
-{\"schema\":\"xavi.stage8-report-evidence.v1\",\"scope\":\"실제 검사 범위·대상·서로 구분된 분모를 가진 개수\",\"limitations\":\"제외·미실행·미검증 범위\",\"checks\":[{\"id\":\"정확한 검사표 check-id\",\"name\":\"계획의 작업별 검사 이름\",\"method\":\"실제 방법과 대상 또는 실행하지 못한 이유\",\"actual_result\":\"관측 결과와 예상 결과의 비교\"}],\"artifacts\":[{\"path\":\"정확히 선언된 BootstrapRoot 기준 상대 근거 파일 경로\",\"sha256\":\"보존된 파일 바이트의 SHA-256\"}]}
-검사표 행마다 checks 항목을 정확히 하나 포함하세요. PASS/FAIL/UNRUN은 검사표만 결정합니다. 관측한 사실만 기록하고 누락된 정보를 설명하세요. 검사 개수에서 제품 전체 검증 범위를 추론하지 마세요. 실제 보존된 각 선언 근거 파일을 도구가 함께 계산한 경로와 해시에 연결하세요. 근거 파일을 생성하지 않았다면 artifacts는 비어 있을 수 있습니다. 원래 명령·출력 바이트는 해당 파일에 보존하고 전체 로그를 반환에 복사하지 마세요.";
+Emit one or more CHECK rows, preserving the instructed check identities. A check-id must have no tab, control character, or leading/trailing whitespace. Emit no prose before the end marker.
+On the next line emit one JSON object, without Markdown fences:
+{\"schema\":\"xavi.stage8-report-evidence.v1\",\"scope\":\"actual coverage, targets and counts with distinct denominators\",\"limitations\":\"excluded, unrun and unverified scope\",\"checks\":[{\"id\":\"exact matrix check-id\",\"name\":\"task-specific check name from the plan\",\"method\":\"actual method and target, or why it did not run\",\"actual_result\":\"observed result and comparison with the expected result\"}],\"artifacts\":[{\"path\":\"exact declared BootstrapRoot-relative evidence file path\",\"sha256\":\"SHA-256 of the retained file bytes\"}]}
+Include exactly one checks entry per matrix row. The matrix alone owns PASS/FAIL/UNRUN. Record only observed facts and explain missing information; do not infer whole-product coverage from check counts. Bind each actually retained declared evidence file to its own path and digest, computed together by the tool. Artifacts may be empty when no evidence files were produced. Preserve original command/output bytes in those files; do not copy entire logs into the return.";
 
 /// Optional per-check adoption contract; historical V1/V2 bytes remain unchanged.
 pub const STAGE8_SELECTIVE_CHECK_MATRIX_OUTPUT_CONTRACT: &str = "ODY_STAGE8_SELECTIVE_CHECK_MATRIX_CONTRACT_V1
-필수 상관관계 줄 뒤에 XAVI_STAGE8_CHECK_MATRIX_V1, 모든 필수 검사에 대한 CHECK<TAB>id<TAB>PASS|FAIL|UNRUN 행, XAVI_STAGE8_CHECK_MATRIX_END_V1을 각각 LF로 구분하여 출력하세요.
-그다음 기존 보고 계약과 같이 scope, limitations, checks, artifacts를 포함한 xavi.stage8-report-evidence.v1 JSON 객체 하나를 출력하세요. 각 검사에는 id, name, method, actual_result, basis가 있습니다. 채택한 PASS의 basis는 {\"kind\":\"adopted\",\"source\":<the exact direct original source reference in the plan>}, 신규 실행한 검사는 {\"kind\":\"executed\"}, 나머지는 {\"kind\":\"unrun\"}입니다.
-verification:{\"schema\":\"ody.stage8-execution.v1\",\"frozen_before\":<actual whole-attempt input identities>,\"frozen_after\":<actual whole-attempt input identities>,\"executed\":[<check IDs in actual execution order>]}를 추가하세요.
-결속된 현재 작업 계획을 읽으세요. 실행 전후에 고정된 source/envelope/binary 전체를 검증하고 전체 입력 보호를 약화하지 마세요. 신규 실행 전에 채택을 검증하고 별도 출처를 보존하세요. execution_order만 실행하고 첫 필수 FAIL에서 신규 실행을 중단하세요. 남은 모든 신규 검사는 UNRUN으로 유지하세요. 사용 가능한 기존 실행파일은 신규 release 빌드가 아닙니다. 준비 단계는 format/regression/release를 실행하지 않습니다. 이전 상태 파일을 복사하거나 채택한 결과를 이번 시도에서 실행했다고 주장하지 마세요. 원래 FAIL은 원래 반환에 보존하세요. 보존하는 각 산출물의 선언된 경로와 실제 SHA-256을 기록하세요. artifacts는 비어 있어도 됩니다.";
+After the required correlation line, emit XAVI_STAGE8_CHECK_MATRIX_V1, one CHECK<TAB>id<TAB>PASS|FAIL|UNRUN row for EVERY required check, and XAVI_STAGE8_CHECK_MATRIX_END_V1, each separated by LF.
+Then emit one xavi.stage8-report-evidence.v1 JSON object with scope, limitations, checks and artifacts as in the existing report contract. Each check has id, name, method, actual_result and basis. For an adopted PASS, basis is {\"kind\":\"adopted\",\"source\":<the exact direct original source reference in the plan>}; for a newly executed check {\"kind\":\"executed\"}; otherwise {\"kind\":\"unrun\"}.
+Add verification:{\"schema\":\"ody.stage8-execution.v1\",\"frozen_before\":<actual whole-attempt input identities>,\"frozen_after\":<actual whole-attempt input identities>,\"executed\":[<check IDs in actual execution order>]}.
+Read the bound current work plan. Verify the entire frozen source/envelope/binary before and after execution; never weaken the whole-input guard. Validate adoptions before new execution and preserve their separate source. Run only execution_order, stopping new execution at the first required FAIL; all remaining new checks stay UNRUN. An available existing binary is not a new release build. Preparation does not run format/regression/release. Do not copy old status files or claim an adopted result ran in this attempt. Preserve original FAILs in their original returns. Record each retained artifact's declared path and actual SHA-256; empty artifacts are allowed.";
 
 /// Exact future Stage 5/7 JSON output contract for typed code-change metadata.
 pub const LEGACY_STAGE_CODE_CHANGE_SET_OUTPUT_CONTRACT: &str = "XAVI_STAGE_CODE_CHANGE_SET_CONTRACT_V1
@@ -105,7 +105,7 @@ HUNK_KEYS\told_start,old_count,new_start,new_count,lines
 LINE_KEYS\tkind,old_line,new_line,text
 LINE_KIND\tcontext|addition|deletion
 SHA256\tnull|64_LOWERCASE_HEX
-설명문을 출력하지 말고 null 허용 키를 생략하지 마세요.";
+Emit no prose and do not omit nullable keys.";
 
 /// File identities survive binary or otherwise unavailable line diffs in new instructions.
 pub const STAGE_CODE_CHANGE_SET_OUTPUT_CONTRACT: &str = "XAVI_STAGE_CODE_CHANGE_SET_CONTRACT_V2
@@ -122,14 +122,14 @@ CORRECTION_BASIS\tstage6-finding(review_attempt_sequence,review_return_record_id
 FILE_KEYS\tpath,change_kind,language,reason,before_sha256,after_sha256,hunks,diff_unavailable_reason
 FILE_CHANGE_KIND\tadded|modified|deleted
 DIFF_UNAVAILABLE_REASON\tnull|{code:binary-change|unrepresentable-lines|exceeds-return-bound,detail:string}
-FILE_DIFF\t비어 있지 않은 hunks와 null인 diff_unavailable_reason, 또는 빈 hunks와 null이 아닌 diff_unavailable_reason 중 정확히 하나
-FILE_INVENTORY\t알고 있는 모든 변경 파일과 사유·정확한 해시를 보존하세요. 바이너리 파일이나 제공할 수 없는 줄 비교는 해당 파일에만 영향을 주며 다른 파일이나 전체 목록에 영향을 주지 않습니다. 파일별 한계는 files를 설명문으로 대체하지 말고 diff_unavailable_reason에 기록하세요.
-SET_UNAVAILABLE\t파일 목록 자체를 표현할 수 없을 때만 사용하세요. 바이너리 파일은 집합 전체의 미제공 사유가 될 수 없습니다.
+FILE_DIFF\texactly one of nonempty hunks with null diff_unavailable_reason, or empty hunks with a nonnull diff_unavailable_reason
+FILE_INVENTORY\tPreserve every known changed file, its reason and exact hashes. A binary file or unavailable line diff affects only that file, never the other files or the entire inventory. Put file-specific limitations in diff_unavailable_reason, not prose in place of files.
+SET_UNAVAILABLE\tOnly when the file inventory itself cannot be represented. A binary file is never a set-level unavailable reason.
 HUNK_KEYS\told_start,old_count,new_start,new_count,lines
 LINE_KEYS\tkind,old_line,new_line,text
 LINE_KIND\tcontext|addition|deletion
 SHA256\tnull|64_LOWERCASE_HEX
-설명문을 출력하지 말고 null 허용 키를 생략하지 마세요.";
+Emit no prose and do not omit nullable keys.";
 
 /// A short reference to program-generated canonical evidence, never an inline diff.
 pub const STORED_STAGE_CODE_CHANGE_SET_OUTPUT_CONTRACT: &str = "XAVI_STAGE_CODE_CHANGE_SET_CONTRACT_V3
@@ -139,7 +139,7 @@ HEADER\tXAVI_STAGE_CODE_CHANGE_REFERENCE_V1
 SCHEMA\txavi.stage-code-change-reference.v1
 WIRE_FORMAT\tHEADER_LF_THEN_ONE_JSON_OBJECT
 ROOT_KEYS\tschema,evidence_record_id,evidence_sha256
-수정 전에 설치된 Ody의 code-evidence capture 명령을 모든 수정 예정 ProjectRoot 상대 파일에 사용한다(아직 없는 새 파일 포함). Ody는 이번 시도의 최초 before를 보존하며 반복 capture로 교체하지 않는다. 수정 후 변경 파일별 이유와 언어를 제공해 code-evidence seal을 사용한다. 프로그램은 실제 변경 후 파일을 읽고 해시와 전체 줄 단위 diff를 계산하여 정식 근거에 저장한 뒤 정확한 짧은 최종 반환을 출력한다. 그 텍스트를 변경 없이 반환한다. 도구 명령이나 최종 답변에 Base64, 파일 본문 또는 hunk JSON을 넣지 않는다. 큰 텍스트 diff는 unavailable 결과가 아니다. 같은 시도의 앞선 변경을 후속 결과에도 유지한다. before 근거 누락은 오류이며 HEAD나 다른 시도로 복원하지 않는다. 루트와 독립 검수는 판정 전에 필요한 저장 근거를 읽어야 한다.";
+Before editing, use the installed Ody code-evidence capture command for every intended ProjectRoot-relative file (including absent new files). Ody retains the first before in this attempt; repeated capture never replaces it. After edits, use code-evidence seal with each changed file's reason and language. The program reads actual after files, computes hashes and full line diffs, stores them in canonical evidence, and prints the exact short final return. Return that text unchanged. Do not embed Base64, file bodies or hunk JSON in tool commands or the final answer. A large text diff is not an unavailable result. Keep the same attempt's earlier changes in followup results. Missing before evidence is an error; do not reconstruct it from HEAD or a different attempt. Root and independent review must read the stored evidence as needed before judging.";
 
 /// A short reference to program-generated canonical evidence, never an inline diff.
 pub const STORED_STAGE_CODE_CHANGE_SET_OUTPUT_CONTRACT_V4: &str = "XAVI_STAGE_CODE_CHANGE_SET_CONTRACT_V4
@@ -149,7 +149,7 @@ HEADER\tXAVI_STAGE_CODE_CHANGE_REFERENCE_V2
 SCHEMA\txavi.stage-code-change-reference.v2
 WIRE_FORMAT\tHEADER_LF_THEN_ONE_JSON_OBJECT
 ROOT_KEYS\tschema,evidence_record_id,evidence_sha256
-수정 전에 설치된 Ody의 code-evidence capture 명령을 모든 수정 예정 ProjectRoot 상대 파일에 사용한다(아직 없는 새 파일 포함). Ody는 이번 시도의 최초 before를 보존하며 반복 capture로 교체하지 않는다. 수정 후 변경 파일별 이유와 언어를 제공해 code-evidence seal을 사용한다. 프로그램은 실제 변경 후 파일을 읽고 해시와 전체 줄 단위 diff를 계산하여 정식 근거에 저장한 뒤 정확한 짧은 최종 반환을 출력한다. 그 텍스트를 변경 없이 반환한다. 도구 명령이나 최종 답변에 Base64, 파일 본문 또는 hunk JSON을 넣지 않는다. 큰 텍스트 diff는 unavailable 결과가 아니다. 같은 시도의 앞선 변경을 후속 결과에도 유지한다. before 근거 누락은 오류이며 HEAD나 다른 시도로 복원하지 않는다. 루트와 독립 검수는 판정 전에 필요한 저장 근거를 읽어야 한다.";
+Before editing, use the installed Ody code-evidence capture command for every intended ProjectRoot-relative file (including absent new files). Ody retains the first before in this attempt; repeated capture never replaces it. After edits, use code-evidence seal with each changed file's reason and language. The program reads actual after files, computes hashes and full line diffs, stores them in canonical evidence, and prints the exact short final return. Return that text unchanged. Do not embed Base64, file bodies or hunk JSON in tool commands or the final answer. A large text diff is not an unavailable result. Keep the same attempt's earlier changes in followup results. Missing before evidence is an error; do not reconstruct it from HEAD or a different attempt. Root and independent review must read the stored evidence as needed before judging.";
 
 /// Exact future Stage 6 JSON output contract for typed review findings.
 pub const STAGE_REVIEW_FINDING_SET_OUTPUT_CONTRACT: &str =
@@ -166,7 +166,7 @@ FINDING_KEYS\tfinding_id,severity,locations,problem,impact,minimum_fix
 SEVERITY\tblocker|high|medium|low
 LOCATION_KEYS\tpath,line_start,line_end
 LINE_RANGE\tnull,null|NONZERO_U64,NONZERO_U64
-설명문을 출력하지 말고 null 허용 키를 생략하지 마세요.";
+Emit no prose and do not omit nullable keys.";
 
 /// Exact Stage 7 work-input header for the future two-source correction envelope.
 pub const STAGE7_WORK_INPUT_V1: &str = "XAVI_STAGE7_WORK_INPUT_V1";
@@ -358,6 +358,76 @@ END_PRESENTATION
 XAVI_STAGE9_DEVELOPER_PRESENTATIONS_END_V3
 TEMPLATE_END";
 
+/// Truthful FAIL/UNRUN reporting with an exact Stage 8 reporting acceptance.
+pub const STAGE9_DEVELOPER_PRESENTATION_OUTPUT_CONTRACT_V6: &str =
+    "XAVI_STAGE9_DEVELOPER_PRESENTATION_CONTRACT_V6
+LINE_ENDING\tLF
+TRAILING_NEWLINE\tFORBIDDEN
+TRAILING_BYTES\tFORBIDDEN
+PRESENTATION_BLOCK_COUNT\t1..N
+NULL\t-
+INPUT_FORMAT_IDENTIFIER\txavi.stage9-reporter-evidence.v6
+INPUT_ATTEMPT_CARDINALITY\tEXACTLY_ONE_PRESENTATION_PER_LOGICAL_ATTEMPT_AUTHORITY_OWNER
+INPUT_ENTRY_NUMBERS\tEXACTLY_1_THROUGH_N_IN_ORDER
+INPUT_FACT_FIELDS\tPURPOSE_SCOPE_CHANGE_REASONS_FINDINGS_CHECK_RESULTS_RETURN_AND_DECISIONS
+INPUT_DETAIL_BOUNDARY\tEXECUTION_INSTRUCTIONS_AND_PATCH_TEXT_REMAIN_IN_CANONICAL_REPORT_EVIDENCE
+VALUE\tUTF8_ONE_LINE_NO_TAB_NO_CONTROL_NO_NUL
+NON_NULL_VALUE\tNONBLANK_AND_NOT_-
+AVAILABLE\tSECTIONS=NON_NULL_VALUE\tUNAVAILABLE_REASON=-
+UNAVAILABLE\tSECTIONS=-\tUNAVAILABLE_REASON=NON_NULL_VALUE
+TEMPLATE_BEGIN
+XAVI_STAGE9_DEVELOPER_PRESENTATIONS_V3
+FORMAT_IDENTIFIER\txavi.developer-presentation.v3
+LOCALE\tko-KR
+PRESENTATION
+ENTRY\t<1..N>
+TRANSFORMATION_STATUS\t<AVAILABLE|UNAVAILABLE>
+ONE_LINE_SUMMARY_KO\t<value|->
+WORK_PERFORMED_KO\t<value|->
+RATIONALE_KO\t<value|->
+RESULT_AND_IMPACT_KO\t<value|->
+VERIFICATION_KO\t<value|->
+REMAINING_AND_NEXT_KO\t<value|->
+UNAVAILABLE_REASON\t<value|->
+END_PRESENTATION
+XAVI_STAGE9_DEVELOPER_PRESENTATIONS_END_V3
+TEMPLATE_END";
+
+/// Partial work reporting with an exact dedicated reporting entry.
+pub const STAGE9_DEVELOPER_PRESENTATION_OUTPUT_CONTRACT_V7: &str =
+    "XAVI_STAGE9_DEVELOPER_PRESENTATION_CONTRACT_V7
+LINE_ENDING\tLF
+TRAILING_NEWLINE\tFORBIDDEN
+TRAILING_BYTES\tFORBIDDEN
+PRESENTATION_BLOCK_COUNT\t1..N
+NULL\t-
+INPUT_FORMAT_IDENTIFIER\txavi.stage9-reporter-evidence.v7
+INPUT_ATTEMPT_CARDINALITY\tEXACTLY_ONE_PRESENTATION_PER_LOGICAL_ATTEMPT_AUTHORITY_OWNER
+INPUT_ENTRY_NUMBERS\tEXACTLY_1_THROUGH_N_IN_ORDER
+INPUT_FACT_FIELDS\tPURPOSE_SCOPE_CHANGE_REASONS_FINDINGS_CHECK_RESULTS_RETURN_AND_DECISIONS
+INPUT_DETAIL_BOUNDARY\tEXECUTION_INSTRUCTIONS_AND_PATCH_TEXT_REMAIN_IN_CANONICAL_REPORT_EVIDENCE
+VALUE\tUTF8_ONE_LINE_NO_TAB_NO_CONTROL_NO_NUL
+NON_NULL_VALUE\tNONBLANK_AND_NOT_-
+AVAILABLE\tSECTIONS=NON_NULL_VALUE\tUNAVAILABLE_REASON=-
+UNAVAILABLE\tSECTIONS=-\tUNAVAILABLE_REASON=NON_NULL_VALUE
+TEMPLATE_BEGIN
+XAVI_STAGE9_DEVELOPER_PRESENTATIONS_V3
+FORMAT_IDENTIFIER\txavi.developer-presentation.v3
+LOCALE\tko-KR
+PRESENTATION
+ENTRY\t<1..N>
+TRANSFORMATION_STATUS\t<AVAILABLE|UNAVAILABLE>
+ONE_LINE_SUMMARY_KO\t<value|->
+WORK_PERFORMED_KO\t<value|->
+RATIONALE_KO\t<value|->
+RESULT_AND_IMPACT_KO\t<value|->
+VERIFICATION_KO\t<value|->
+REMAINING_AND_NEXT_KO\t<value|->
+UNAVAILABLE_REASON\t<value|->
+END_PRESENTATION
+XAVI_STAGE9_DEVELOPER_PRESENTATIONS_END_V3
+TEMPLATE_END";
+
 /// Exact Stage 9 reporter declaration selected by one future reservation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Stage9ReporterContractVersion {
@@ -371,19 +441,33 @@ pub enum Stage9ReporterContractVersion {
     V4,
     /// Report reentry with an exact transition and selected artifact/verification basis.
     V5,
+    /// Explicit failed or unrun Stage 8 reporting; the compact return body is unchanged.
+    V6,
+    /// Explicit evidence-bound partial-work report without a Stage8 matrix.
+    V7,
 }
 
 impl Stage9ReporterContractVersion {
+    /// Version-bound file cutoff key; historical handoffs keep their exact field name.
+    #[must_use]
+    pub const fn cutoff_field(self) -> &'static str {
+        match self {
+            Self::V6 => "REPORT_STAGE8_CUTOFF_PREFIX_SHA256",
+            Self::V7 => "PARTIAL_REPORT_CUTOFF_PREFIX_SHA256",
+            _ => "ACCEPTED_STAGE8_CUTOFF_PREFIX_SHA256",
+        }
+    }
+
     /// Whether this version preserves exact logical-attempt authority ownership.
     #[must_use]
     pub const fn uses_authority_owner(self) -> bool {
-        matches!(self, Self::V2 | Self::V3 | Self::V4 | Self::V5)
+        matches!(self, Self::V2 | Self::V3 | Self::V4 | Self::V5 | Self::V6 | Self::V7)
     }
 
     /// Whether the return binds numbered entries to identities in its immutable input.
     #[must_use]
     pub const fn uses_compact_entries(self) -> bool {
-        matches!(self, Self::V3 | Self::V4 | Self::V5)
+        matches!(self, Self::V3 | Self::V4 | Self::V5 | Self::V6 | Self::V7)
     }
 }
 
@@ -433,7 +517,17 @@ pub enum Stage8CheckMatrixOutcome {
 }
 
 impl Stage8CheckMatrixOutcome {
-    /// Whether the reviewed active requirements permit reporting; never turns exclusions into PASS.
+    /// Binds product results to their explicit reporting decision without weakening legacy PASS.
+    #[must_use]
+    pub const fn accepts_report_judgment(self, kind: JudgmentKind, next: NextDecision) -> bool {
+        matches!((self, kind, next),
+            (Self::Pass | Self::RequiredSetSatisfied, JudgmentKind::AcceptedForReport,
+                NextDecision::Enter(CanonicalStage::ReportClose))
+            | (Self::Fail | Self::Unrun, JudgmentKind::AcceptedIncompleteForReport,
+                NextDecision::Enter(CanonicalStage::ReportClose)))
+    }
+
+    /// Whether all active requirements are satisfied; reporting also permits explicit FAIL/UNRUN acceptance.
     pub const fn requirements_satisfied(self) -> bool {
         matches!(self, Self::Pass | Self::RequiredSetSatisfied)
     }
@@ -548,7 +642,7 @@ impl DelegatedAttempt {
     /// This value can only panic if the private `DelegatedAttempt` invariant is broken internally.
     #[must_use]
     pub fn expected_role(self) -> CanonicalRole {
-        expected_role(self.stage).expect("DelegatedAttempt에는 항상 위임 단계가 있습니다")
+        expected_role(self.stage).expect("DelegatedAttempt always has a delegated stage")
     }
 
     /// Returns whether this attempt is the active attempt retained by `state`.
@@ -618,6 +712,129 @@ pub struct CompleteDelegatedInjectionInput {
     /// Exact stop/failure criteria for the delegated role.
     pub stop_criteria: String,
 }
+
+/// Exact approved product authority, retained byte for byte in historical XDI1 payloads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApprovedDelegationAuthority {
+    /// Original approved authority field.
+    pub approved_scope: String,
+    /// Original approved authority field.
+    pub approval_evidence_record_id: String,
+    /// Original approved authority field.
+    pub orchestra_plan: String,
+    /// Original approved authority field.
+    pub orchestra_plan_revision: String,
+    /// Original approved authority field.
+    pub orchestra_plan_record_id: String,
+}
+
+/// Reporting authority cannot authorize product work, even when earlier approval exists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DelegatedInjectionAuthority {
+    /// Existing product authority.
+    Approved(ApprovedDelegationAuthority),
+    /// Exact partial-report entry and original intake; optional approval is historical evidence.
+    ReportOnly {
+        /// Dedicated evidence-bound reporting judgment.
+        report_entry_record_id: String,
+        /// Actual admitted user request.
+        intake_record_id: String,
+        /// Real prior approval, when one exists.
+        approved: Option<ApprovedDelegationAuthority>,
+    },
+}
+impl DelegatedInjectionAuthority {
+    /// Returns real approved data only when it exists; this does not confer product rights.
+    #[must_use]
+    pub fn approved(&self) -> Option<&ApprovedDelegationAuthority> {
+        match self { Self::Approved(value) => Some(value), Self::ReportOnly { approved, .. } => approved.as_ref() }
+    }
+}
+
+/// Common instruction fields with an explicit authority kind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DelegatedInjectionData {
+    /// Harness-internal cycle identity.
+    pub cycle_id: String,
+    /// Stable semantic dispatch identity for idempotent retries.
+    pub dispatch_id: String,
+    /// Target delegated responsibility.
+    pub target_role: CanonicalRole,
+    /// Harness logical identity assigned to the delegated agent.
+    pub logical_agent_id: String,
+    /// Expected logical parent identity.
+    pub expected_logical_parent_id: String,
+    /// Expected actual runtime session identity.
+    pub expected_runtime_session_id: String,
+    /// Expected actual runtime turn identity.
+    pub expected_runtime_turn_id: String,
+    /// Exact purpose of this delegated attempt.
+    pub purpose: String,
+    /// Relevant context selected for the attempt.
+    pub relevant_context: String,
+    /// Concrete work information supplied to the role.
+    pub work_information: String,
+    /// Required output contract.
+    pub expected_output: String,
+    /// Explicit product approval or report-only authority.
+    pub authority: DelegatedInjectionAuthority,
+    /// Stage-specific concrete plan, fix list, corrected input, test input, or report input.
+    pub stage_work_input: String,
+    /// Clean-architecture constraints.
+    pub architecture_constraints: String,
+    /// Existing-structure preservation constraints.
+    pub existing_structure_constraints: String,
+    /// Attempt-specific cautions.
+    pub cautions: String,
+    /// Attempt-specific key information.
+    pub key_information: String,
+    /// Canonical record ID of the judgment that authorizes this dispatch.
+    pub previous_judgment_record_id: String,
+    /// Exact next decision made by that previous judgment.
+    pub previous_next_decision: NextDecision,
+    /// Stage 9 report-specific source and close-operation contract.
+    pub report_contract: ReportInjectionContract,
+    /// Exact success criteria for the delegated role.
+    pub success_criteria: String,
+    /// Exact stop/failure criteria for the delegated role.
+    pub stop_criteria: String,
+}
+
+impl From<CompleteDelegatedInjectionInput> for DelegatedInjectionData {
+    fn from(input: CompleteDelegatedInjectionInput) -> Self {
+        Self {
+            cycle_id: input.cycle_id,
+            dispatch_id: input.dispatch_id,
+            target_role: input.target_role,
+            logical_agent_id: input.logical_agent_id,
+            expected_logical_parent_id: input.expected_logical_parent_id,
+            expected_runtime_session_id: input.expected_runtime_session_id,
+            expected_runtime_turn_id: input.expected_runtime_turn_id,
+            purpose: input.purpose,
+            relevant_context: input.relevant_context,
+            work_information: input.work_information,
+            expected_output: input.expected_output,
+            stage_work_input: input.stage_work_input,
+            architecture_constraints: input.architecture_constraints,
+            existing_structure_constraints: input.existing_structure_constraints,
+            cautions: input.cautions,
+            key_information: input.key_information,
+            previous_judgment_record_id: input.previous_judgment_record_id,
+            previous_next_decision: input.previous_next_decision,
+            report_contract: input.report_contract,
+            success_criteria: input.success_criteria,
+            stop_criteria: input.stop_criteria,
+            authority: DelegatedInjectionAuthority::Approved(ApprovedDelegationAuthority {
+                approved_scope: input.approved_scope,
+                approval_evidence_record_id: input.approval_evidence_record_id,
+                orchestra_plan: input.orchestra_plan,
+                orchestra_plan_revision: input.orchestra_plan_revision,
+                orchestra_plan_record_id: input.orchestra_plan_record_id,
+            }),
+        }
+    }
+}
+
 
 /// Stage 9-only report injection requirements.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -785,7 +1002,7 @@ impl DelegatedPlanAuthority {
 pub struct CompleteDelegatedInjection {
     attempt: DelegatedAttempt,
     state_fingerprint: CycleStateFingerprint,
-    input: CompleteDelegatedInjectionInput,
+    input: DelegatedInjectionData,
     exact_prompt: Vec<u8>,
 }
 
@@ -800,12 +1017,12 @@ impl CompleteDelegatedInjection {
         state: CycleState,
         input: CompleteDelegatedInjectionInput,
     ) -> Result<Self, DelegationError> {
-        Self::new_with_prompt_version(state, input, DelegatedPromptVersion::FullEvidenceV1)
+        Self::new_with_prompt_version(state, input.into(), DelegatedPromptVersion::FullEvidenceV1)
     }
 
     fn new_with_prompt_version(
         state: CycleState,
-        input: CompleteDelegatedInjectionInput,
+        input: DelegatedInjectionData,
         prompt_version: DelegatedPromptVersion,
     ) -> Result<Self, DelegationError> {
         let attempt = DelegatedAttempt::from_active(state)?;
@@ -831,14 +1048,21 @@ impl CompleteDelegatedInjection {
     ) -> Result<Self, DelegationError> {
         Self::new_with_return_correlation_version(
             state,
-            input,
+            input.into(),
             DelegatedPromptVersion::RoleScopedV4,
         )
     }
 
+    /// Constructs an explicitly typed instruction, including report-only XDI2 authority.
+    /// # Errors
+    /// Rejects invalid authority, stage, identity, contract or blank required fields.
+    pub fn new_with_authority(state: CycleState, input: DelegatedInjectionData) -> Result<Self, DelegationError> {
+        Self::new_with_return_correlation_version(state, input, DelegatedPromptVersion::RoleScopedV4)
+    }
+
     fn new_with_return_correlation_version(
         state: CycleState,
-        mut input: CompleteDelegatedInjectionInput,
+        mut input: DelegatedInjectionData,
         prompt_version: DelegatedPromptVersion,
     ) -> Result<Self, DelegationError> {
         let attempt = DelegatedAttempt::from_active(state)?;
@@ -870,7 +1094,7 @@ impl CompleteDelegatedInjection {
         }
         let prompt_version = delegated_prompt_version(durable.exact_prompt())?;
         let mut rebuilt =
-            Self::new_with_return_correlation_version(state, input, prompt_version)?;
+            Self::new_with_return_correlation_version(state, input.into(), prompt_version)?;
         if durable.attempt != rebuilt.attempt
             || durable.state_fingerprint != rebuilt.state_fingerprint
             || durable.input != rebuilt.input
@@ -895,16 +1119,18 @@ impl CompleteDelegatedInjection {
         Ok(rebuilt)
     }
 
-    /// Restores an exact `XDI1` injection payload.
+    /// Restores an exact approved `XDI1` or report-only `XDI2` injection payload.
     ///
     /// # Errors
     ///
     /// Returns an error for malformed, truncated, noncanonical, or semantically invalid bytes.
     pub fn decode(bytes: &[u8]) -> Result<Self, DelegationError> {
         let mut reader = Reader::new(bytes, CodecKind::Injection);
-        if reader.take(INJECTION_MAGIC.len())? != INJECTION_MAGIC {
+        let magic = reader.take(INJECTION_MAGIC.len())?;
+        if magic != INJECTION_MAGIC && magic != b"XDI2" {
             return Err(DelegationError::InvalidInjectionEncoding);
         }
+        let report_only = magic == b"XDI2";
         let cycle_id = reader.string()?;
         let dispatch_id = reader.string()?;
         let stage = decode_stage(reader.u8()?)?;
@@ -920,11 +1146,16 @@ impl CompleteDelegatedInjection {
         let relevant_context = reader.string()?;
         let work_information = reader.string()?;
         let expected_output = reader.string()?;
-        let approved_scope = reader.string()?;
-        let approval_evidence_record_id = reader.string()?;
-        let orchestra_plan = reader.string()?;
-        let orchestra_plan_revision = reader.string()?;
-        let orchestra_plan_record_id = reader.string()?;
+        let authority = if report_only {
+            let report_entry_record_id = reader.string()?;
+            let intake_record_id = reader.string()?;
+            let approved = match reader.u8()? {
+                0 => None,
+                1 => Some(read_approved_authority(&mut reader)?),
+                _ => return Err(DelegationError::InvalidInjectionEncoding),
+            };
+            DelegatedInjectionAuthority::ReportOnly { report_entry_record_id, intake_record_id, approved }
+        } else { DelegatedInjectionAuthority::Approved(read_approved_authority(&mut reader)?) };
         let stage_work_input = reader.string()?;
         let architecture_constraints = reader.string()?;
         let existing_structure_constraints = reader.string()?;
@@ -941,7 +1172,7 @@ impl CompleteDelegatedInjection {
         }
 
         let attempt = DelegatedAttempt { stage, sequence };
-        let input = CompleteDelegatedInjectionInput {
+        let input = DelegatedInjectionData {
             cycle_id,
             dispatch_id,
             target_role,
@@ -953,11 +1184,7 @@ impl CompleteDelegatedInjection {
             relevant_context,
             work_information,
             expected_output,
-            approved_scope,
-            approval_evidence_record_id,
-            orchestra_plan,
-            orchestra_plan_revision,
-            orchestra_plan_record_id,
+            authority,
             stage_work_input,
             architecture_constraints,
             existing_structure_constraints,
@@ -987,11 +1214,14 @@ impl CompleteDelegatedInjection {
         Ok(Self { attempt, state_fingerprint, input, exact_prompt })
     }
 
-    /// Encodes the complete injection with the explicit `XDI1` codec.
+    /// Encodes approved authority as `XDI1` and report-only authority as `XDI2`.
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
         let mut output = Vec::new();
-        output.extend_from_slice(INJECTION_MAGIC);
+        output.extend_from_slice(match &self.input.authority {
+            DelegatedInjectionAuthority::Approved(_) => INJECTION_MAGIC,
+            DelegatedInjectionAuthority::ReportOnly { .. } => b"XDI2",
+        });
         put_string(&mut output, &self.input.cycle_id);
         put_string(&mut output, &self.input.dispatch_id);
         output.push(self.attempt.stage.number());
@@ -1007,11 +1237,17 @@ impl CompleteDelegatedInjection {
             &self.input.relevant_context,
             &self.input.work_information,
             &self.input.expected_output,
-            &self.input.approved_scope,
-            &self.input.approval_evidence_record_id,
-            &self.input.orchestra_plan,
-            &self.input.orchestra_plan_revision,
-            &self.input.orchestra_plan_record_id,
+        ] { put_string(&mut output, value); }
+        match &self.input.authority {
+            DelegatedInjectionAuthority::Approved(value) => write_approved_authority(&mut output, value),
+            DelegatedInjectionAuthority::ReportOnly { report_entry_record_id, intake_record_id, approved } => {
+                put_string(&mut output, report_entry_record_id);
+                put_string(&mut output, intake_record_id);
+                output.push(u8::from(approved.is_some()));
+                if let Some(value) = approved { write_approved_authority(&mut output, value); }
+            }
+        }
+        for value in [
             &self.input.stage_work_input,
             &self.input.architecture_constraints,
             &self.input.existing_structure_constraints,
@@ -1083,34 +1319,38 @@ impl CompleteDelegatedInjection {
         &self.input.expected_runtime_turn_id
     }
 
+    /// Returns the explicit authority kind; report-only is never a product approval.
+    #[must_use]
+    pub fn authority(&self) -> &DelegatedInjectionAuthority { &self.input.authority }
+
     /// Returns the exact user-approved scope carried by this injection.
     #[must_use]
-    pub fn approved_scope(&self) -> &str {
-        &self.input.approved_scope
+    pub fn approved_scope(&self) -> Option<&str> {
+        self.input.authority.approved().map(|value| value.approved_scope.as_str())
     }
 
     /// Returns the exact orchestra plan carried by this injection.
     #[must_use]
-    pub fn orchestra_plan(&self) -> &str {
-        &self.input.orchestra_plan
+    pub fn orchestra_plan(&self) -> Option<&str> {
+        self.input.authority.approved().map(|value| value.orchestra_plan.as_str())
     }
 
     /// Returns the exact orchestra-plan revision carried by this injection.
     #[must_use]
-    pub fn orchestra_plan_revision(&self) -> &str {
-        &self.input.orchestra_plan_revision
+    pub fn orchestra_plan_revision(&self) -> Option<&str> {
+        self.input.authority.approved().map(|value| value.orchestra_plan_revision.as_str())
     }
 
     /// Returns the approval evidence record ID.
     #[must_use]
-    pub fn approval_evidence_record_id(&self) -> &str {
-        &self.input.approval_evidence_record_id
+    pub fn approval_evidence_record_id(&self) -> Option<&str> {
+        self.input.authority.approved().map(|value| value.approval_evidence_record_id.as_str())
     }
 
     /// Returns the orchestra-plan record ID.
     #[must_use]
-    pub fn orchestra_plan_record_id(&self) -> &str {
-        &self.input.orchestra_plan_record_id
+    pub fn orchestra_plan_record_id(&self) -> Option<&str> {
+        self.input.authority.approved().map(|value| value.orchestra_plan_record_id.as_str())
     }
 
     /// Returns the previous judgment record ID.
@@ -1306,6 +1546,12 @@ impl CompleteDelegatedInjection {
         if self.declares_exact_correlated_output(STAGE9_DEVELOPER_PRESENTATION_OUTPUT_CONTRACT_V3) {
             return Some(Stage9ReporterContractVersion::V3);
         }
+        if self.declares_exact_correlated_output(STAGE9_DEVELOPER_PRESENTATION_OUTPUT_CONTRACT_V7) {
+            return Some(Stage9ReporterContractVersion::V7);
+        }
+        if self.declares_exact_correlated_output(STAGE9_DEVELOPER_PRESENTATION_OUTPUT_CONTRACT_V6) {
+            return Some(Stage9ReporterContractVersion::V6);
+        }
         if self.declares_exact_correlated_output(STAGE9_DEVELOPER_PRESENTATION_OUTPUT_CONTRACT_V5) {
             return Some(Stage9ReporterContractVersion::V5);
         }
@@ -1395,12 +1641,22 @@ impl CompleteDelegatedInjection {
 
     /// Returns the required direct source lineage in canonical order.
     #[must_use]
-    pub fn required_source_record_ids(&self) -> [&str; 3] {
-        [
-            self.approval_evidence_record_id(),
-            self.orchestra_plan_record_id(),
-            self.previous_judgment_record_id(),
-        ]
+    pub fn required_source_record_ids(&self) -> Vec<&str> {
+        let mut ids = Vec::new();
+        match self.authority() {
+            DelegatedInjectionAuthority::Approved(value) => {
+                ids.push(value.approval_evidence_record_id.as_str());
+                ids.push(value.orchestra_plan_record_id.as_str());
+            }
+            DelegatedInjectionAuthority::ReportOnly { report_entry_record_id, intake_record_id, approved } => {
+                ids.extend([report_entry_record_id.as_str(), intake_record_id.as_str()]);
+                if let Some(value) = approved {
+                    ids.extend([value.approval_evidence_record_id.as_str(), value.orchestra_plan_record_id.as_str()]);
+                }
+            }
+        }
+        if !ids.contains(&self.previous_judgment_record_id()) { ids.push(self.previous_judgment_record_id()); }
+        ids
     }
 }
 
@@ -2355,7 +2611,7 @@ impl PendingDelegatedDispatch {
         recovery_proof_id: impl Into<String>,
     ) -> Result<RuntimeBoundDispatch, DelegationError> {
         let proof = recovery_proof_id.into();
-        validate_text("실행 복구 증명", &proof)?;
+        validate_text("runtime recovery proof", &proof)?;
         if !matches!(candidate.runtime_agent_type, ProvenanceRef::Known(_) | ProvenanceRef::Unavailable) {
             return Err(DelegationError::RuntimeAgentTypeUnavailable);
         }
@@ -2901,7 +3157,7 @@ pub enum DelegationError {
     InvalidApprovalAuthorityEncoding,
     /// Plan-authority bytes do not conform to canonical `XPA1`.
     InvalidPlanAuthorityEncoding,
-    /// The complete-injection bytes do not conform to `XDI1`.
+    /// The complete-injection bytes do not conform to the declared codec.
     InvalidInjectionEncoding,
     /// A selected-tool projection does not conform to `XDP1`.
     InvalidDispatchBoundaryEncoding,
@@ -2967,88 +3223,88 @@ impl fmt::Display for DelegationError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::DelegatedStageNotActive => {
-                formatter.write_str("위임 단계가 활성 싸이클 상태여야 합니다")
+                formatter.write_str("a delegated stage must be the active cycle state")
             }
             Self::UnsupportedDelegatedStage => {
-                formatter.write_str("활성 Stage 4부터 9까지만 위임됩니다")
+                formatter.write_str("only active Stages 4 through 9 are delegated")
             }
             Self::TargetRoleMismatch => {
-                formatter.write_str("위임 대상 역할이 단계와 다릅니다")
+                formatter.write_str("delegated target role does not match the stage")
             }
-            Self::BlankField(field) => write!(formatter, "{field}는 비어 있을 수 없습니다"),
-            Self::NulByte(field) => write!(formatter, "{field}에 NUL 바이트가 포함될 수 없습니다"),
+            Self::BlankField(field) => write!(formatter, "{field} must not be blank"),
+            Self::NulByte(field) => write!(formatter, "{field} must not contain a NUL byte"),
             Self::InvalidPreviousNextDecision => {
-                formatter.write_str("이전 다음 결정이 이 시도를 승인하지 않습니다")
+                formatter.write_str("previous next decision does not authorize this attempt")
             }
             Self::ReportContractMismatch => formatter
-                .write_str("보고 주입 계약은 활성 Stage 9에서만 완전해야 합니다"),
+                .write_str("report injection contract must be complete only for active Stage 9"),
             Self::InvalidApprovalAuthorityEncoding => {
-                formatter.write_str("XAA1 위임 승인 권한 인코딩이 올바르지 않습니다")
+                formatter.write_str("invalid XAA1 delegated approval-authority encoding")
             }
             Self::InvalidPlanAuthorityEncoding => {
-                formatter.write_str("XPA1 위임 계획 권한 인코딩이 올바르지 않습니다")
+                formatter.write_str("invalid XPA1 delegated plan-authority encoding")
             }
             Self::InvalidInjectionEncoding => {
-                formatter.write_str("XDI1 위임 주입 인코딩이 올바르지 않습니다")
+                formatter.write_str("invalid delegated injection encoding")
             }
             Self::InvalidDispatchBoundaryEncoding => {
-                formatter.write_str("XDP1 위임 도구 경계 인코딩이 올바르지 않습니다")
+                formatter.write_str("invalid XDP1 delegated tool-boundary encoding")
             }
             Self::InvalidRuntimeStartEncoding => {
-                formatter.write_str("XRS1 위임 실행 시작 인코딩이 올바르지 않습니다")
+                formatter.write_str("invalid XRS1 delegated runtime-start encoding")
             }
             Self::InvalidEarlyStopEncoding => {
-                formatter.write_str("XES1 위임 조기 중단 인코딩이 올바르지 않습니다")
+                formatter.write_str("invalid XES1 delegated early-stop encoding")
             }
             Self::InvalidBindingEncoding => {
-                formatter.write_str("XDB2 실행 연결 인코딩이 올바르지 않습니다")
+                formatter.write_str("invalid XDB2 runtime binding encoding")
             }
             Self::InvalidFollowupEncoding => {
-                formatter.write_str("XDF1 위임 후속 인코딩이 올바르지 않습니다")
+                formatter.write_str("invalid XDF1 delegated followup encoding")
             }
             Self::InvalidInitialReviewEncoding => {
-                formatter.write_str("XIR1 최초 지시 검토 인코딩이 올바르지 않습니다")
+                formatter.write_str("invalid XIR1 initial instruction review encoding")
             }
             Self::DispatchCorrelationMismatch => {
-                formatter.write_str("위임 Pre/Post 전달 상관관계 불일치")
+                formatter.write_str("delegated Pre/Post dispatch correlation mismatch")
             }
             Self::RuntimeSessionIdentityUnavailable => {
-                formatter.write_str("실제 실행 세션 식별 정보를 사용할 수 없습니다")
+                formatter.write_str("actual runtime session identity is unavailable")
             }
             Self::RuntimeTurnIdentityUnavailable => {
-                formatter.write_str("실제 실행 턴 식별 정보를 사용할 수 없습니다")
+                formatter.write_str("actual runtime turn identity is unavailable")
             }
             Self::RuntimeAgentIdentityUnavailable => {
-                formatter.write_str("실제 실행 에이전트 식별 정보를 사용할 수 없습니다")
+                formatter.write_str("actual runtime agent identity is unavailable")
             }
             Self::RuntimeAgentIdentityInvalid => {
-                formatter.write_str("실제 실행 에이전트 식별 정보가 올바른 UUID가 아닙니다")
+                formatter.write_str("actual runtime agent identity is not a valid UUID")
             }
             Self::RuntimeAgentTypeUnavailable => {
-                formatter.write_str("실제 실행 에이전트 유형을 사용할 수 없습니다")
+                formatter.write_str("actual runtime agent type is unavailable")
             }
             Self::RuntimeSessionMismatch => {
-                formatter.write_str("실행 세션 식별 정보 불일치")
+                formatter.write_str("runtime session identity mismatch")
             }
-            Self::RuntimeTurnMismatch => formatter.write_str("실행 턴 식별 정보 불일치"),
-            Self::RuntimeAgentMismatch => formatter.write_str("실행 에이전트 식별 정보 불일치"),
-            Self::AttemptMismatch => formatter.write_str("위임 시도 불일치"),
+            Self::RuntimeTurnMismatch => formatter.write_str("runtime turn identity mismatch"),
+            Self::RuntimeAgentMismatch => formatter.write_str("runtime agent identity mismatch"),
+            Self::AttemptMismatch => formatter.write_str("delegated attempt mismatch"),
             Self::Stage8CheckMatrixContractNotDeclared => {
-                formatter.write_str("Stage 8 주입이 검사표 계약을 선언하지 않았습니다")
+                formatter.write_str("Stage 8 injection did not declare the check-matrix contract")
             }
             Self::InvalidStage8CheckMatrix => {
-                formatter.write_str("엄격한 Stage 8 검사표가 올바르지 않습니다")
+                formatter.write_str("invalid strict Stage 8 check matrix")
             }
             Self::Stage9DeveloperPresentationContractNotDeclared => formatter
-                .write_str("Stage 9 주입이 개발자 설명 계약을 선언하지 않았습니다"),
+                .write_str("Stage 9 injection did not declare the developer-presentation contract"),
             Self::InvalidStage9DeveloperPresentationSequence => {
-                formatter.write_str("엄격한 Stage 9 개발자 설명 순서가 올바르지 않습니다")
+                formatter.write_str("invalid strict Stage 9 developer-presentation sequence")
             }
             Self::Stage9ReturnCorrelationMismatch => formatter.write_str(
-                "Stage 9 반환 상관관계 첫 줄이 정확한 주입 줄과 다릅니다. 원래 반환을 보존하고 검토된 후속 작업에서는 선언된 줄을 변경 없이 사용하세요",
+                "Stage 9 return correlation first line differs from the exact injected line; preserve the original return and use the declared line unchanged for a reviewed follow-up",
             ),
-            Self::Evidence(error) => write!(formatter, "위임 근거가 올바르지 않습니다: {error}"),
-            Self::Transition(error) => write!(formatter, "위임 판단 실패: {error}"),
+            Self::Evidence(error) => write!(formatter, "delegated evidence is invalid: {error}"),
+            Self::Transition(error) => write!(formatter, "delegated judgment failed: {error}"),
         }
     }
 }
@@ -3069,9 +3325,45 @@ fn expected_role(stage: CanonicalStage) -> Option<CanonicalRole> {
     }
 }
 
+fn read_approved_authority(reader: &mut Reader<'_>) -> Result<ApprovedDelegationAuthority, DelegationError> {
+    Ok(ApprovedDelegationAuthority {
+        approved_scope: reader.string()?,
+        approval_evidence_record_id: reader.string()?,
+        orchestra_plan: reader.string()?,
+        orchestra_plan_revision: reader.string()?,
+        orchestra_plan_record_id: reader.string()?,
+    })
+}
+fn write_approved_authority(output: &mut Vec<u8>, value: &ApprovedDelegationAuthority) {
+    for field in [
+        value.approved_scope.as_str(),
+        value.approval_evidence_record_id.as_str(),
+        value.orchestra_plan.as_str(),
+        value.orchestra_plan_revision.as_str(),
+        value.orchestra_plan_record_id.as_str(),
+    ] { put_string(output, field); }
+}
+fn authority_prompt(prompt: &mut String, authority: &DelegatedInjectionAuthority, full: bool) {
+    if let DelegatedInjectionAuthority::ReportOnly { report_entry_record_id, intake_record_id, .. } = authority {
+        prompt_field(prompt, "authority.kind", "report_only");
+        prompt_field(prompt, "authority.report_entry_record_id", report_entry_record_id);
+        prompt_field(prompt, "authority.intake_record_id", intake_record_id);
+        prompt_field(prompt, "authority.allowed_work", "Read the frozen evidence, explain actual partial work, and return the report. No product edit, test, build, execution or Stage4-8 delegation.");
+    }
+    if let Some(value) = authority.approved() {
+        prompt_field(prompt, "approved_scope", &value.approved_scope);
+        if full {
+            prompt_field(prompt, "approval_evidence_record_id", &value.approval_evidence_record_id);
+            prompt_field(prompt, "orchestra_plan", &value.orchestra_plan);
+            prompt_field(prompt, "orchestra_plan_revision", &value.orchestra_plan_revision);
+            prompt_field(prompt, "orchestra_plan_record_id", &value.orchestra_plan_record_id);
+        }
+    }
+}
+
 fn validate_injection(
     attempt: DelegatedAttempt,
-    input: &CompleteDelegatedInjectionInput,
+    input: &DelegatedInjectionData,
 ) -> Result<(), DelegationError> {
     if input.target_role != attempt.expected_role() {
         return Err(DelegationError::TargetRoleMismatch);
@@ -3087,11 +3379,6 @@ fn validate_injection(
         ("relevant_context", input.relevant_context.as_str()),
         ("work_information", input.work_information.as_str()),
         ("expected_output", input.expected_output.as_str()),
-        ("approved_scope", input.approved_scope.as_str()),
-        ("approval_evidence_record_id", input.approval_evidence_record_id.as_str()),
-        ("orchestra_plan", input.orchestra_plan.as_str()),
-        ("orchestra_plan_revision", input.orchestra_plan_revision.as_str()),
-        ("orchestra_plan_record_id", input.orchestra_plan_record_id.as_str()),
         ("stage_work_input", input.stage_work_input.as_str()),
         ("architecture_constraints", input.architecture_constraints.as_str()),
         ("existing_structure_constraints", input.existing_structure_constraints.as_str()),
@@ -3102,6 +3389,26 @@ fn validate_injection(
         ("stop_criteria", input.stop_criteria.as_str()),
     ] {
         validate_text(field, value)?;
+    }
+    if let Some(approved) = input.authority.approved() {
+        for (field, value) in [
+            ("approved_scope", approved.approved_scope.as_str()),
+            ("approval_evidence_record_id", approved.approval_evidence_record_id.as_str()),
+            ("orchestra_plan", approved.orchestra_plan.as_str()),
+            ("orchestra_plan_revision", approved.orchestra_plan_revision.as_str()),
+            ("orchestra_plan_record_id", approved.orchestra_plan_record_id.as_str()),
+        ] { validate_text(field, value)?; }
+    }
+    if let DelegatedInjectionAuthority::ReportOnly { report_entry_record_id, intake_record_id, .. } = &input.authority {
+        validate_text("report_entry_record_id", report_entry_record_id)?;
+        validate_text("intake_record_id", intake_record_id)?;
+        if attempt.stage != CanonicalStage::ReportClose {
+            return Err(DelegationError::ReportContractMismatch);
+        }
+    }
+    if matches!(input.authority, DelegatedInjectionAuthority::ReportOnly { .. })
+        != input.expected_output.ends_with(STAGE9_DEVELOPER_PRESENTATION_OUTPUT_CONTRACT_V7) {
+        return Err(DelegationError::ReportContractMismatch);
     }
     match input.previous_next_decision {
         NextDecision::Enter(stage) if stage == attempt.stage => {}
@@ -3150,7 +3457,7 @@ fn validate_injection(
 fn delegated_return_correlation_line(
     attempt: DelegatedAttempt,
     state_fingerprint: CycleStateFingerprint,
-    input: &CompleteDelegatedInjectionInput,
+    input: &DelegatedInjectionData,
 ) -> String {
     let mut identity = Vec::new();
     for field in [
@@ -3225,7 +3532,7 @@ fn build_exact_prompt(
     version: DelegatedPromptVersion,
     attempt: DelegatedAttempt,
     state_fingerprint: CycleStateFingerprint,
-    input: &CompleteDelegatedInjectionInput,
+    input: &DelegatedInjectionData,
 ) -> Vec<u8> {
     match version {
         DelegatedPromptVersion::FullEvidenceV1 => build_full_evidence_prompt_v1(
@@ -3251,7 +3558,7 @@ fn build_legacy_stage7_exact_prompt(
     version: DelegatedPromptVersion,
     attempt: DelegatedAttempt,
     state_fingerprint: CycleStateFingerprint,
-    input: &CompleteDelegatedInjectionInput,
+    input: &DelegatedInjectionData,
 ) -> Option<Vec<u8>> {
     if attempt.stage != CanonicalStage::Correction {
         return None;
@@ -3276,7 +3583,7 @@ fn build_legacy_stage7_exact_prompt(
 fn build_full_evidence_prompt_v1(
     attempt: DelegatedAttempt,
     state_fingerprint: CycleStateFingerprint,
-    input: &CompleteDelegatedInjectionInput,
+    input: &DelegatedInjectionData,
     execution_boundary: &str,
 ) -> Vec<u8> {
     let mut prompt = String::from(DELEGATED_PROMPT_V1_PREFIX);
@@ -3299,11 +3606,7 @@ fn build_full_evidence_prompt_v1(
     prompt_field(&mut prompt, "relevant_context", &input.relevant_context);
     prompt_field(&mut prompt, "work_information", &input.work_information);
     prompt_field(&mut prompt, "expected_output", &input.expected_output);
-    prompt_field(&mut prompt, "approved_scope", &input.approved_scope);
-    prompt_field(&mut prompt, "approval_evidence_record_id", &input.approval_evidence_record_id);
-    prompt_field(&mut prompt, "orchestra_plan", &input.orchestra_plan);
-    prompt_field(&mut prompt, "orchestra_plan_revision", &input.orchestra_plan_revision);
-    prompt_field(&mut prompt, "orchestra_plan_record_id", &input.orchestra_plan_record_id);
+    authority_prompt(&mut prompt, &input.authority, true);
     prompt_field(&mut prompt, "stage_work_input", &input.stage_work_input);
     prompt_field(&mut prompt, "architecture_constraints", &input.architecture_constraints);
     prompt_field(
@@ -3322,7 +3625,7 @@ fn build_full_evidence_prompt_v1(
         NextDecision::RetryCurrent => {
             prompt_field(&mut prompt, "previous_next_decision.kind", "retry_current");
         }
-        _ => unreachable!("검증된 주입에 전달을 승인하는 다음 결정이 있습니다"),
+        _ => unreachable!("validated injection has a dispatch-authorizing next decision"),
     }
     match &input.report_contract {
         ReportInjectionContract::NotApplicable => {
@@ -3367,7 +3670,7 @@ fn build_full_evidence_prompt_v1(
 fn build_role_scoped_prompt(
     version: DelegatedPromptVersion,
     attempt: DelegatedAttempt,
-    input: &CompleteDelegatedInjectionInput,
+    input: &DelegatedInjectionData,
     execution_boundary: &str,
 ) -> Vec<u8> {
     let (prefix, starter_root) = match version {
@@ -3375,7 +3678,7 @@ fn build_role_scoped_prompt(
         DelegatedPromptVersion::RoleScopedV2 => (DELEGATED_PROMPT_V2_PREFIX, "docs/agent/roles"),
         DelegatedPromptVersion::RoleScopedV3 => (DELEGATED_PROMPT_V3_PREFIX, "xavi_doc/sub_agent"),
         DelegatedPromptVersion::RoleScopedV4 => (DELEGATED_PROMPT_V4_PREFIX, "ody_doc/sub_agent"),
-        DelegatedPromptVersion::FullEvidenceV1 => unreachable!("V1은 전체 근거 생성기를 사용합니다"),
+        DelegatedPromptVersion::FullEvidenceV1 => unreachable!("V1 uses the full-evidence builder"),
     };
     let mut prompt = String::from(prefix);
     prompt_field(&mut prompt, "attempt.stage", &attempt.stage.number().to_string());
@@ -3389,7 +3692,7 @@ fn build_role_scoped_prompt(
     prompt_field(&mut prompt, "purpose", &input.purpose);
     prompt_field(&mut prompt, "stage_work_input", &input.stage_work_input);
     prompt_field(&mut prompt, "expected_output", &input.expected_output);
-    prompt_field(&mut prompt, "approved_scope", &input.approved_scope);
+    authority_prompt(&mut prompt, &input.authority, false);
     prompt_field(&mut prompt, "architecture_constraints", &input.architecture_constraints);
     prompt_field(&mut prompt, "cautions", &input.cautions);
     if let ReportInjectionContract::Required {
@@ -3436,7 +3739,7 @@ fn role_starter_path(stage: CanonicalStage, starter_root: &str) -> String {
         CanonicalStage::Correction => "correction",
         CanonicalStage::Verification => "test",
         CanonicalStage::ReportClose => "report",
-        _ => unreachable!("검증된 위임 시도는 항상 Stage 4부터 Stage 9까지를 사용합니다"),
+        _ => unreachable!("validated delegated attempt always uses Stage 4 through Stage 9"),
     };
     format!("{starter_root}/{role}/starter.md")
 }
@@ -3444,44 +3747,44 @@ fn role_starter_path(stage: CanonicalStage, starter_root: &str) -> String {
 fn role_scoped_stage_execution_boundary(stage: CanonicalStage) -> &'static str {
     match stage {
         CanonicalStage::ImplementationPlanning => {
-            "Stage 4 계획만 수행하세요. 제품 파일을 수정하거나 이후 단계를 수행하지 마세요. 요청된 계획을 반환하고 중단하세요."
+            "Perform only Stage 4 planning. Do not modify product files or perform later stages. Return the requested plan and stop."
         }
         CanonicalStage::Implementation => {
-            "승인된 범위에서 Stage 5 구현만 수행하세요. 이후 단계를 수행하지 마세요. 구현 결과를 반환하고 중단하세요."
+            "Perform only Stage 5 implementation within the approved scope. Do not perform later stages. Return the implementation result and stop."
         }
         CanonicalStage::Review => {
-            "Stage 6 독립 검토만 수행하세요. 제품 파일을 수정하거나 이후 단계를 수행하지 마세요. 정확한 지적 목록을 반환하고 중단하세요."
+            "Perform only Stage 6 independent review. Do not modify product files or perform later stages. Return the exact finding list and stop."
         }
         CanonicalStage::Correction => STAGE7_TWO_SOURCE_CORRECTION_BOUNDARY,
         CanonicalStage::Verification => {
-            "Stage 8 집중 검증만 수행하세요. 제품 파일을 수정하거나 이후 단계를 수행하지 마세요. 정확한 검증 결과를 반환하고 중단하세요."
+            "Perform only Stage 8 focused verification. Do not modify product files or perform later stages. Return exact verification results and stop."
         }
         CanonicalStage::ReportClose => {
-            "Stage 9 보고 담당 작업만 수행하세요. 게시·마감·Stage 10을 수행하거나 일회성 보고 담당 명령을 반복하지 마세요. 필요한 수신 확인서를 반환하고 중단하세요."
+            "Perform only the Stage 9 reporter task. Do not publish, close, perform Stage 10, or repeat a one-shot reporter command. Return the required receipt and stop."
         }
-        _ => unreachable!("검증된 위임 시도는 항상 Stage 4부터 Stage 9까지를 사용합니다"),
+        _ => unreachable!("validated delegated attempt always uses Stage 4 through Stage 9"),
     }
 }
 
 fn stage_execution_boundary(stage: CanonicalStage) -> &'static str {
     match stage {
         CanonicalStage::ImplementationPlanning => {
-            "Stage 4 계획만 수행하세요. 제품 파일을 쓰거나 Stage 5부터 Stage 10까지의 어떤 작업도 수행하지 마세요. 오케스트라 계획의 이후 단계 참조는 배경 정보일 뿐입니다. 필요한 Stage 4 계획을 반환한 뒤 중단하세요."
+            "Perform only Stage 4 planning. Do not write product files or perform any Stage 5 through Stage 10 work. References to later stages in the orchestra plan are context only. Stop after returning the required Stage 4 plan."
         }
         CanonicalStage::Implementation => {
-            "Stage 5 구현만 수행하세요. Stage 6 검토·Stage 7 정정·Stage 8 검증·Stage 9 보고서 생성·Stage 10 마감을 수행하거나 수행했다고 주장하지 마세요. 오케스트라 계획의 이후 단계 참조는 배경 정보일 뿐입니다. Stage 5 구현 결과를 반환한 뒤 중단하세요."
+            "Perform only Stage 5 implementation. Do not perform or claim Stage 6 review, Stage 7 correction, Stage 8 verification, Stage 9 report build, or Stage 10 close. References to later stages in the orchestra plan are context only. Stop after returning the Stage 5 implementation result."
         }
         CanonicalStage::Review => {
-            "Stage 6 독립 검토만 수행하고 정확한 수정 목록을 반환하세요. 제품 파일을 수정하거나 Stage 7부터 Stage 10까지의 어떤 작업도 수행하지 마세요. 오케스트라 계획의 이후 단계 참조는 배경 정보일 뿐입니다."
+            "Perform only Stage 6 independent review and return the exact fix list. Do not modify product files or perform any Stage 7 through Stage 10 work. References to later stages in the orchestra plan are context only."
         }
         CanonicalStage::Correction => STAGE7_TWO_SOURCE_CORRECTION_BOUNDARY,
         CanonicalStage::Verification => {
-            "Stage 8 검증만 수행하세요. 제품 파일 수정·Stage 9 보고서 생성·Stage 10 마감을 수행하지 마세요. 오케스트라 계획의 이후 단계 참조는 배경 정보일 뿐입니다. 정확한 검증 결과를 반환한 뒤 중단하세요."
+            "Perform only Stage 8 verification. Do not modify product files, run the Stage 9 report build, or perform Stage 10 close. References to later stages in the orchestra plan are context only. Stop after returning exact verification results."
         }
         CanonicalStage::ReportClose => {
-            "Stage 9 보고 담당 작업만 수행하고 필요한 정확한 수신 확인서를 반환하세요. 외부 게시·마감 작업이나 Stage 10을 수행하지 말고 일회성 보고 담당 명령을 반복하지 마세요. 오케스트라 계획의 Stage 10 참조는 배경 정보일 뿐입니다."
+            "Perform only the Stage 9 reporter task and return its required exact receipt. Do not perform outer publish or close operations, do not perform Stage 10, and do not repeat a one-shot reporter command. References to Stage 10 in the orchestra plan are context only."
         }
-        _ => unreachable!("검증된 위임 시도는 항상 Stage 4부터 Stage 9까지를 사용합니다"),
+        _ => unreachable!("validated delegated attempt always uses Stage 4 through Stage 9"),
     }
 }
 
@@ -3556,7 +3859,7 @@ fn encode_dispatch_decision(output: &mut Vec<u8>, decision: NextDecision) {
     match decision {
         NextDecision::Enter(stage) => output.extend_from_slice(&[1, stage.number()]),
         NextDecision::RetryCurrent => output.push(2),
-        _ => unreachable!("검증된 주입에는 전달 결정만 있습니다"),
+        _ => unreachable!("validated injection contains only a dispatch decision"),
     }
 }
 
@@ -3614,7 +3917,7 @@ fn put_string(output: &mut Vec<u8>, value: &str) {
 
 fn put_bytes(output: &mut Vec<u8>, value: &[u8]) {
     output.extend_from_slice(
-        &u64::try_from(value.len()).expect("usize는 항상 u64 범위에 들어갑니다").to_be_bytes(),
+        &u64::try_from(value.len()).expect("usize always fits in u64").to_be_bytes(),
     );
     output.extend_from_slice(value);
 }

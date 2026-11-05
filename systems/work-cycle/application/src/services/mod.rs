@@ -24,3 +24,9 @@ pub mod selective_verification;
 
 /// Machine-owned code snapshots, diffs and reference resolution.
 pub mod code_change_evidence;
+
+/// Explicit root review of adapter-observed Ody operational failures.
+pub mod operational_failure_service;
+
+/// Evidence-bound entry into report-only partial work.
+pub mod partial_report;

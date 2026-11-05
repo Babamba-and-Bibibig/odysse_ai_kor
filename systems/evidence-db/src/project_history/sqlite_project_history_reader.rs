@@ -30,7 +30,7 @@ impl SqliteProjectHistoryReader {
         let sqlite_path = resolve_sqlite_nofollow_path(path)?;
         let mut connection = Connection::open_with_flags(&sqlite_path, flags).map_err(|error| {
             storage_error(format!(
-                "{}에서 프로젝트 이력 파일을 읽기 전용으로 열 수 없습니다: {error}",
+                "project-history file cannot open read-only at {}: {error}",
                 path.display()
             ))
         })?;
@@ -43,7 +43,7 @@ impl SqliteProjectHistoryReader {
 
     fn connection(&self) -> ProjectHistoryStoreResult<MutexGuard<'_, Connection>> {
         self.connection.lock().map_err(|error| {
-            storage_error(format!("프로젝트 이력 읽기 잠금이 손상됐습니다: {error}"))
+            storage_error(format!("project-history reader lock is poisoned: {error}"))
         })
     }
 }
@@ -53,11 +53,11 @@ impl ProjectHistoryReader for SqliteProjectHistoryReader {
         let mut connection = self.connection()?;
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Deferred)
-            .map_err(|error| storage_error(format!("읽기 트랜잭션을 시작할 수 없습니다: {error}")))?;
+            .map_err(|error| storage_error(format!("read transaction cannot begin: {error}")))?;
         let result = read_project_ids_from(&transaction)?;
         transaction
             .commit()
-            .map_err(|error| storage_error(format!("읽기 트랜잭션을 확정할 수 없습니다: {error}")))?;
+            .map_err(|error| storage_error(format!("read transaction cannot commit: {error}")))?;
         Ok(result)
     }
 
@@ -68,11 +68,11 @@ impl ProjectHistoryReader for SqliteProjectHistoryReader {
         let mut connection = self.connection()?;
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Deferred)
-            .map_err(|error| storage_error(format!("읽기 트랜잭션을 시작할 수 없습니다: {error}")))?;
+            .map_err(|error| storage_error(format!("read transaction cannot begin: {error}")))?;
         let result = read_first_admission_from(&transaction, project_id)?;
         transaction
             .commit()
-            .map_err(|error| storage_error(format!("읽기 트랜잭션을 확정할 수 없습니다: {error}")))?;
+            .map_err(|error| storage_error(format!("read transaction cannot commit: {error}")))?;
         Ok(result)
     }
 
@@ -83,11 +83,11 @@ impl ProjectHistoryReader for SqliteProjectHistoryReader {
         let mut connection = self.connection()?;
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Deferred)
-            .map_err(|error| storage_error(format!("읽기 트랜잭션을 시작할 수 없습니다: {error}")))?;
+            .map_err(|error| storage_error(format!("read transaction cannot begin: {error}")))?;
         let result = read_lifecycle_from(&transaction, project_id)?;
         transaction
             .commit()
-            .map_err(|error| storage_error(format!("읽기 트랜잭션을 확정할 수 없습니다: {error}")))?;
+            .map_err(|error| storage_error(format!("read transaction cannot commit: {error}")))?;
         Ok(result)
     }
 }
@@ -95,9 +95,9 @@ impl ProjectHistoryReader for SqliteProjectHistoryReader {
 fn validate_snapshot(connection: &mut Connection) -> ProjectHistoryStoreResult<()> {
     let transaction = connection
         .transaction_with_behavior(TransactionBehavior::Deferred)
-        .map_err(|error| storage_error(format!("검증 트랜잭션을 시작할 수 없습니다: {error}")))?;
+        .map_err(|error| storage_error(format!("validation transaction cannot begin: {error}")))?;
     validate_all_projects(&transaction)?;
     transaction
         .commit()
-        .map_err(|error| storage_error(format!("검증 트랜잭션을 확정할 수 없습니다: {error}")))
+        .map_err(|error| storage_error(format!("validation transaction cannot commit: {error}")))
 }

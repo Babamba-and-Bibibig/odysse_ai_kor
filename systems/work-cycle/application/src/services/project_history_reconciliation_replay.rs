@@ -38,7 +38,7 @@ pub(super) fn exact_existing_continuation(
             && projection.detection_mode() == ContinuationDetectionModeV1::DetectedOnNextSession;
         if !supplied_fields_match {
             return Err(ProjectHistoryReconciliationError::ExistingBoundaryMismatch(
-                "세션 간 계속 진행",
+                "cross-session continuation",
             ));
         }
         let before = lifecycle_before(lifecycle, index)?;
@@ -57,7 +57,7 @@ pub(super) fn exact_existing_continuation(
         )?;
         if expected.encode() != lifecycle.events()[index].encode() {
             return Err(ProjectHistoryReconciliationError::ExistingBoundaryMismatch(
-                "세션 간 계속 진행",
+                "cross-session continuation",
             ));
         }
         return Ok(Some(expected));
@@ -83,13 +83,13 @@ pub(super) fn verify_existing_session_observation(
                 Ok(())
             } else {
                 Err(ProjectHistoryReconciliationError::ExistingBoundaryMismatch(
-                    "정식 세션 관측",
+                    "formal session observation",
                 ))
             };
         }
         before = before.replay_stored(stored)?.into_lifecycle();
     }
-    Err(ProjectHistoryReconciliationError::ExistingBoundaryMismatch("정식 세션 관측"))
+    Err(ProjectHistoryReconciliationError::ExistingBoundaryMismatch("formal session observation"))
 }
 
 pub(super) fn exact_existing_cycle_open(
@@ -113,12 +113,12 @@ pub(super) fn exact_existing_cycle_open(
                 Ok(expected)
             } else {
                 Err(ProjectHistoryReconciliationError::ExistingBoundaryMismatch(
-                    "논리 싸이클 열기",
+                    "logical cycle open",
                 ))
             };
         }
     }
-    Err(ProjectHistoryReconciliationError::ExistingBoundaryMismatch("논리 싸이클 열기"))
+    Err(ProjectHistoryReconciliationError::ExistingBoundaryMismatch("logical cycle open"))
 }
 
 fn lifecycle_before(

@@ -110,8 +110,8 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
             "{}",
             json!({"cycle_id":cycle,"injection_record_id":injection_record.source().record_id(),
             "project_root":root.join("project"),
-            "capture_argv":[prefix[0],prefix[1],"capture","--repo-root",root,"--injection-record-id",injection_record.source().record_id(),"--input-json","<{path:ProjectRoot-relative,intent:modify|create|delete} 형식의 JSON 배열>"],
-            "seal_argv":[prefix[0],prefix[1],"seal","--repo-root",root,"--injection-record-id",injection_record.source().record_id(),"--input-json","<{path,reason,language} 형식의 JSON 배열>"],
+            "capture_argv":[prefix[0],prefix[1],"capture","--repo-root",root,"--injection-record-id",injection_record.source().record_id(),"--input-json","<JSON array of {path:ProjectRoot-relative,intent:modify|create|delete}>"],
+            "seal_argv":[prefix[0],prefix[1],"seal","--repo-root",root,"--injection-record-id",injection_record.source().record_id(),"--input-json","<JSON array of {path,reason,language}>"],
             "instruction":format!("첫 수정 전에 capture를 수행하세요. 수정 후 seal을 수행하세요. 후속 진행에서도 최초 before 스냅샷을 유지하세요. seal 성공 후에는 정확한 짧은 seal 반환만 최종 답변에 복사하세요. 루트/검토 담당: code-evidence read --record-id를 사용하고 실제 변경 구간을 보려면 --path를 선택하세요. {FILE_EVIDENCE_GUIDANCE}")})
         );
         return Ok(());

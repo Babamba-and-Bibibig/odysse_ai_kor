@@ -20,7 +20,7 @@ impl SessionTokenSnapshotRequest {
     pub fn new(root_session_id: impl Into<String>) -> Result<Self, OperationalTokenUsageError> {
         let root_session_id = root_session_id.into();
         if root_session_id.trim().is_empty() || root_session_id.contains('\0') {
-            return Err(OperationalTokenUsageError::InvalidIdentifier("루트 세션 식별 정보"));
+            return Err(OperationalTokenUsageError::InvalidIdentifier("root session identity"));
         }
         Ok(Self { root_session_id })
     }
@@ -69,7 +69,7 @@ impl SelectedTokenDiscoveryItem {
         };
         if !valid {
             return Err(OperationalTokenUsageError::InvalidInterval(
-                "선택된 대상에는 하위 담당의 정확한 상위 루트 턴이 필요합니다",
+                "selected target requires an exact child parent root turn",
             ));
         }
         Ok(Self { target, expected_parent_root_turn_id })
@@ -152,7 +152,7 @@ fn validate_selected_items<'a>(
     });
     if items.is_empty() || unique.len() != items.len() || missing_parent {
         return Err(OperationalTokenUsageError::InvalidInterval(
-            "선택된 항목에는 순서가 있는 고유 대상과 정확한 상위 루트가 필요합니다",
+            "selected items require ordered unique targets and exact parent roots",
         ));
     }
     Ok(())

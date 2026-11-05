@@ -18,10 +18,10 @@ STATE = ROOT / ".xavi/tools/codex-reset-report"
 
 def timestamp(value):
     if not isinstance(value, str):
-        raise ValueError("timestamp는 문자열이어야 합니다")
+        raise ValueError("timestamp requires a string")
     result = datetime.fromisoformat(value.replace("Z", "+00:00"))
     if result.tzinfo is None:
-        raise ValueError("timestamp에는 시간대가 필요합니다")
+        raise ValueError("timestamp requires a timezone")
     return result
 
 

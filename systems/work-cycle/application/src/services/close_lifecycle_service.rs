@@ -9,7 +9,7 @@ use ody_domain::canonical_close::{
     Stage9CommittedReceiptV1, Stage9PublicationOutcomeEvidenceV1, UserTerminationEvidenceV1,
 };
 use ody_domain::canonical_cycle::{CanonicalStage, CycleState, CycleStateView};
-use ody_domain::canonical_delegation::{ResultReceivedUnjudged, Stage8CheckMatrixOutcome};
+use ody_domain::canonical_delegation::ResultReceivedUnjudged;
 use ody_domain::canonical_evidence::{
     CanonicalSourceEnvelope, CanonicalSourceKind, PersistedCycleAction,
 };
@@ -238,19 +238,20 @@ impl CloseLifecycleService {
         expected_previous_order: u64,
         source: CanonicalSourceEnvelope,
     ) -> CloseLifecycleResult<JudgmentAppend> {
-        use ody_domain::canonical_close::FailureTerminationEvidenceV1;
+        use ody_domain::canonical_close::FailureTerminationEvidence;
         let records = self.evidence.read_cycle(source.cycle_id())?;
         let prefix = mutation_prefix(&records, &source, expected_previous_order)?;
         if replay_ordered_records(prefix)? != state {
             return Err(CloseLifecycleError::PersistedStateMismatch);
         }
-        let evidence = FailureTerminationEvidenceV1::decode(source.payload())?;
+        let evidence = FailureTerminationEvidence::decode(source.payload())?;
         validate_failure_termination_source(prefix, state, &source, &evidence)?;
         Ok(self.evidence.append_failure_termination_close(
             state,
             expected_previous_order,
             source,
             evidence.reason(),
+            matches!(evidence, FailureTerminationEvidence::V2(_)),
         )?)
     }
 
@@ -261,9 +262,16 @@ impl CloseLifecycleService {
         &self,
         cycle_id: &str,
     ) -> CloseLifecycleResult<ody_domain::canonical_close::FailureTerminationEvidenceV1> {
-        Ok(super::close_stream_validation::exact_failure_termination_final_close(
-            &self.evidence.read_cycle(cycle_id)?,
-        )?)
+        match self.validate_exact_any_failure_termination_final_close(cycle_id)? {
+            ody_domain::canonical_close::FailureTerminationEvidence::V1(value) => Ok(value),
+            _ => Err(CloseLifecycleError::PersistedStateMismatch),
+        }
+    }
+
+    /// Reads either terminal failure version without changing historical meaning.
+    pub fn validate_exact_any_failure_termination_final_close(&self, cycle_id: &str)
+        -> CloseLifecycleResult<ody_domain::canonical_close::FailureTerminationEvidence> {
+        Ok(super::close_stream_validation::exact_failure_termination_final_close(&self.evidence.read_cycle(cycle_id)?)?)
     }
 
     /// Creates the close lifecycle from the existing exact-evidence store port.
@@ -299,8 +307,7 @@ impl CloseLifecycleService {
             .collect::<Vec<_>>();
         let report_position = match report_positions.as_slice() {
             [] if report_close_state => {
-                let (_, outcome) = validate_current_accepted_stage9_reporter(records, state)?;
-                require_accepted_stage8_pass(outcome)?;
+                let _ = validate_current_accepted_stage9_reporter(records, state)?;
                 return Ok(DurableCloseLifecycleView::AwaitingReportClose);
             }
             [] => return Err(CloseLifecycleError::MissingReportCloseEvidence),
@@ -375,7 +382,7 @@ impl CloseLifecycleService {
     /// # Errors
     /// Returns an error unless the prefix replays to `state` and the supplied record identities
     /// form the exact runtime-bound reporter injection, return, and accepted judgment chain that
-    /// descends from an exact typed Stage 8 `Pass` matrix.
+    /// descends from an exact typed Stage 8 matrix and matching reporting judgment.
     pub fn validate_stage9_reporter_acceptance(
         &self,
         cycle_id: &str,
@@ -392,14 +399,13 @@ impl CloseLifecycleService {
         if replay_ordered_records(prefix)? != state {
             return Err(CloseLifecycleError::PersistedStateMismatch);
         }
-        let (reporter, stage8_outcome) = validate_accepted_stage9_reporter(
+        let (reporter, _) = validate_accepted_stage9_reporter(
             prefix,
             state,
             injection_record_id,
             return_record_id,
             judgment_record_id,
         )?;
-        require_accepted_stage8_pass(stage8_outcome)?;
         Ok(reporter.accepted_result().clone())
     }
 
@@ -907,27 +913,14 @@ fn report_prefix_proofs(
     evidence: &ReportCloseEvidence,
 ) -> CloseLifecycleResult<(SettledControlStreamProof, AcceptedStage9ReporterProof)> {
     let control = settled_control_proof(prefix)?;
-    let (reporter, stage8_outcome) = validate_accepted_stage9_reporter(
+    let (reporter, _) = validate_accepted_stage9_reporter(
         prefix,
         state,
         evidence.reporter_injection_record_id(),
         evidence.reporter_return_record_id(),
         evidence.reporter_judgment_record_id(),
     )?;
-    require_accepted_stage8_pass(stage8_outcome)?;
     Ok((control, reporter))
-}
-
-fn require_accepted_stage8_pass(
-    outcome: Stage8CheckMatrixOutcome,
-) -> CloseLifecycleResult<Stage8CheckMatrixOutcome> {
-    if !outcome.requirements_satisfied() {
-        return Err(DelegatedLifecycleError::PersistedLifecycleInvalid(
-            "보고 마감에는 정확히 채택된 Stage 8 PASS 검사표가 필요합니다",
-        )
-        .into());
-    }
-    Ok(outcome)
 }
 
 fn settled_control_proof(

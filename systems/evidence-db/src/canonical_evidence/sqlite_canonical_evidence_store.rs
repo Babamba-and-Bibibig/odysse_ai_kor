@@ -233,7 +233,7 @@ impl SqliteCanonicalEvidenceStore {
         let reservation =
             options.open(path).map_err(|error| {
                 storage_error(format!(
-                    "{}에 일회용 정식 근거 파일을 생성할 수 없습니다: {error}",
+                    "disposable canonical evidence file cannot be created at {}: {error}",
                     path.display()
                 ))
             })?;
@@ -246,7 +246,7 @@ impl SqliteCanonicalEvidenceStore {
             let mut connection = Connection::open_with_flags(path, flags).map_err(|error| {
                 lock_diagnostics::record_error("open_connection", &error);
                 storage_error(format!(
-                    "{}에서 새 일회용 정식 근거 파일을 열 수 없습니다: {error}",
+                    "new disposable canonical evidence file cannot be opened at {}: {error}",
                     path.display()
                 ))
             })?;
@@ -275,13 +275,13 @@ impl SqliteCanonicalEvidenceStore {
         let path = path.as_ref();
         let metadata = std::fs::symlink_metadata(path).map_err(|error| {
             storage_error(format!(
-                "{}의 일회용 정식 근거 파일을 사용할 수 없습니다: {error}",
+                "disposable canonical evidence file is unavailable at {}: {error}",
                 path.display()
             ))
         })?;
         if !metadata.file_type().is_file() {
             return Err(storage_error(format!(
-                "일회용 정식 근거 경로가 일반 파일이 아닙니다: {}",
+                "disposable canonical evidence path is not a regular file: {}",
                 path.display()
             )));
         }
@@ -292,7 +292,7 @@ impl SqliteCanonicalEvidenceStore {
         let mut connection = Connection::open_with_flags(path, flags).map_err(|error| {
             lock_diagnostics::record_error("open_connection", &error);
             storage_error(format!(
-                "{}에서 기존 일회용 정식 근거 파일을 열 수 없습니다: {error}",
+                "existing disposable canonical evidence file cannot be opened at {}: {error}",
                 path.display()
             ))
         })?;
@@ -326,10 +326,10 @@ impl SqliteCanonicalEvidenceStore {
         cycle_id: &str,
     ) -> CanonicalStoreResult<CanonicalCycleSnapshot> {
         if cycle_id.trim().is_empty() || cycle_id.contains('\0') {
-            return Err(integrity_error("cycle_id는 비어 있지 않고 NUL을 포함하지 않아야 합니다"));
+            return Err(integrity_error("cycle_id must be nonblank and NUL-free"));
         }
         let (_, snapshot) = Self::open_read_only_snapshot(path.as_ref(), Some(cycle_id))?;
-        snapshot.ok_or_else(|| integrity_error("선택한 정식 스냅샷이 보존되지 않았습니다"))
+        snapshot.ok_or_else(|| integrity_error("selected canonical snapshot was not retained"))
     }
 
     fn open_read_only_snapshot(
@@ -338,13 +338,13 @@ impl SqliteCanonicalEvidenceStore {
     ) -> CanonicalStoreResult<(Self, Option<CanonicalCycleSnapshot>)> {
         let metadata = std::fs::symlink_metadata(path).map_err(|error| {
             storage_error(format!(
-                "{}의 읽기 전용 정식 근거 파일을 사용할 수 없습니다: {error}",
+                "read-only canonical evidence file is unavailable at {}: {error}",
                 path.display()
             ))
         })?;
         if !metadata.file_type().is_file() {
             return Err(storage_error(format!(
-                "읽기 전용 정식 근거 경로가 일반 파일이 아닙니다: {}",
+                "read-only canonical evidence path is not a regular file: {}",
                 path.display()
             )));
         }
@@ -355,7 +355,7 @@ impl SqliteCanonicalEvidenceStore {
         let mut connection = Connection::open_with_flags(path, flags).map_err(|error| {
             lock_diagnostics::record_error("open_connection", &error);
             storage_error(format!(
-                "{}에서 정식 근거 파일을 읽기 전용으로 열 수 없습니다: {error}",
+                "canonical evidence file cannot be opened read-only at {}: {error}",
                 path.display()
             ))
         })?;
@@ -381,20 +381,20 @@ impl SqliteCanonicalEvidenceStore {
         lock_diagnostics::phase("begin_deferred", &connection, None);
         let transaction =
             connection.transaction_with_behavior(TransactionBehavior::Deferred).map_err(
-                |error| sqlite_storage_error("싸이클 목록 트랜잭션을 시작할 수 없습니다", error),
+                |error| sqlite_storage_error("cycle catalog transaction cannot begin", error),
             )?;
         lock_diagnostics::phase("read_catalog", &transaction, None);
         let cycle_ids = read_cycle_ids_from(&transaction)?;
         lock_diagnostics::phase("commit", &transaction, None);
         transaction.commit().map_err(|error| {
-            sqlite_storage_error("싸이클 목록 트랜잭션을 확정할 수 없습니다", error)
+            sqlite_storage_error("cycle catalog transaction cannot commit", error)
         })?;
         Ok(cycle_ids)
     }
 
     fn connection(&self) -> CanonicalStoreResult<MutexGuard<'_, Connection>> {
         self.connection.lock().map_err(|error| {
-            storage_error(format!("정식 근거 저장소 잠금이 손상됐습니다: {error}"))
+            storage_error(format!("canonical evidence store lock is poisoned: {error}"))
         })
     }
 }
@@ -414,11 +414,11 @@ impl CanonicalEvidenceStore for SqliteCanonicalEvidenceStore {
             lock_diagnostics::phase("begin_deferred", &connection, None);
             let transaction =
                 connection.transaction_with_behavior(TransactionBehavior::Deferred).map_err(
-                    |error| sqlite_storage_error("커밋 준비를 시작할 수 없습니다", error),
+                    |error| sqlite_storage_error("commit preparation cannot begin", error),
                 )?;
             let snapshot = capture_cycle_from(&transaction, cycle_id)?;
             transaction.commit().map_err(|error| {
-                sqlite_storage_error("커밋 준비 읽기를 마칠 수 없습니다", error)
+                sqlite_storage_error("commit preparation read cannot finish", error)
             })?;
             lock_diagnostics::phase("decode_and_validate_cycle", &connection, Some(cycle_id));
             snapshot
@@ -429,7 +429,7 @@ impl CanonicalEvidenceStore for SqliteCanonicalEvidenceStore {
         lock_diagnostics::phase("begin_immediate", &connection, None);
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|error| sqlite_storage_error("정식 트랜잭션을 시작할 수 없습니다", error))?;
+            .map_err(|error| sqlite_storage_error("canonical transaction cannot begin", error))?;
 
         // The final proof uses every persisted column, not just order/state or stored hashes.
         // This also catches same-head edits made between capture and write-lock acquisition.
@@ -441,7 +441,7 @@ impl CanonicalEvidenceStore for SqliteCanonicalEvidenceStore {
             drop(transaction);
             if !rolled_back || !ended {
                 return Err(storage_error(
-                    "변경된 이전 기록을 검증하기 전에 트랜잭션 종료를 확인하지 못했습니다",
+                    "changed-prefix transaction could not be confirmed closed before validation",
                 ));
             }
             let no_commit = rolled_back
@@ -461,7 +461,7 @@ impl CanonicalEvidenceStore for SqliteCanonicalEvidenceStore {
             if let Some(stored) = records.iter().find(|r| r.source().record_id() == record_id) {
                 return replay_receipt(stored, command);
             }
-            let error = head_conflict(command, current_head, "커밋 준비 중 정식 이전 기록이 변경됐습니다");
+            let error = head_conflict(command, current_head, "canonical prefix changed during commit preparation");
             return Err(if no_commit {
                 error.with_commit_effect(CanonicalCommitEffect::ConfirmedNoCommit)
             } else {
@@ -504,24 +504,24 @@ impl CanonicalEvidenceStore for SqliteCanonicalEvidenceStore {
         insert_source(&transaction, command, next_order)?;
 
         let stored = read_source_from(&transaction, cycle_id, record_id)?.ok_or_else(|| {
-            integrity_error("트랜잭션 안에서 새 정식 원문을 조회하지 못했습니다")
+            integrity_error("new canonical source was not visible inside its transaction")
         })?;
         if stored.order() != next_order || !stored.matches_commit(command) {
             return Err(integrity_error(
-                "새 정식 원문이 트랜잭션 재조회와 정확히 일치하지 않습니다",
+                "new canonical source did not exactly match its transactional readback",
             ));
         }
         let head = read_head_from(&transaction, cycle_id)?.ok_or_else(|| {
-            integrity_error("트랜잭션 안에서 새 정식 싸이클 최신 상태를 조회하지 못했습니다")
+            integrity_error("new canonical cycle head was not visible inside its transaction")
         })?;
         if head.last_order() != next_order || head.state() != command.after_state() {
             return Err(integrity_error(
-                "정식 싸이클 최신 상태가 트랜잭션 재조회와 정확히 일치하지 않습니다",
+                "canonical cycle head did not exactly match its transactional readback",
             ));
         }
         lock_diagnostics::phase("commit", &transaction, None);
         if let Err(error) = transaction.execute_batch("COMMIT") {
-            let failure = sqlite_storage_error("정식 트랜잭션을 확정할 수 없습니다", error);
+            let failure = sqlite_storage_error("canonical transaction cannot commit", error);
             let rolled_back = transaction.execute_batch("ROLLBACK").is_ok();
             let ended = transaction.is_autocommit();
             drop(transaction);
@@ -561,12 +561,12 @@ impl CanonicalEvidenceStore for SqliteCanonicalEvidenceStore {
         lock_diagnostics::phase("begin_deferred", &connection, None);
         let transaction =
             connection.transaction_with_behavior(TransactionBehavior::Deferred).map_err(
-                |error| sqlite_storage_error("정식 읽기 트랜잭션을 시작할 수 없습니다", error),
+                |error| sqlite_storage_error("canonical read transaction cannot begin", error),
             )?;
         let snapshot = capture_cycle_from(&transaction, cycle_id)?;
         lock_diagnostics::phase("commit", &transaction, None);
         transaction.commit().map_err(|error| {
-            sqlite_storage_error("정식 읽기 트랜잭션을 확정할 수 없습니다", error)
+            sqlite_storage_error("canonical read transaction cannot commit", error)
         })?;
         lock_diagnostics::phase("decode_and_validate_cycle", &connection, Some(cycle_id));
         drop(connection);
@@ -579,7 +579,7 @@ impl CanonicalEvidenceStore for SqliteCanonicalEvidenceStore {
         lock_diagnostics::phase("begin_deferred", &connection, None);
         let transaction =
             connection.transaction_with_behavior(TransactionBehavior::Deferred).map_err(
-                |error| sqlite_storage_error("정식 최신 상태 트랜잭션을 시작할 수 없습니다", error),
+                |error| sqlite_storage_error("canonical head transaction cannot begin", error),
             )?;
         lock_diagnostics::phase("read_head", &transaction, None);
         let head = read_head_from(&transaction, cycle_id)?;
@@ -588,7 +588,7 @@ impl CanonicalEvidenceStore for SqliteCanonicalEvidenceStore {
         }
         lock_diagnostics::phase("commit", &transaction, None);
         transaction.commit().map_err(|error| {
-            sqlite_storage_error("정식 최신 상태 트랜잭션을 확정할 수 없습니다", error)
+            sqlite_storage_error("canonical head transaction cannot commit", error)
         })?;
         Ok(head)
     }
@@ -610,7 +610,7 @@ impl CanonicalPrefixSnapshotReader for SqliteCanonicalEvidenceStore {
         lock_diagnostics::phase("begin_deferred", &connection, None);
         let transaction =
             connection.transaction_with_behavior(TransactionBehavior::Deferred).map_err(
-                |error| sqlite_storage_error("정식 이전 기록 트랜잭션을 시작할 수 없습니다", error),
+                |error| sqlite_storage_error("canonical prefix transaction cannot begin", error),
             )?;
         let (application_id, user_version) = read_store_identity(&transaction)?;
         let snapshot = capture_cycle_from(&transaction, logical_cycle_id)?;
@@ -621,7 +621,7 @@ impl CanonicalPrefixSnapshotReader for SqliteCanonicalEvidenceStore {
                  WHERE cycle_id = ?1 AND cycle_order <= ?2 ORDER BY cycle_order ASC",
             )
             .map_err(|error| {
-                sqlite_storage_error("정식 이전 기록 BLOB 읽기를 준비할 수 없습니다", error)
+                sqlite_storage_error("canonical prefix BLOB read cannot prepare", error)
             })?;
         let raw = statement
             .query_map(params![logical_cycle_id, sqlite_order(anchor_order)?], |row| {
@@ -632,33 +632,33 @@ impl CanonicalPrefixSnapshotReader for SqliteCanonicalEvidenceStore {
                 ))
             })
             .map_err(|error| {
-                sqlite_storage_error("정식 이전 기록 BLOB 읽기를 실행할 수 없습니다", error)
+                sqlite_storage_error("canonical prefix BLOB read cannot execute", error)
             })?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| {
-                sqlite_integrity_error("정식 이전 기록 BLOB을 해독할 수 없습니다", error)
+                sqlite_integrity_error("canonical prefix BLOB cannot decode", error)
             })?;
         drop(statement);
         lock_diagnostics::phase("commit", &transaction, None);
         transaction.commit().map_err(|error| {
-            sqlite_storage_error("정식 이전 기록 트랜잭션을 확정할 수 없습니다", error)
+            sqlite_storage_error("canonical prefix transaction cannot commit", error)
         })?;
         lock_diagnostics::phase("decode_and_validate_cycle", &connection, Some(logical_cycle_id));
         drop(connection);
 
         let records = validate_cycle_snapshot(logical_cycle_id, snapshot)?;
         let anchor_index = usize::try_from(anchor_order.get() - 1)
-            .map_err(|_| integrity_error("정식 이전 기록 기준점 순번이 메모리 범위를 벗어납니다"))?;
+            .map_err(|_| integrity_error("canonical prefix anchor order does not fit memory"))?;
         records
             .get(anchor_index)
             .filter(|record| {
                 record.order() == anchor_order && record.source().record_id() == anchor_record_id
             })
             .ok_or_else(|| {
-                integrity_error("정식 이전 기록 기준점이 순서에 따른 재조회와 다릅니다")
+                integrity_error("canonical prefix anchor does not match ordered readback")
             })?;
         if raw.len() != anchor_index + 1 {
-            return Err(integrity_error("정식 이전 기록 BLOB 개수가 정형 재조회와 다릅니다"));
+            return Err(integrity_error("canonical prefix BLOB count differs from typed readback"));
         }
         let mut prefix = Vec::with_capacity(raw.len());
         for (source, (record_id, order, action_bytes)) in
@@ -666,13 +666,13 @@ impl CanonicalPrefixSnapshotReader for SqliteCanonicalEvidenceStore {
         {
             let decoded =
                 action_bytes.as_deref().map(PersistedCycleAction::decode).transpose().map_err(
-                    |error| integrity_error(format!("저장된 이전 동작이 올바르지 않습니다: {error}")),
+                    |error| integrity_error(format!("stored prefix action is invalid: {error}")),
                 )?;
             if source.source().record_id() != record_id
                 || source.order() != nonzero_order(order)?
                 || source.action() != decoded.as_ref()
             {
-                return Err(integrity_error("정식 이전 기록의 정형 기록과 원본 기록이 다릅니다"));
+                return Err(integrity_error("canonical prefix typed and raw records differ"));
             }
             prefix.push(CanonicalPrefixRecord { source, action_bytes });
         }
@@ -683,22 +683,22 @@ impl CanonicalPrefixSnapshotReader for SqliteCanonicalEvidenceStore {
 fn configure_connection(connection: &Connection) -> CanonicalStoreResult<()> {
     connection
         .busy_timeout(Duration::from_secs(1))
-        .map_err(|error| sqlite_storage_error("사용 중 대기 제한 시간을 설정할 수 없습니다", error))?;
+        .map_err(|error| sqlite_storage_error("busy timeout cannot be configured", error))?;
     connection
         .pragma_update(None, "foreign_keys", true)
-        .map_err(|error| sqlite_storage_error("외래 키를 활성화할 수 없습니다", error))?;
+        .map_err(|error| sqlite_storage_error("foreign keys cannot be enabled", error))?;
     Ok(())
 }
 
 fn configure_query_only(connection: &Connection) -> CanonicalStoreResult<()> {
     connection
         .pragma_update(None, "query_only", true)
-        .map_err(|error| sqlite_storage_error("조회 전용 모드를 활성화할 수 없습니다", error))?;
+        .map_err(|error| sqlite_storage_error("query-only mode cannot be enabled", error))?;
     let enabled: i64 = connection
         .pragma_query_value(None, "query_only", |row| row.get(0))
-        .map_err(|error| sqlite_storage_error("조회 전용 모드를 다시 읽을 수 없습니다", error))?;
+        .map_err(|error| sqlite_storage_error("query-only mode cannot be read back", error))?;
     if enabled != 1 {
-        return Err(storage_error("조회 전용 모드가 유지되지 않았습니다"));
+        return Err(storage_error("query-only mode did not remain enabled"));
     }
     Ok(())
 }
@@ -707,17 +707,17 @@ fn initialize_schema(connection: &mut Connection) -> CanonicalStoreResult<()> {
     lock_diagnostics::phase("begin_immediate", connection, None);
     let transaction = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(|error| sqlite_storage_error("스키마 트랜잭션을 시작할 수 없습니다", error))?;
+        .map_err(|error| sqlite_storage_error("schema transaction cannot begin", error))?;
     transaction
         .pragma_update(None, "application_id", APPLICATION_ID)
-        .map_err(|error| sqlite_storage_error("application_id를 설정할 수 없습니다", error))?;
+        .map_err(|error| sqlite_storage_error("application_id cannot be set", error))?;
     transaction
         .pragma_update(None, "user_version", USER_VERSION)
-        .map_err(|error| sqlite_storage_error("user_version을 설정할 수 없습니다", error))?;
+        .map_err(|error| sqlite_storage_error("user_version cannot be set", error))?;
     for object in SCHEMA_V1 {
         transaction.execute_batch(object.sql).map_err(|error| {
             sqlite_storage_error(
-                &format!("v1 스키마 객체 {:?}를 생성할 수 없습니다", object.name),
+                &format!("v1 schema object {:?} cannot be created", object.name),
                 error,
             )
         })?;
@@ -725,7 +725,7 @@ fn initialize_schema(connection: &mut Connection) -> CanonicalStoreResult<()> {
     lock_diagnostics::phase("commit", &transaction, None);
     transaction
         .commit()
-        .map_err(|error| sqlite_storage_error("v1 스키마를 확정할 수 없습니다", error))
+        .map_err(|error| sqlite_storage_error("v1 schema cannot be committed", error))
 }
 
 fn validate_schema(connection: &Connection) -> CanonicalStoreResult<()> {
@@ -736,16 +736,16 @@ fn validate_schema(connection: &Connection) -> CanonicalStoreResult<()> {
     let quick_check: String =
         connection
             .query_row("PRAGMA quick_check(1)", [], |row| row.get(0))
-            .map_err(|error| sqlite_integrity_error("quick_check를 실행할 수 없습니다", error))?;
+            .map_err(|error| sqlite_integrity_error("quick_check cannot run", error))?;
     if quick_check != "ok" {
-        return Err(integrity_error(format!("quick_check 실패: {quick_check}")));
+        return Err(integrity_error(format!("quick_check failed: {quick_check}")));
     }
     let foreign_key_failure: Option<String> = connection
         .query_row("PRAGMA foreign_key_check", [], |row| row.get(0))
         .optional()
-        .map_err(|error| sqlite_integrity_error("foreign_key_check를 실행할 수 없습니다", error))?;
+        .map_err(|error| sqlite_integrity_error("foreign_key_check cannot run", error))?;
     if let Some(table) = foreign_key_failure {
-        return Err(integrity_error(format!("테이블 {table:?}의 외래 키 무결성 검증 실패")));
+        return Err(integrity_error(format!("foreign key integrity failed for table {table:?}")));
     }
     Ok(())
 }
@@ -754,22 +754,22 @@ fn read_store_identity(connection: &Connection) -> CanonicalStoreResult<(u32, u3
     let application_id: i64 =
         connection
             .query_row("PRAGMA application_id", [], |row| row.get(0))
-            .map_err(|error| sqlite_integrity_error("application_id를 읽을 수 없습니다", error))?;
+            .map_err(|error| sqlite_integrity_error("application_id cannot be read", error))?;
     let user_version: i64 = connection
         .query_row("PRAGMA user_version", [], |row| row.get(0))
-        .map_err(|error| sqlite_integrity_error("user_version을 읽을 수 없습니다", error))?;
+        .map_err(|error| sqlite_integrity_error("user_version cannot be read", error))?;
     let application_id = u32::try_from(application_id)
-        .map_err(|_| integrity_error("application_id가 음이 아닌 u32가 아닙니다"))?;
+        .map_err(|_| integrity_error("application_id is not a nonnegative u32"))?;
     let user_version = u32::try_from(user_version)
-        .map_err(|_| integrity_error("user_version이 음이 아닌 u32가 아닙니다"))?;
+        .map_err(|_| integrity_error("user_version is not a nonnegative u32"))?;
     if i64::from(application_id) != APPLICATION_ID {
         return Err(integrity_error(format!(
-            "예상하지 않은 application_id {application_id}; 필요 값: {APPLICATION_ID}"
+            "unexpected application_id {application_id}; expected {APPLICATION_ID}"
         )));
     }
     if i64::from(user_version) != USER_VERSION {
         return Err(integrity_error(format!(
-            "지원하지 않는 user_version {user_version}; 필요 값: {USER_VERSION}"
+            "unsupported user_version {user_version}; expected {USER_VERSION}"
         )));
     }
     Ok((application_id, user_version))
@@ -791,7 +791,7 @@ fn validate_schema_objects(connection: &Connection) -> CanonicalStoreResult<()> 
              WHERE name NOT GLOB 'sqlite_*' AND sql IS NOT NULL
              ORDER BY type, name",
         )
-        .map_err(|error| sqlite_integrity_error("스키마 목록을 준비할 수 없습니다", error))?;
+        .map_err(|error| sqlite_integrity_error("schema catalog cannot be prepared", error))?;
     let actual = statement
         .query_map([], |row| {
             Ok(StoredSchemaObject {
@@ -801,12 +801,12 @@ fn validate_schema_objects(connection: &Connection) -> CanonicalStoreResult<()> 
                 sql: row.get(3)?,
             })
         })
-        .map_err(|error| sqlite_integrity_error("스키마 목록을 읽을 수 없습니다", error))?
+        .map_err(|error| sqlite_integrity_error("schema catalog cannot be read", error))?
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| sqlite_integrity_error("스키마 객체를 읽을 수 없습니다", error))?;
+        .map_err(|error| sqlite_integrity_error("schema object cannot be read", error))?;
     if actual.len() != SCHEMA_V1.len() {
         return Err(integrity_error(format!(
-            "예상하지 않은 v1 스키마 객체 개수 {}; 필요 개수: {}",
+            "unexpected v1 schema object count {}; expected {}",
             actual.len(),
             SCHEMA_V1.len()
         )));
@@ -817,7 +817,7 @@ fn validate_schema_objects(connection: &Connection) -> CanonicalStoreResult<()> 
             object.object_type == expected.object_type && object.name == expected.name
         }) else {
             return Err(integrity_error(format!(
-                "필수 v1 스키마 객체 {:?} {:?}가 없습니다",
+                "required v1 schema object {:?} {:?} is missing",
                 expected.object_type, expected.name
             )));
         };
@@ -825,7 +825,7 @@ fn validate_schema_objects(connection: &Connection) -> CanonicalStoreResult<()> 
             || normalize_schema_sql(&found.sql) != normalize_schema_sql(expected.sql)
         {
             return Err(integrity_error(format!(
-                "v1 스키마 객체 {:?} {:?}가 정확한 정의와 다릅니다",
+                "v1 schema object {:?} {:?} does not match its exact definition",
                 expected.object_type, expected.name
             )));
         }
@@ -845,12 +845,12 @@ fn source_absent_and_head_unchanged(
 ) -> CanonicalStoreResult<bool> {
     let readback = connection
         .transaction_with_behavior(TransactionBehavior::Deferred)
-        .map_err(|error| sqlite_storage_error("확정 실패 재조회를 시작할 수 없습니다", error))?;
+        .map_err(|error| sqlite_storage_error("commit failure readback cannot begin", error))?;
     let source = read_source_from(&readback, cycle_id, record_id)?;
     let head = read_head_from(&readback, cycle_id)?;
     readback
         .commit()
-        .map_err(|error| sqlite_storage_error("확정 실패 재조회를 마칠 수 없습니다", error))?;
+        .map_err(|error| sqlite_storage_error("commit failure readback cannot finish", error))?;
     Ok(source.is_none() && head == expected_head)
 }
 
@@ -863,7 +863,7 @@ fn next_order_for(
             let start = CycleStateFingerprint::of(CycleState::start());
             if command.expected_previous_order() != 0 || command.before_state() != start {
                 return Err(stale_head_error(
-                    "첫 정식 추가에는 순번 0과 봉인된 Stage 1 시작 상태가 필요합니다",
+                    "first canonical append requires order zero and the sealed Stage 1 start state",
                 ));
             }
             Ok(NonZeroU64::MIN)
@@ -876,10 +876,10 @@ fn next_order_for(
                 .get()
                 .checked_add(1)
                 .and_then(NonZeroU64::new)
-                .ok_or_else(|| integrity_error("싸이클별 정식 순번 범위 초과"))
+                .ok_or_else(|| integrity_error("per-cycle canonical order overflow"))
         }
         Some(head) => Err(head_conflict(command, Some(head),
-            "예상 싸이클별 순번 또는 이전 상태 지문이 확정된 최신 상태와 다릅니다")),
+            "expected per-cycle order or before-state fingerprint does not match the committed head")),
     }
 }
 
@@ -917,9 +917,9 @@ fn write_head(
             ],
         ),
     }
-    .map_err(|error| sqlite_storage_error("싸이클 최신 상태를 전진시킬 수 없습니다", error))?;
+    .map_err(|error| sqlite_storage_error("cycle head cannot advance", error))?;
     if changed != 1 {
-        return Err(stale_head_error("싸이클 최신 상태 비교·설정에서 정확히 한 행을 갱신하지 못했습니다"));
+        return Err(stale_head_error("cycle head compare-and-set did not update exactly one row"));
     }
     Ok(())
 }
@@ -983,9 +983,9 @@ fn insert_source(
                 action,
             ],
         )
-        .map_err(|error| sqlite_storage_error("정식 원문을 삽입할 수 없습니다", error))?;
+        .map_err(|error| sqlite_storage_error("canonical source cannot be inserted", error))?;
     if changed != 1 {
-        return Err(integrity_error("정식 원문 삽입이 정확히 한 행에 적용되지 않았습니다"));
+        return Err(integrity_error("canonical source insert did not affect exactly one row"));
     }
     Ok(())
 }
@@ -1004,13 +1004,13 @@ fn validate_related_sources(
                 |row| row.get(0),
             )
             .map_err(|error| {
-                sqlite_storage_error("관련 정식 원문을 확인할 수 없습니다", error)
+                sqlite_storage_error("related canonical source cannot be checked", error)
             })?;
         if !exists {
             return Err(CanonicalStoreError::new(
                 CanonicalStoreErrorKind::MissingRelatedSource,
                 format!(
-                    "관련 원문 기록 {related:?}가 싸이클 {:?}에 없습니다",
+                    "related source record {related:?} does not exist in cycle {:?}",
                     source.cycle_id()
                 ),
             ));
@@ -1038,7 +1038,7 @@ fn validate_pending_control_gate(
                     compact_pending = false;
                     interruption_pending = Some(record.source().record_id());
                 }
-                PersistedControlKind::DelegatedRestriction | PersistedControlKind::VerificationExecution | PersistedControlKind::VerificationInputReview | PersistedControlKind::CodeChangeEvidence
+                PersistedControlKind::OperationalFailureReview | PersistedControlKind::DelegatedRestriction | PersistedControlKind::VerificationExecution | PersistedControlKind::VerificationInputReview | PersistedControlKind::CodeChangeEvidence
                 | PersistedControlKind::CycleAuthority
                 | PersistedControlKind::UserContinuation
                 | PersistedControlKind::RootTurnRecovery
@@ -1091,10 +1091,11 @@ fn validate_pending_control_gate(
         && !exact_interruption_judgment
         && !incoming_compact
         && incoming != Some(PersistedControlKind::PermissionDecision)
+        && incoming != Some(PersistedControlKind::OperationalFailureReview)
     {
         return Err(CanonicalStoreError::new(
             CanonicalStoreErrorKind::ControlGateClosed,
-            "다른 정식 기록을 쓰기 전에 대기 중인 권한 요청의 정확한 결정이 필요합니다",
+            "pending permission requires its exact decision before another canonical write",
         ));
     }
     if compact_pending
@@ -1104,13 +1105,13 @@ fn validate_pending_control_gate(
     {
         return Err(CanonicalStoreError::new(
             CanonicalStoreErrorKind::ControlGateClosed,
-            "대기 중인 압축 전 확인점에는 정확한 압축 후 계속 진행이 필요합니다",
+            "pending pre-compact checkpoint requires its exact post-compact continuation",
         ));
     }
     if interruption_pending.is_some() && !exact_interruption_judgment {
         return Err(CanonicalStoreError::new(
             CanonicalStoreErrorKind::ControlGateClosed,
-            "대기 중인 중단에는 정확한 인계 판단이 필요합니다",
+            "pending interruption requires its exact handoff judgment",
         ));
     }
     Ok(())
@@ -1139,7 +1140,7 @@ fn exact_unjudged_return_id(
     });
     let result = returns.next();
     if returns.next().is_some() {
-        return Err(integrity_error("정식 싸이클에 모호한 미판정 반환이 있습니다"));
+        return Err(integrity_error("canonical cycle has ambiguous unjudged returns"));
     }
     Ok(result.map(|record| record.source().record_id()))
 }
@@ -1172,12 +1173,12 @@ fn validate_interruption_raw_link(
     let previous = position
         .checked_sub(1)
         .and_then(|index| records.get(index))
-        .ok_or_else(|| integrity_error("중단 원본에 바로 이전 원문이 없습니다"))?;
+        .ok_or_else(|| integrity_error("interruption raw has no immediately preceding source"))?;
     if record.source().payload().is_empty()
         || record.source().related_source_record_ids() != [previous.source().record_id().to_owned()]
     {
         return Err(integrity_error(
-            "중단 원본이 바로 이전 원문을 참조하지 않습니다",
+            "interruption raw does not reference the immediately preceding source",
         ));
     }
     Ok(())
@@ -1198,7 +1199,8 @@ fn validate_historical_control_gate(
     if (permission_pending
         && !interruption_escape
         && !compact_boundary
-        && control_kind != Some(PersistedControlKind::PermissionDecision))
+        && control_kind != Some(PersistedControlKind::PermissionDecision)
+        && control_kind != Some(PersistedControlKind::OperationalFailureReview))
         || (compact_pending
             && !interruption_escape
             && control_kind != Some(PersistedControlKind::PostCompact))
@@ -1206,7 +1208,7 @@ fn validate_historical_control_gate(
         || (interruption_pending.is_none() && interrupt_judgment)
     {
         return Err(integrity_error(
-            "정식 원문이 대기 중인 권한·압축·중단 조건을 우회합니다",
+            "canonical source bypasses a pending permission, compact, or interruption gate",
         ));
     }
     Ok(())
@@ -1220,7 +1222,7 @@ fn read_source_from(
     let raw = connection
         .query_row(READ_SOURCE_SQL, params![cycle_id, record_id], raw_source_from_row)
         .optional()
-        .map_err(|error| sqlite_storage_error("정식 원문을 읽을 수 없습니다", error))?;
+        .map_err(|error| sqlite_storage_error("canonical source cannot be read", error))?;
     raw.map(stored_source_from_raw).transpose()
 }
 
@@ -1238,7 +1240,7 @@ fn replay_receipt(
         return Err(CanonicalStoreError::new(
             CanonicalStoreErrorKind::ConflictingReplay,
             format!(
-                "기록 {:?}(싸이클 {:?})에 이미 다른 불변 내용이 있습니다",
+                "record {:?} in cycle {:?} already has different immutable content",
                 command.source().record_id(),
                 command.source().cycle_id()
             ),
@@ -1266,7 +1268,7 @@ fn prepare_commit(
         .collect::<CanonicalStoreResult<Vec<_>>>()?;
     let recorded_head = records.last().map(|r| CanonicalCycleHead::new(r.order(), r.after_state()));
     if snapshot.head != recorded_head {
-        return Err(integrity_error("준비한 싸이클의 최신 상태가 저장된 마지막 원문과 다릅니다"));
+        return Err(integrity_error("prepared cycle head differs from its final stored source"));
     }
     if let Some(stored) =
         records.iter().find(|r| r.source().record_id() == command.source().record_id())
@@ -1275,19 +1277,20 @@ fn prepare_commit(
         return replay_receipt(stored, command);
     }
     let append = (|| {
+        command.validate_new_progress().map_err(|error| integrity_error(error.to_string()))?;
         validate_pending_control_gate(&records, command)?;
         if matches!(command.action(), Some(PersistedCycleAction::DelegatedDispatch(action))
             if action.boundary().phase() == ody_domain::canonical_delegation::DelegatedDispatchPhase::PreToolUse)
         {
             ody_application::services::delegated_lifecycle_service::initial_review::validate_pre_authority(command.source(), &records, false)
-                .map_err(|error| integrity_error(format!("새 위임 Pre에 지시 권한이 없습니다: {error}")))?;
+                .map_err(|error| integrity_error(format!("new delegated Pre lacks instruction authority: {error}")))?;
         }
         for related in command.source().related_source_record_ids() {
             if !records.iter().any(|r| r.source().record_id() == related) {
                 return Err(CanonicalStoreError::new(
                     CanonicalStoreErrorKind::MissingRelatedSource,
                     format!(
-                        "관련 원문 기록 {related:?}가 싸이클 {cycle_id:?}에 없습니다"
+                        "related source record {related:?} does not exist in cycle {cycle_id:?}"
                     ),
                 ));
             }
@@ -1324,12 +1327,12 @@ fn capture_cycle_from(
     lock_diagnostics::phase("read_rows", connection, Some(cycle_id));
     let mut statement = connection
         .prepare(READ_CYCLE_SQL)
-        .map_err(|error| sqlite_storage_error("싸이클 읽기를 준비할 수 없습니다", error))?;
+        .map_err(|error| sqlite_storage_error("cycle read cannot be prepared", error))?;
     let rows = statement
         .query_map(params![cycle_id], raw_source_from_row)
-        .map_err(|error| sqlite_storage_error("싸이클 읽기를 실행할 수 없습니다", error))?
+        .map_err(|error| sqlite_storage_error("cycle read cannot execute", error))?
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| sqlite_integrity_error("싸이클 행을 해독할 수 없습니다", error))?;
+        .map_err(|error| sqlite_integrity_error("cycle row cannot be decoded", error))?;
     drop(statement);
     let head = read_head_from(connection, cycle_id)?;
     Ok(RawCycleSnapshot { rows, head })
@@ -1354,12 +1357,12 @@ fn read_cycle_ids_from(connection: &Connection) -> CanonicalStoreResult<Vec<Stri
              SELECT cycle_id FROM canonical_sources
              ORDER BY cycle_id",
         )
-        .map_err(|error| sqlite_integrity_error("싸이클 목록을 준비할 수 없습니다", error))?;
+        .map_err(|error| sqlite_integrity_error("cycle catalog cannot be prepared", error))?;
     let cycle_ids = statement
         .query_map([], |row| row.get::<_, String>(0))
-        .map_err(|error| sqlite_integrity_error("싸이클 목록을 읽을 수 없습니다", error))?
+        .map_err(|error| sqlite_integrity_error("cycle catalog cannot be read", error))?
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| sqlite_integrity_error("싸이클 식별 정보를 해독할 수 없습니다", error))?;
+        .map_err(|error| sqlite_integrity_error("cycle identity cannot be decoded", error))?;
     Ok(cycle_ids)
 }
 
@@ -1374,7 +1377,7 @@ fn validate_all_cycles_retaining(
     lock_diagnostics::phase("begin_deferred", connection, None);
     let transaction =
         connection.transaction_with_behavior(TransactionBehavior::Deferred).map_err(|error| {
-            sqlite_storage_error("정식 검증 트랜잭션을 시작할 수 없습니다", error)
+            sqlite_storage_error("canonical validation transaction cannot begin", error)
         })?;
     let snapshots = read_cycle_ids_from(&transaction)?
         .into_iter()
@@ -1384,7 +1387,7 @@ fn validate_all_cycles_retaining(
         .collect::<CanonicalStoreResult<Vec<_>>>()?;
     lock_diagnostics::phase("commit", &transaction, None);
     transaction.commit().map_err(|error| {
-        sqlite_storage_error("정식 검증 트랜잭션을 확정할 수 없습니다", error)
+        sqlite_storage_error("canonical validation transaction cannot commit", error)
     })?;
     lock_diagnostics::phase("decode_and_validate_cycle", connection, None);
     let mut retained = None;
@@ -1397,7 +1400,7 @@ fn validate_all_cycles_retaining(
             // The application produces the state; callers cannot supply a trusted-state flag.
             validate_ordered_rows(&cycle_id, &records, head)?;
             let snapshot = CanonicalCycleSnapshot::replay(records).map_err(|error| {
-                integrity_error(format!("저장된 정식 원문 계보가 올바르지 않습니다: {error}"))
+                integrity_error(format!("canonical stored source lineage is invalid: {error}"))
             })?;
             if !snapshot.records().is_empty() {
                 validate_final_cycle_head(head, snapshot.records(), snapshot.state())?;
@@ -1409,7 +1412,7 @@ fn validate_all_cycles_retaining(
     }
     if selected.is_some() && retained.is_none() {
         retained = Some(CanonicalCycleSnapshot::replay(Vec::new()).map_err(|error| {
-            integrity_error(format!("빈 정식 스냅샷을 재생할 수 없습니다: {error}"))
+            integrity_error(format!("empty canonical snapshot cannot replay: {error}"))
         })?);
     }
     Ok(retained)
@@ -1426,12 +1429,12 @@ fn read_head_from(
             |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?)),
         )
         .optional()
-        .map_err(|error| sqlite_storage_error("정식 싸이클 최신 상태를 읽을 수 없습니다", error))?;
+        .map_err(|error| sqlite_storage_error("canonical cycle head cannot be read", error))?;
     raw.map(|(order, state)| {
         Ok(CanonicalCycleHead::new(
             nonzero_order(order)?,
             CycleStateFingerprint::try_from_slice(&state)
-                .map_err(|error| integrity_error(format!("최신 상태 해시가 올바르지 않습니다: {error}")))?,
+                .map_err(|error| integrity_error(format!("invalid head state hash: {error}")))?,
         ))
     })
     .transpose()
@@ -1447,7 +1450,7 @@ fn validate_ordered_cycle(
         return Ok(());
     }
     StoredCanonicalSource::validate_ordered_lineage(records).map_err(|error| {
-        integrity_error(format!("저장된 정식 원문 계보가 올바르지 않습니다: {error}"))
+        integrity_error(format!("canonical stored source lineage is invalid: {error}"))
     })?;
     validate_final_cycle_head(head, records, state)
 }
@@ -1459,7 +1462,7 @@ fn validate_ordered_rows(
 ) -> CanonicalStoreResult<CycleState> {
     if records.is_empty() {
         if head.is_some() {
-            return Err(integrity_error("정식 원문 행 없이 싸이클 최신 상태가 존재합니다"));
+            return Err(integrity_error("cycle head exists without canonical source rows"));
         }
         return Ok(CycleState::start());
     }
@@ -1476,7 +1479,7 @@ fn validate_ordered_rows(
             || record.before_state() != CycleStateFingerprint::of(state)
         {
             return Err(integrity_error(
-                "정식 싸이클 행이 빠졌거나 상태 지문 연결이 끊어졌습니다",
+                "canonical cycle rows have a gap or broken state-fingerprint chain",
             ));
         }
         if record
@@ -1486,7 +1489,7 @@ fn validate_ordered_rows(
             .any(|related| !seen_record_ids.contains(related.as_str()))
         {
             return Err(integrity_error(
-                "정식 원문이 없거나 이전 순서가 아닌 원문 기록을 참조합니다",
+                "canonical source references a missing or non-earlier source record",
             ));
         }
         let control_kind = match record.action() {
@@ -1520,7 +1523,7 @@ fn validate_ordered_rows(
         }
         let next_state = record.validate_replay(state).map_err(|error| {
             integrity_error(format!(
-                "저장된 정식 원문·동작의 의미가 올바르지 않습니다: {error}"
+                "canonical stored source/action semantics are invalid: {error}"
             ))
         })?;
         match control_kind {
@@ -1546,7 +1549,7 @@ fn validate_ordered_rows(
         seen_record_ids.insert(record.source().record_id().to_owned());
         expected_order = expected_order
             .checked_add(1)
-            .ok_or_else(|| integrity_error("정식 싸이클 읽기 순번 범위 초과"))?;
+            .ok_or_else(|| integrity_error("canonical cycle read order overflow"))?;
         state = next_state;
     }
     Ok(state)
@@ -1557,7 +1560,7 @@ fn validate_final_cycle_head(
     records: &[StoredCanonicalSource],
     state: CycleState,
 ) -> CanonicalStoreResult<()> {
-    let last = records.last().expect("비어 있지 않은 기록에는 마지막 요소가 있습니다");
+    let last = records.last().expect("nonempty records have a last element");
     match head {
         Some(head)
             if head.last_order() == last.order()
@@ -1566,7 +1569,7 @@ fn validate_final_cycle_head(
         {
             Ok(())
         }
-        _ => Err(integrity_error("정식 싸이클 최신 상태가 순서상 마지막 원문과 일치하지 않습니다")),
+        _ => Err(integrity_error("canonical cycle head does not match the final ordered source")),
     }
 }
 
@@ -1584,14 +1587,14 @@ fn validate_head_source(
             |row| row.get(0),
         )
         .optional()
-        .map_err(|error| sqlite_storage_error("최신 원문을 읽을 수 없습니다", error))?;
+        .map_err(|error| sqlite_storage_error("head source cannot be read", error))?;
     let Some(after_state) = after_state else {
-        return Err(integrity_error("싸이클 최신 상태에 일치하는 최종 원문이 없습니다"));
+        return Err(integrity_error("cycle head has no matching final source"));
     };
     let after_state = CycleStateFingerprint::try_from_slice(&after_state)
-        .map_err(|error| integrity_error(format!("최종 원문 상태 해시가 올바르지 않습니다: {error}")))?;
+        .map_err(|error| integrity_error(format!("invalid final source state hash: {error}")))?;
     if after_state != head.state() {
-        return Err(integrity_error("싸이클 최신 상태가 해당 최종 원문과 다릅니다"));
+        return Err(integrity_error("cycle head state differs from its matching final source"));
     }
     Ok(())
 }
@@ -1649,7 +1652,7 @@ fn stored_source_from_raw(raw: RawStoredSource) -> CanonicalStoreResult<StoredCa
         .as_deref()
         .map(|bytes| {
             PersistedCycleAction::decode(bytes)
-                .map_err(|error| integrity_error(format!("저장된 동작이 올바르지 않습니다: {error}")))
+                .map_err(|error| integrity_error(format!("stored action is invalid: {error}")))
         })
         .transpose()?;
     let [session, turn, logical, agent, parent_logical] = raw.provenance;
@@ -1675,15 +1678,15 @@ fn stored_source_from_raw(raw: RawStoredSource) -> CanonicalStoreResult<StoredCa
         input,
         raw.payload,
         Sha256Digest::try_from_slice(&raw.payload_hash)
-            .map_err(|error| integrity_error(format!("본문 해시가 올바르지 않습니다: {error}")))?,
+            .map_err(|error| integrity_error(format!("invalid payload hash: {error}")))?,
         Sha256Digest::try_from_slice(&raw.envelope_hash)
-            .map_err(|error| integrity_error(format!("봉투 해시가 올바르지 않습니다: {error}")))?,
+            .map_err(|error| integrity_error(format!("invalid envelope hash: {error}")))?,
     )
-    .map_err(|error| integrity_error(format!("저장된 원문 봉투가 올바르지 않습니다: {error}")))?;
+    .map_err(|error| integrity_error(format!("stored source envelope is invalid: {error}")))?;
     let before_state = CycleStateFingerprint::try_from_slice(&raw.before_state)
-        .map_err(|error| integrity_error(format!("이전 상태 해시가 올바르지 않습니다: {error}")))?;
+        .map_err(|error| integrity_error(format!("invalid before-state hash: {error}")))?;
     let after_state = CycleStateFingerprint::try_from_slice(&raw.after_state)
-        .map_err(|error| integrity_error(format!("이후 상태 해시가 올바르지 않습니다: {error}")))?;
+        .map_err(|error| integrity_error(format!("invalid after-state hash: {error}")))?;
     Ok(StoredCanonicalSource::new(
         nonzero_order(raw.order)?,
         source,
@@ -1710,7 +1713,7 @@ fn provenance_from_parts(
             .map_err(|error| integrity_error(format!("invalid {field}: {error}"))),
         (2, None) => Ok(ProvenanceRef::Unavailable),
         (3, None) => Ok(ProvenanceRef::NotApplicable),
-        _ => Err(integrity_error(format!("{field}의 근거 상태·값 쌍이 올바르지 않습니다"))),
+        _ => Err(integrity_error(format!("invalid provenance status/value pair for {field}"))),
     }
 }
 
@@ -1726,7 +1729,7 @@ fn stage_from_code(code: i64) -> CanonicalStoreResult<CanonicalStage> {
         8 => Ok(CanonicalStage::Verification),
         9 => Ok(CanonicalStage::ReportClose),
         10 => Ok(CanonicalStage::FinalReport),
-        _ => Err(integrity_error(format!("정식 단계 코드 {code}가 올바르지 않습니다"))),
+        _ => Err(integrity_error(format!("invalid canonical stage code {code}"))),
     }
 }
 
@@ -1751,7 +1754,7 @@ fn role_from_code(code: i64) -> CanonicalStoreResult<CanonicalRole> {
         5 => Ok(CanonicalRole::Review),
         6 => Ok(CanonicalRole::Test),
         7 => Ok(CanonicalRole::CycleReport),
-        _ => Err(integrity_error(format!("정식 역할 코드 {code}가 올바르지 않습니다"))),
+        _ => Err(integrity_error(format!("invalid canonical role code {code}"))),
     }
 }
 
@@ -1785,7 +1788,7 @@ fn source_kind_from_code(code: i64) -> CanonicalStoreResult<CanonicalSourceKind>
         7 => Ok(CanonicalSourceKind::OrchestraJudgment),
         8 => Ok(CanonicalSourceKind::ReportClose),
         9 => Ok(CanonicalSourceKind::FinalClose),
-        _ => Err(integrity_error(format!("정식 원문 종류 코드 {code}가 올바르지 않습니다"))),
+        _ => Err(integrity_error(format!("invalid canonical source kind code {code}"))),
     }
 }
 
@@ -1807,7 +1810,7 @@ fn source_kind_from_stored(
         };
         let data =
             RuntimeRecoveryEvidence::decode(control.projection_payload()).map_err(|error| {
-                integrity_error(format!("저장된 실행 복구 원문이 올바르지 않습니다: {error}"))
+                integrity_error(format!("invalid stored runtime recovery source: {error}"))
             })?;
         return Ok(match data.event {
             RuntimeRecoveryEvent::RootReview(_) => CanonicalSourceKind::OrchestraJudgment,
@@ -1825,7 +1828,7 @@ fn source_kind_from_stored(
             DelegatedFollowupEvent, DelegatedFollowupEvidenceV1,
         };
         let data = DelegatedFollowupEvidenceV1::decode(control.projection_payload())
-            .map_err(|error| integrity_error(format!("저장된 후속 원문이 올바르지 않습니다: {error}")))?;
+            .map_err(|error| integrity_error(format!("invalid stored followup source: {error}")))?;
         return Ok(if matches!(data.event, DelegatedFollowupEvent::Review { .. }) {
             CanonicalSourceKind::OrchestraJudgment
         } else {
@@ -1840,7 +1843,7 @@ fn source_kind_from_stored(
             Some(PersistedCycleAction::Control(control))
                 if matches!(
                     control.kind(),
-                    PersistedControlKind::DelegatedRestriction | PersistedControlKind::VerificationExecution | PersistedControlKind::VerificationInputReview | PersistedControlKind::CodeChangeEvidence
+                    PersistedControlKind::OperationalFailureReview | PersistedControlKind::DelegatedRestriction | PersistedControlKind::VerificationExecution | PersistedControlKind::VerificationInputReview | PersistedControlKind::CodeChangeEvidence
                         | PersistedControlKind::CycleAuthority
                         | PersistedControlKind::PreCompact
                         | PersistedControlKind::PostCompact
@@ -1876,21 +1879,21 @@ fn encode_related_refs(values: &[String]) -> Vec<u8> {
 fn decode_related_refs(bytes: &[u8]) -> CanonicalStoreResult<Vec<String>> {
     let mut reader = BlobReader::new(bytes);
     if reader.take(RELATED_REFS_MAGIC.len())? != RELATED_REFS_MAGIC {
-        return Err(integrity_error("related-source v1 코덱 표식이 올바르지 않습니다"));
+        return Err(integrity_error("invalid related-source v1 codec magic"));
     }
     let count = reader.read_u64()?;
     let count = usize::try_from(count)
-        .map_err(|_| integrity_error("관련 원문 개수가 메모리 범위를 벗어납니다"))?;
+        .map_err(|_| integrity_error("related-source count does not fit memory"))?;
     let mut values = Vec::with_capacity(count.min(1024));
     for _ in 0..count {
         let length = usize::try_from(reader.read_u64()?)
-            .map_err(|_| integrity_error("관련 원문 길이가 메모리 범위를 벗어납니다"))?;
+            .map_err(|_| integrity_error("related-source length does not fit memory"))?;
         let value = std::str::from_utf8(reader.take(length)?)
-            .map_err(|error| integrity_error(format!("관련 원문 식별자가 UTF-8이 아닙니다: {error}")))?;
+            .map_err(|error| integrity_error(format!("related-source ID is not UTF-8: {error}")))?;
         values.push(value.to_owned());
     }
     if !reader.is_empty() {
-        return Err(integrity_error("관련 원문 코덱에 남는 바이트가 있습니다"));
+        return Err(integrity_error("related-source codec has trailing bytes"));
     }
     Ok(values)
 }
@@ -1906,7 +1909,7 @@ impl<'a> BlobReader<'a> {
 
     fn take(&mut self, length: usize) -> CanonicalStoreResult<&'a [u8]> {
         if self.remaining.len() < length {
-            return Err(integrity_error("관련 원문 코덱이 잘렸습니다"));
+            return Err(integrity_error("truncated related-source codec"));
         }
         let (value, remaining) = self.remaining.split_at(length);
         self.remaining = remaining;
@@ -1917,7 +1920,7 @@ impl<'a> BlobReader<'a> {
         let bytes: [u8; 8] = self
             .take(8)?
             .try_into()
-            .map_err(|_| integrity_error("관련 원문 정수가 올바르지 않습니다"))?;
+            .map_err(|_| integrity_error("invalid related-source integer"))?;
         Ok(u64::from_be_bytes(bytes))
     }
 
@@ -1928,13 +1931,13 @@ impl<'a> BlobReader<'a> {
 
 fn nonzero_order(value: i64) -> CanonicalStoreResult<NonZeroU64> {
     let value = u64::try_from(value)
-        .map_err(|_| integrity_error(format!("싸이클 순번은 음수일 수 없습니다: {value}")))?;
-    NonZeroU64::new(value).ok_or_else(|| integrity_error("싸이클 순번은 0이 아니어야 합니다"))
+        .map_err(|_| integrity_error(format!("invalid negative cycle order {value}")))?;
+    NonZeroU64::new(value).ok_or_else(|| integrity_error("cycle order must be nonzero"))
 }
 
 fn sqlite_order(value: NonZeroU64) -> CanonicalStoreResult<i64> {
     i64::try_from(value.get())
-        .map_err(|_| integrity_error("싸이클 순번이 SQLite INTEGER 범위를 초과합니다"))
+        .map_err(|_| integrity_error("cycle order exceeds SQLite INTEGER range"))
 }
 
 fn sqlite_storage_error(context: &str, error: rusqlite::Error) -> CanonicalStoreError {

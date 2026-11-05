@@ -33,7 +33,25 @@ pub(super) fn after_release(
     input: &CodexHookInput,
     response: CodexHookResponse,
 ) -> EntryResult<CodexHookResponse> {
-    requests::after_release(root, database, input, response)
+    match requests::after_release(root, database, input, response.clone()) {
+        Ok(delivered) => Ok(delivered),
+        Err(error) => {
+            let notice = crate::operational_failure_entrypoint::diagnostic(
+                Path::new(root.bootstrap_root), database, root.cycle_id,
+                ody_application::services::operational_failure_service::FailurePoint::PostReleaseDelivery,
+                "closeout-followup-delivery", &Sha256Digest::of_payload(input.raw()).to_string(),
+                &error.to_string(), ody_application::services::operational_failure_service::FailureEffect::Committed);
+            Ok(preserve_notice(response, format!("종료·연결 해제 뒤 요청 전달은 미완료입니다. 기존 종료를 재실행하지 않습니다.\n{notice}")))
+        }
+    }
+}
+
+pub(super) fn preserve_notice(response: CodexHookResponse, notice: String) -> CodexHookResponse {
+    let notice = match &response {
+        CodexHookResponse::WithNotice { notice: Some(prior), .. } => format!("{prior}\n{notice}"),
+        _ => notice,
+    };
+    response.with_notice(notice)
 }
 
 pub(super) fn recover_output(
@@ -44,7 +62,7 @@ pub(super) fn recover_output(
     // Optional output recovery must not replace unrelated existing control decisions.
     match requests::recover_output(args, input, response.clone()) {
         Ok(recovered) => recovered,
-        Err(error) => response.with_notice(format!("Ody 미처리 요청 전달 확인 실패: {error}. 전달·실행 완료로 간주하지 마세요.")),
+        Err(error) => preserve_notice(response, format!("Ody 미처리 요청 전달 확인 실패: {error}. 전달·실행 완료로 간주하지 마세요.")),
     }
 }
 
@@ -97,7 +115,7 @@ fn record_event(root: &RootContext<'_>, id: &str, value: Value) -> EntryResult<(
         user_turn_id: value["turn"].as_str().map(str::to_owned),
         kind: "ProjectDocuments".to_owned(),
         role_name: "Orchestra".to_owned(),
-        summary: value["phase"].as_str().unwrap_or("프로젝트 문서").to_owned(),
+        summary: value["phase"].as_str().unwrap_or("project documents").to_owned(),
         metadata_json: json!({"producer":"project_document_lifecycle_v1",
             "body_sha256":digest(body.as_bytes())})
         .to_string(),
@@ -341,6 +359,7 @@ fn read_pending(
         }
         previous["id"] = json!(id);
         previous["head"] = json!(records.last().unwrap().source().envelope_hash().to_string());
+        bind_failure_review(records, &mut previous);
         // A new head requires a new review, not an artificial second document edit.
         previous["supersedes"] = json!(previous_id);
         record_event(root, &id, previous.clone())?;
@@ -454,6 +473,7 @@ fn transfer_pending(
     previous["turn"] = json!(prompt.turn_id());
     previous["head"] =
         json!(records.last().ok_or("마감에 head가 없습니다")?.source().envelope_hash().to_string());
+    bind_failure_review(records, &mut previous);
     // Keep the original closeout baseline across real supplemental inputs.
     previous["continuation_prompt"] = json!(std::str::from_utf8(input.raw())?);
     record_event(root, &id, previous.clone())?;
@@ -654,6 +674,27 @@ fn closeout_context_with_body(
     ) + &format!("\n{request_context}") + &context_delivery::marker(&delivery))
 }
 
+fn bind_failure_review(records: &[StoredCanonicalSource], pending: &mut Value) {
+    if pending["kind"] == "failed"
+        && let Some(review) = ody_application::services::operational_failure_service::latest(records) {
+        pending["failure_review"] = json!({"id":review.source().record_id(),
+            "sha256":review.source().envelope_hash().to_string()});
+    }
+}
+
+/// Operational failure closes distinguish a missing closeout capability from ordinary review work.
+pub(super) fn prepare_operational_failure(root: &RootContext<'_>, records: &[StoredCanonicalSource],
+    input: &CodexHookInput, reason: &str) -> EntryResult<(Option<String>, ody_domain::canonical_close::FailureDocumentOutcome)> {
+    use ody_domain::canonical_close::FailureDocumentOutcome;
+    let previous = latest_pending_including_reentered(root, records)?;
+    if (previous.is_none() && !configured(root)?) || !has_work(root, records)? {
+        return Ok((None, FailureDocumentOutcome::NotRequired));
+    }
+    // An actual read error is evidence of a broken closeout dependency, not a normal user wait.
+    documents(root)?;
+    Ok((prepare(root, records, input, "failed", reason)?, FailureDocumentOutcome::Completed))
+}
+
 /// Called only after the original termination boundary has proved its authority.
 pub(super) fn prepare(
     root: &RootContext<'_>,
@@ -724,6 +765,7 @@ pub(super) fn prepare(
             "head":records.last().unwrap().source().envelope_hash().to_string(),
             "documents":inventory(root),
             "trigger":std::str::from_utf8(input.raw())?});
+        bind_failure_review(records, &mut value);
         if let Some(previous) = &previous {
             inherit_reentry_baseline(&mut value, previous, records);
         }
@@ -982,8 +1024,12 @@ pub(super) fn resume_stop(
     if input.stop().is_none() {
         return Ok(None);
     }
+
     let snapshot = ody_evidence_db::CanonicalEvidenceStoreFactory
         .load_snapshot(context.database_path(), root.cycle_id)?;
+    if let Some(outcome) = super::operational_failure::route(input, context.database_path(), root, &snapshot)? {
+        return Ok(Some(outcome));
+    }
     let Some(pending) = pending(root, snapshot.records(), input)? else { return Ok(None) };
     if !completed(root, &pending)? {
         return Ok(Some(terminal::StopBoundaryOutcome::new(

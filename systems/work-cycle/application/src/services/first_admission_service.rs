@@ -95,9 +95,9 @@ pub enum FirstAdmissionInputError {
 impl fmt::Display for FirstAdmissionInputError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::RawHookInputHashMismatch => formatter.write_str("원본 훅 입력 해시 불일치"),
-            Self::Blank(field) => write!(formatter, "{field}는 비어 있을 수 없습니다"),
-            Self::Nul(field) => write!(formatter, "{field}에 NUL이 포함될 수 없습니다"),
+            Self::RawHookInputHashMismatch => formatter.write_str("raw hook input hash mismatch"),
+            Self::Blank(field) => write!(formatter, "{field} must not be blank"),
+            Self::Nul(field) => write!(formatter, "{field} must not contain NUL"),
         }
     }
 }
@@ -265,11 +265,11 @@ impl From<ProjectHistoryStoreError> for FirstAdmissionServiceError {
 impl fmt::Display for FirstAdmissionServiceError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Input(error) => write!(formatter, "최초 실행 승인 입력이 올바르지 않습니다: {error}"),
-            Self::Domain(error) => write!(formatter, "최초 실행 승인 도메인 실패: {error}"),
-            Self::Store(error) => write!(formatter, "프로젝트 이력 저장소 실패: {error}"),
+            Self::Input(error) => write!(formatter, "first-admission input is invalid: {error}"),
+            Self::Domain(error) => write!(formatter, "first-admission domain failed: {error}"),
+            Self::Store(error) => write!(formatter, "project-history store failed: {error}"),
             Self::ExactReadbackMismatch => {
-                formatter.write_str("최초 실행 승인 정확한 재조회 불일치")
+                formatter.write_str("first-admission exact readback mismatch")
             }
         }
     }

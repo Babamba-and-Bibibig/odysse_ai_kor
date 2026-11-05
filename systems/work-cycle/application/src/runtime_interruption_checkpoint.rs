@@ -254,9 +254,9 @@ pub(crate) enum RuntimeInterruptionCheckpointError {
 impl fmt::Display for RuntimeInterruptionCheckpointError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidField(field) => write!(formatter, "확인점 필드가 올바르지 않습니다: {field}"),
-            Self::DigestMismatch => formatter.write_str("확인점 해시가 일치하지 않습니다"),
-            Self::InvalidEncoding => formatter.write_str("확인점 v1 인코딩이 올바르지 않습니다"),
+            Self::InvalidField(field) => write!(formatter, "invalid checkpoint field: {field}"),
+            Self::DigestMismatch => formatter.write_str("checkpoint digest mismatch"),
+            Self::InvalidEncoding => formatter.write_str("invalid checkpoint v1 encoding"),
         }
     }
 }

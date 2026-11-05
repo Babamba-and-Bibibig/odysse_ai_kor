@@ -32,7 +32,7 @@ impl RestrictedEffect {
             "permission-request" => Ok(Self::PermissionRequest),
             "gui-interaction" => Ok(Self::GuiInteraction),
             "product-write" => Ok(Self::ProductWrite),
-            _ => Err("알 수 없는 철회된 효과"),
+            _ => Err("unknown withdrawn effect"),
         }
     }
 

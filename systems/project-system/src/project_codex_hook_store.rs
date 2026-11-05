@@ -66,7 +66,7 @@ pub(crate) fn load_receipt(root: &Path) -> ProjectCodexHooksResult<Option<Instal
     }
     let receipt: InstallationReceipt =
         serde_json::from_slice(&read_plain_file(&receipt_path, MAX_CONFIG_BYTES)?)
-            .map_err(|error| invalid_state(format!("invalid 훅 수신 확인서: {error}")))?;
+            .map_err(|error| invalid_state(format!("invalid hook receipt: {error}")))?;
     validate_receipt(root, &receipt)?;
     Ok(Some(receipt))
 }
@@ -109,7 +109,7 @@ fn plan_installation(
     if stable_gate_relative_path
         != crate::project_codex_hook_config::stable_gate_relative_path(stable_gate_sha256)
     {
-        return Err(invalid_state("고정 훅 관문 path and digest are inconsistent"));
+        return Err(invalid_state("stable hook gate path and digest are inconsistent"));
     }
     let stable_gate_path = root.join(&stable_gate_relative_path);
     let original_hooks_sha256 = original.digest();
@@ -243,7 +243,7 @@ pub(crate) fn create_installation(
     let receipt = InstallationReceipt {
         format_version: RECEIPT_VERSION,
         installation_id: candidate.installation_id.clone(),
-        canonical_repository_root: path_text(root, "저장소 루트")?.to_owned(),
+        canonical_repository_root: path_text(root, "repository root")?.to_owned(),
         active_cycle_id: active_cycle_id.map(str::to_owned),
         pending_cycle_id: None,
         original_hooks_present: candidate.original.is_present(),
@@ -283,7 +283,7 @@ pub(crate) fn create_installation(
             .stable_gate_relative_path
             .as_deref()
             .and_then(Path::file_name)
-            .ok_or_else(|| invalid_state("고정 훅 관문 path lacks a filename"))?;
+            .ok_or_else(|| invalid_state("stable hook gate path lacks a filename"))?;
         write_new_private_file(&bin.join(stable_gate_name), executable_bytes, 0o700)?;
         write_new_private_file(
             &staging_directory.join(RECEIPT_FILE_NAME),
@@ -316,7 +316,7 @@ pub(crate) fn activate_payload(
         || current.stable_gate_sha256.as_deref() != Some(&candidate.stable_gate_sha256)
     {
         return Err(configuration_drift(
-            "payload activation would replace the 고정 훅 관문 identity",
+            "payload activation would replace the stable hook gate identity",
         ));
     }
     if digest(executable_bytes) != candidate.executable_sha256 {
@@ -335,7 +335,7 @@ pub(crate) fn activate_payload(
     };
     if configuration_relation(root, current)? != required_relation {
         return Err(configuration_drift(
-            "정확히 설치된 훅 설정이 필요합니다 for payload activation",
+            "exact installed hook configuration is required for payload activation",
         ));
     }
 
@@ -421,7 +421,7 @@ fn candidate_digest(
 ) -> ProjectCodexHooksResult<String> {
     let mut frozen = b"xavi-project-hook-setup-candidate-v2\0".to_vec();
     for field in [
-        path_text(root, "저장소 루트")?.as_bytes(),
+        path_text(root, "repository root")?.as_bytes(),
         installation_id.as_bytes(),
         stable_gate_sha256.as_bytes(),
         executable_sha256.as_bytes(),
@@ -516,9 +516,9 @@ pub(crate) fn verified_owned_executable_paths(
             let expected = receipt
                 .stable_gate_sha256
                 .as_deref()
-                .ok_or_else(|| artifact_drift("고정 훅 관문 digest is unavailable"))?;
+                .ok_or_else(|| artifact_drift("stable hook gate digest is unavailable"))?;
             if artifact_at(&path, expected)? != ArtifactRelation::Exact {
-                return Err(artifact_drift("고정 훅 관문 drifted"));
+                return Err(artifact_drift("stable hook gate drifted"));
             }
             paths.push(path);
             continue;
@@ -540,7 +540,7 @@ pub(crate) fn verified_owned_executable_paths(
     }
     if let Some(gate) = stable_gate {
         if !paths.iter().any(|path| path == &gate) {
-            return Err(artifact_drift("고정 훅 관문 is missing"));
+            return Err(artifact_drift("stable hook gate is missing"));
         }
     }
     paths.sort();
@@ -599,7 +599,7 @@ pub(crate) fn write_receipt(
 
 fn validate_receipt(root: &Path, receipt: &InstallationReceipt) -> ProjectCodexHooksResult<()> {
     if !matches!(receipt.format_version, 1 | RECEIPT_VERSION) {
-        return Err(invalid_state("unsupported 훅 수신 확인서 version"));
+        return Err(invalid_state("unsupported hook receipt version"));
     }
     require_hex("installation_id", &receipt.installation_id)?;
     if let Some(cycle_id) = &receipt.active_cycle_id {
@@ -609,7 +609,7 @@ fn validate_receipt(root: &Path, receipt: &InstallationReceipt) -> ProjectCodexH
         require_identifier("pending_cycle_id", cycle_id)?;
     }
     if receipt.active_cycle_id.is_some() && receipt.active_cycle_id == receipt.pending_cycle_id {
-        return Err(invalid_state("훅 수신 확인서 active and pending cycle identities must differ"));
+        return Err(invalid_state("hook receipt active and pending cycle identities must differ"));
     }
     require_hex("installed_hooks_sha256", &receipt.installed_hooks_sha256)?;
     require_hex("executable_sha256", &receipt.executable_sha256)?;
@@ -617,21 +617,21 @@ fn validate_receipt(root: &Path, receipt: &InstallationReceipt) -> ProjectCodexH
         (Some(path), Some(hash)) => {
             require_hex("stable_gate_sha256", hash)?;
             if path != &stable_gate_relative_path(hash) {
-                return Err(invalid_state("고정 훅 관문 ownership fields are inconsistent"));
+                return Err(invalid_state("stable hook gate ownership fields are inconsistent"));
             }
         }
         (None, None) if receipt.format_version == 1 => {}
-        (None, None) => return Err(invalid_state("v2 훅 설치 영수증에는 고정 관문이 필요합니다")),
-        _ => return Err(invalid_state("고정 훅 관문 ownership fields are incomplete")),
+        (None, None) => return Err(invalid_state("v2 hook receipt requires a stable gate")),
+        _ => return Err(invalid_state("stable hook gate ownership fields are incomplete")),
     }
     if let Some(disabled_by) = &receipt.disabled_by_codex_thread_sha256 {
         require_hex("disabled_by_codex_thread_sha256", disabled_by)?;
     }
-    if receipt.canonical_repository_root != path_text(root, "저장소 루트")?
+    if receipt.canonical_repository_root != path_text(root, "repository root")?
         || receipt.executable_relative_path != executable_relative_path(&receipt.executable_sha256)
         || receipt.original_hooks_present != receipt.original_hooks_sha256.is_some()
     {
-        return Err(invalid_state("훅 수신 확인서 ownership fields are inconsistent"));
+        return Err(invalid_state("hook receipt ownership fields are inconsistent"));
     }
     Ok(())
 }
@@ -640,7 +640,7 @@ fn ensure_codex_directory(root: &Path) -> ProjectCodexHooksResult<()> {
     let codex = root.join(".codex");
     match fs::symlink_metadata(&codex) {
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => Err(
-            crate::project_codex_hooks::invalid("프로젝트 .codex 경로는 일반 디렉터리 하나여야 합니다"),
+            crate::project_codex_hooks::invalid("project .codex path must be one plain directory"),
         ),
         Ok(_) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => create_private_directory(&codex),

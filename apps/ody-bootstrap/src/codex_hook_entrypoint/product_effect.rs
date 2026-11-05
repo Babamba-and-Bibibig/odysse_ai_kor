@@ -48,7 +48,7 @@ pub(super) fn root_case_or_dialogue(
         delegation_control::wait_input(input, cycle_id, &snapshot, bootstrap_root)
             ?.unwrap_or(CodexHookResponse::Continue)
     } else {
-        CodexHookResponse::DenyPreTool { reason: "Ody Case 기록과 사용자 대화에는 영속 상태의 현재 root가 필요합니다; 프로젝트 실행 권한은 부여하지 않습니다".to_owned() }
+        CodexHookResponse::DenyPreTool { reason: "Ody case recording and user dialogue require the durable current root; no project execution authority is granted".to_owned() }
     }))
 }
 
@@ -75,7 +75,7 @@ pub(super) fn verification_review_wait(
         input_review::WorkerWaitState::Reviewed => denied(
             "Ody 입력 검토가 이미 끝났습니다. 통지를 다시 기다리지 말고 원래 주입의 verification review-inputs를 읽으세요. 기존 예약·완료 결과는 유지하며 미예약 검사만 기존 실행권 안에서 계속할 수 있습니다"),
         input_review::WorkerWaitState::ChangeRequired => denied(
-            "Ody 입력 검토가 change-required로 끝났습니다. 대기나 추가 실행 대신 원래 주입의 review-inputs를 읽고 실제 결과를 보존해 계획 개정 경로로 반환하세요"),
+            "Ody 입력 검토가 change-required로 끝났습니다. 대기나 추가 실행 대신 원래 주입의 review-inputs를 읽고 실제 결과를 보존해 현재 역할의 보완 또는 미수행 요구를 포함한 보고 검토로 반환하세요"),
         input_review::WorkerWaitState::Sealed => denied(
             "Ody 검사 결과가 이미 봉인됐습니다. 입력 검토 대기로 실행을 재개하지 말고 기존 결과를 조회해 반환하세요"),
         input_review::WorkerWaitState::Returned => denied(
@@ -159,7 +159,7 @@ pub(super) fn pre(
             if scope_denial.is_some() {
                 runtime = verification_runtime_directories(
                     injection.stage_work_input(),
-                    bootstrap_root.to_str().ok_or("BootstrapRoot가 올바른 UTF-8이 아닙니다")?,
+                    bootstrap_root.to_str().ok_or("BootstrapRoot is not valid UTF-8")?,
                     cycle_id,
                     injection.attempt().sequence().get(),
                 );
@@ -193,7 +193,7 @@ pub(super) fn pre(
             let injection = records.iter().find(|record|
                 record.source().kind() == CanonicalSourceKind::InjectionBundle
                     && record.source().payload() == encoded)
-                .ok_or("코드 쓰기 지시 주입이 없습니다")?;
+                .ok_or("code write injection is missing")?;
             let binding = DelegatedLifecycleService::executing_code_binding(records, injection.source().record_id())?;
             let (before, _) = ody_application::services::code_change_evidence::before_files(
                 records, injection.source().record_id(), binding.source().record_id(),
@@ -235,7 +235,7 @@ pub(super) fn pre(
 }
 
 fn code_capture_denial(reason: &str) -> CodexHookResponse {
-    let notice = format!("[Ody · 코드 변경 근거] 편집 전 거부: {reason}. 주입된 code-evidence capture에 실제 ProjectRoot 상대 path와 intent(modify/create/delete)를 제공하고 성공한 최초 before를 확인한 뒤 같은 편집을 수행하세요. 이미 잃은 원본은 현재 파일이나 HEAD로 복원하지 마세요.");
+    let notice = format!("[Ody · 코드 변경 근거] 편집 전 거부: {reason}. 주입된 code-evidence capture에 실제 ProjectRoot-relative path와 intent(modify/create/delete)를 제공하고 성공한 첫 before를 확인한 뒤 같은 편집을 수행하세요. 이미 잃은 원본은 현재 파일이나 HEAD로 복원하지 마세요.");
     CodexHookResponse::DenyPreTool { reason: notice.clone() }.with_notice(notice)
 }
 

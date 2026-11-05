@@ -17,7 +17,7 @@ pub fn read_turn(thread_id: &str, turn_id: &str) -> CodexActivityReadResult<Vec<
         .filter(|value| !value.is_empty())
         .map(std::path::PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join(".codex")))
-        .ok_or("활동 수집에 필요한 Codex 홈을 사용할 수 없습니다")?;
+        .ok_or("Codex home is unavailable for activity collection")?;
     read_turn_from_socket(
         &home.join("app-server-control/app-server-control.sock"),
         thread_id,
@@ -32,24 +32,24 @@ pub fn read_root_turn_history(thread_id: &str, previous_turn: &str) -> CodexActi
     let home = std::env::var_os("CODEX_HOME").filter(|v| !v.is_empty())
         .map(std::path::PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|v| Path::new(&v).join(".codex")))
-        .ok_or("Codex 홈을 사용할 수 없습니다")?;
+        .ok_or("Codex home is unavailable")?;
     let response = read_thread_from_socket(&home.join("app-server-control/app-server-control.sock"), thread_id)?;
     root_turn_history(&response, thread_id, previous_turn)
 }
 
 #[cfg(not(unix))]
 pub fn read_root_turn_history(_thread_id: &str, _previous_turn: &str) -> CodexActivityReadResult<Value> {
-    Err("Codex root 연속성 확인에는 로컬 Unix App Server 전송이 필요합니다".into())
+    Err("Codex root continuity requires the local Unix App Server transport".into())
 }
 
 /// Selects original public fields, preserving order and explicit missing fields.
 pub fn root_turn_history(response: &Value, thread_id: &str, previous_turn: &str) -> CodexActivityReadResult<Value> {
     let thread = &response["thread"];
-    if thread["id"].as_str() != Some(thread_id) { return Err("root 이력이 다른 스레드에 속합니다".into()); }
-    let turns = thread["turns"].as_array().ok_or("root 이력에 턴 목록이 없습니다")?;
+    if thread["id"].as_str() != Some(thread_id) { return Err("root history belongs to another thread".into()); }
+    let turns = thread["turns"].as_array().ok_or("root history lacks turns")?;
     let mut matches = turns.iter().enumerate().filter(|(_, t)| t["id"] == previous_turn);
-    let (start, _) = matches.next().ok_or("root 이력에 현재 정식 턴이 없습니다")?;
-    if matches.next().is_some() { return Err("root 이력에 현재 정식 턴이 중복됩니다".into()); }
+    let (start, _) = matches.next().ok_or("root history lacks the current formal turn")?;
+    if matches.next().is_some() { return Err("root history repeats the current formal turn".into()); }
     let mut selected = serde_json::Map::new();
     for key in ["id", "sessionId", "parentThreadId", "source", "status", "cwd"] {
         if let Some(value) = thread.get(key) { selected.insert(key.into(), value.clone()); }
@@ -57,9 +57,9 @@ pub fn root_turn_history(response: &Value, thread_id: &str, previous_turn: &str)
     let mut chain = Vec::new();
     for turn in &turns[start..] {
         if turn.get("itemsView").is_some_and(|view| view != "full") {
-            return Err("root 이력에는 표시 요약이 아닌 전체 턴 항목이 필요합니다".into());
+            return Err("root history requires full turn items, not a display summary".into());
         }
-        let items = turn["items"].as_array().ok_or("root 이력에 적재된 턴 항목이 없습니다")?;
+        let items = turn["items"].as_array().ok_or("root history lacks loaded turn items")?;
         let items = items.iter().map(|item| json!({"id":item["id"], "type":item["type"]})).collect::<Vec<_>>();
         let mut selected_turn = json!({"id":turn["id"], "rootTurnId":turn["rootTurnId"], "status":turn["status"], "items":items});
         if let Some(view) = turn.get("itemsView") {
@@ -92,7 +92,7 @@ pub fn read_thread_from_socket(path: &Path, thread_id: &str) -> CodexActivityRea
     use tungstenite::{Message, client::client_with_config, protocol::WebSocketConfig};
 
     if thread_id.trim().is_empty() {
-        return Err("Codex 활동에는 정확한 스레드와 턴이 필요합니다".into());
+        return Err("Codex activity requires an exact thread and turn".into());
     }
     let stream = UnixStream::connect(path)?;
     let config = WebSocketConfig::default().max_message_size(None).max_frame_size(None);
@@ -113,7 +113,7 @@ pub fn read_thread_from_socket(path: &Path, thread_id: &str) -> CodexActivityRea
     ))?;
     let result = read_response(&mut socket, 2)?;
     if result["thread"]["id"].as_str() != Some(thread_id) {
-        return Err("Codex 응답이 다른 스레드에 속합니다".into());
+        return Err("Codex response belongs to another thread".into());
     }
     // Closing our read connection does not unsubscribe or unload the user's thread.
     let _ = socket.close(None);
@@ -130,7 +130,7 @@ pub fn read_turn_from_socket(
     _thread_id: &str,
     _turn_id: &str,
 ) -> CodexActivityReadResult<Vec<Value>> {
-    Err("Codex 활동 수집에는 로컬 Unix App Server 전송이 필요합니다".into())
+    Err("Codex activity collection requires the local Unix App Server transport".into())
 }
 
 #[cfg(unix)]
@@ -146,14 +146,14 @@ fn read_response(
                     continue;
                 }
                 if let Some(error) = message.get("error") {
-                    return Err(format!("Codex 활동 읽기 실패: {error}").into());
+                    return Err(format!("Codex activity read failed: {error}").into());
                 }
                 return message
                     .get("result")
                     .cloned()
-                    .ok_or_else(|| "Codex 활동 응답에 결과가 없습니다".into());
+                    .ok_or_else(|| "Codex activity response lacks result".into());
             }
-            tungstenite::Message::Close(_) => return Err("Codex 활동 연결이 닫혔습니다".into()),
+            tungstenite::Message::Close(_) => return Err("Codex activity connection closed".into()),
             tungstenite::Message::Ping(_) => socket.flush()?,
             _ => {}
         }
@@ -167,16 +167,16 @@ fn select_turn_items(
 ) -> CodexActivityReadResult<Vec<Value>> {
     let thread = &result["thread"];
     if thread["id"].as_str() != Some(thread_id) {
-        return Err("Codex 활동 응답이 다른 스레드에 속합니다".into());
+        return Err("Codex activity response belongs to another thread".into());
     }
-    let turns = thread["turns"].as_array().ok_or("Codex 활동 응답에 턴이 없습니다")?;
+    let turns = thread["turns"].as_array().ok_or("Codex activity response lacks turns")?;
     let mut matching = turns.iter().filter(|turn| turn["id"].as_str() == Some(turn_id));
     let turn =
-        matching.next().ok_or("호스트 상태에서 Codex 활동 턴을 사용할 수 없습니다")?;
+        matching.next().ok_or("Codex activity turn is not available in the host snapshot")?;
     if matching.next().is_some() {
-        return Err("Codex 활동 응답에 요청한 턴이 반복됩니다".into());
+        return Err("Codex activity response repeats the requested turn".into());
     }
-    let items = turn["items"].as_array().ok_or("Codex 활동 턴에 항목이 없습니다")?;
+    let items = turn["items"].as_array().ok_or("Codex activity turn lacks items")?;
     let mut selected = Vec::new();
     for item in items {
         let kind = item["type"].as_str().unwrap_or_default();
@@ -188,7 +188,7 @@ fn select_turn_items(
             || (kind == "webSearch" && !item["query"].is_string())
             || (kind == "userMessage" && !item["content"].is_array())
         {
-            return Err("Codex 활동 항목에 제공자 식별 정보 또는 내용이 없습니다".into());
+            return Err("Codex activity item lacks its provider identity or content".into());
         }
         selected.push(item.clone());
     }
@@ -217,7 +217,7 @@ pub fn read_worker_turn(
         .filter(|v| !v.is_empty())
         .map(std::path::PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|v| Path::new(&v).join(".codex")))
-        .ok_or("Codex 홈을 사용할 수 없습니다")?;
+        .ok_or("Codex home is unavailable")?;
     let result = read_thread_from_socket(
         &home.join("app-server-control/app-server-control.sock"),
         thread_id,
@@ -252,17 +252,17 @@ pub fn select_worker_turn(
     if thread["status"]["type"] != "active" {
         return Ok(None);
     }
-    let turns = thread["turns"].as_array().ok_or("담당 snapshot에 turns가 없습니다")?;
+    let turns = thread["turns"].as_array().ok_or("worker snapshot lacks turns")?;
     let matching = turns.iter().enumerate()
         .filter(|(_, turn)| turn["id"].as_str() == Some(turn_id)).collect::<Vec<_>>();
     let [(index, turn)] = matching.as_slice() else {
-        return Err("활성 담당 턴이 없거나 모호합니다".into());
+        return Err("active worker turn is absent or ambiguous".into());
     };
     if *index + 1 != turns.len() || turn["status"] != "inProgress" {
         return Ok(None);
     }
     let flags = thread["status"]["activeFlags"].as_array()
-        .ok_or("활성 담당 스냅샷에 플래그가 없습니다")?;
+        .ok_or("active worker snapshot lacks its flags")?;
     Ok(Some(if flags.iter().any(|flag| flag == "waitingOnApproval") {
         WorkerTurnObservation::WaitingOnApproval
     } else {
@@ -283,19 +283,19 @@ pub fn select_interrupted_turn(
         || thread.pointer("/source/subAgent/thread_spawn/parent_thread_id").and_then(Value::as_str)
             != Some(parent_id)
     {
-        return Err("interrupted worker differs from its 원래 상위 담당 and identity".into());
+        return Err("interrupted worker differs from its original parent and identity".into());
     }
     if !matches!(thread["status"]["type"].as_str(), Some("notLoaded" | "idle" | "systemError")) {
         return Ok(None);
     }
-    let turns = thread["turns"].as_array().ok_or("담당 snapshot에 turns가 없습니다")?;
+    let turns = thread["turns"].as_array().ok_or("worker snapshot lacks turns")?;
     let matching = turns
         .iter()
         .enumerate()
         .filter(|(_, t)| t["id"].as_str() == Some(turn_id))
         .collect::<Vec<_>>();
     let [(index, turn)] = matching.as_slice() else {
-        return Err("중단된 턴 is absent or ambiguous".into());
+        return Err("interrupted turn is absent or ambiguous".into());
     };
     let stopped = match turn["status"].as_str() {
         Some("interrupted") => thread["status"]["type"] != "systemError",

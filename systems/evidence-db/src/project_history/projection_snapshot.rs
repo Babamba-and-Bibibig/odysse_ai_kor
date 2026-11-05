@@ -135,19 +135,19 @@ where
 {
     let mut statement = connection
         .prepare(sql)
-        .map_err(|error| storage_error(format!("조회 상태 질의를 준비할 수 없습니다: {error}")))?;
+        .map_err(|error| storage_error(format!("projection query cannot prepare: {error}")))?;
     let rows = statement
         .query_map([project_id], |row| {
             let columns = decode_columns(row)?;
             let bytes: Vec<u8> = row.get(projection_index)?;
             Ok((columns, bytes))
         })
-        .map_err(|error| storage_error(format!("조회 상태 행을 읽을 수 없습니다: {error}")))?;
+        .map_err(|error| storage_error(format!("projection rows cannot be read: {error}")))?;
     for row in rows {
         let (columns, bytes) =
-            row.map_err(|error| storage_error(format!("조회 상태 행을 해독할 수 없습니다: {error}")))?;
+            row.map_err(|error| storage_error(format!("projection row cannot decode: {error}")))?;
         let decoded = FirstAdmissionProjectionV1::decode(&bytes)
-            .map_err(|error| integrity_error(format!("조회 상태 바이트가 올바르지 않습니다: {error}")))?;
+            .map_err(|error| integrity_error(format!("projection bytes are invalid: {error}")))?;
         target.push(ProjectionRow { decoded, columns });
     }
     Ok(())

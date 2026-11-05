@@ -7,8 +7,8 @@ pub(super) fn render_recovery(contract: &NextOperationContract) -> String {
         "injection_id": recovery.injection_id, "references": recovery.references,
         "eligible_completed_workers": recovery.targets, "actions": [],
         "requirements": [
-            "과거 복구 상태는 보존됩니다. 고정 정리·수신·재시도 작업은 폐기됐습니다.",
-            "같은 작업의 후속 진행에는 네이티브 완료, 최신 결과 검토, 일회용 예약이 필요합니다. 이 연결은 구현되지 않았습니다."
+            "Historical recovery state is retained. Fixed cleanup, receipt and retry operations are retired.",
+            "Same-work followup requires native completion, latest result review and a single-use reservation; this connection is not implemented."
         ],
         "cleanup": null }).to_string()
 }

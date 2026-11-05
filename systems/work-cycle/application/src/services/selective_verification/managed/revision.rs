@@ -88,7 +88,7 @@ pub struct Reference {
 fn find<'a>(rows: &'a [StoredCanonicalSource], id: &str) -> Result<&'a StoredCanonicalSource> {
     rows.iter()
         .find(|r| r.source().record_id() == id)
-        .ok_or_else(|| format!("개정 원문이 없습니다: {id}"))
+        .ok_or_else(|| format!("revision source absent: {id}"))
 }
 
 /// Reads the latest revision under the selected approval without replaying prior prefixes.
@@ -117,7 +117,7 @@ pub(crate) fn build(rows: &[StoredCanonicalSource], request: &Request) -> Result
     let (number, parent, locked_by, required, prior_definition, prior_exclusions) =
         if let Some((reference, previous)) = latest_revision(rows)? {
             (
-                previous.number.checked_add(1).ok_or("개정 번호 오버플로")?,
+                previous.number.checked_add(1).ok_or("revision overflow")?,
                 reference.source,
                 previous.locked_by,
                 previous.required,
@@ -126,10 +126,10 @@ pub(crate) fn build(rows: &[StoredCanonicalSource], request: &Request) -> Result
             )
         } else {
             let (definition, lock) = definition_lock(rows)?
-                .ok_or("개정에는 원래의 고정된 관리형 정의가 필요합니다")?;
+                .ok_or("revision requires an original fixed managed definition")?;
             let owner =
-                find(rows, lock["injection_record_id"].as_str().ok_or("잠금 소유자가 없습니다")?)?;
-            let event = find(rows, lock["event_record_id"].as_str().ok_or("잠금 이벤트가 없습니다")?)?;
+                find(rows, lock["injection_record_id"].as_str().ok_or("lock owner absent")?)?;
+            let event = find(rows, lock["event_record_id"].as_str().ok_or("lock event absent")?)?;
             (
                 1,
                 ExactRef::of(owner),
@@ -147,7 +147,7 @@ pub(crate) fn build(rows: &[StoredCanonicalSource], request: &Request) -> Result
             user.source().kind() == CanonicalSourceKind::UserBoundary
                 && user.source().role() == CanonicalRole::User
                 && user.order() > approval.order(),
-            "제외에는 이 승인하에서의 실제 사용자 입력이 필요합니다",
+            "exclusion needs an actual user input under this approval",
         )?;
         exclusions.push(Exclusion { request: exclusion.clone(), user_input: ExactRef::of(user) });
     }
@@ -159,7 +159,7 @@ pub(crate) fn build(rows: &[StoredCanonicalSource], request: &Request) -> Result
     {
         require(
             context.unresolved(id)?.is_none(),
-            "정의 개정으로 미확정 검증을 숨길 수 없습니다",
+            "unresolved verification cannot be hidden by a definition revision",
         )?;
     }
     let mut required = required;
@@ -191,7 +191,7 @@ fn validate_change(
     validate_definition(&request.definition)?;
     require(
         nonblank(&request.scope_reason),
-        "개정에는 범위가 변경되지 않았다는 명시적 검토가 필요합니다",
+        "revision requires an explicit unchanged-scope review",
     )?;
     let active = request.definition.checks.iter().map(|c| c.id.as_str()).collect::<BTreeSet<_>>();
     let original = required.iter().map(|c| c.id.as_str()).collect::<BTreeSet<_>>();
@@ -201,7 +201,7 @@ fn validate_change(
             && request.changes.iter().map(|c| c.check_id.as_str()).collect::<BTreeSet<_>>()
                 == inventory
             && request.changes.iter().all(|c| nonblank(&c.reason)),
-        "보존·변경·추가·제외된 모든 요구사항을 각각 정확히 한 번 검토하세요",
+        "review every retained, changed, added and excluded requirement exactly once",
     )?;
     let mut keys = BTreeSet::new();
     let whole = request
@@ -217,7 +217,7 @@ fn validate_change(
                 && nonblank(&exclusion.user_input_record_id)
                 && nonblank(&exclusion.reason)
                 && nonblank(&exclusion.limitation),
-            "올바르지 않거나 중복된 제외",
+            "invalid or duplicate exclusion",
         )?;
         if let Some(selector) = &exclusion.selector {
             let inherited = prior_exclusions.iter().any(|e| e.request == *exclusion);
@@ -227,38 +227,38 @@ fn validate_change(
                     && !selector.chars().any(char::is_control)
                     && (active.contains(exclusion.check_id.as_str())
                         || (inherited && whole.contains(exclusion.check_id.as_str()))),
-                "하위 검사 제외에는 정확한 selector와 활성 명령이 필요합니다. 또는 전체 제외에 포함된 변경 없는 기존 제외여야 합니다",
+                "subcheck exclusion requires an exact selector and active command, or its unchanged prior exclusion covered by a whole exclusion",
             )?;
             let old = previous.checks.iter().find(|c| c.id == exclusion.check_id);
             let new = request.definition.checks.iter().find(|c| c.id == exclusion.check_id);
             require(
                 inherited || old.zip(new).is_some_and(|(a, b)| a.command != b.command),
-                "새 하위 검사 제외에는 해당 집계 명령의 개정과 실행이 필요합니다",
+                "a new subcheck exclusion must revise and execute its aggregate command",
             )?;
         } else {
             require(
                 !active.contains(exclusion.check_id.as_str()),
-                "전체 제외된 검사는 실행하거나 채택하면 안 됩니다",
+                "whole exclusion must not execute or adopt its check",
             )?;
         }
     }
     require(
         original.difference(&active).all(|id| whole.contains(id)),
-        "요구사항을 알리지 않고 없앨 수 없습니다",
+        "requirements cannot silently disappear",
     )?;
     require(
         prior_exclusions.iter().all(|e| request.exclusions.contains(&e.request)),
-        "좁은 범위의 개정으로 기존 사용자 제외를 철회할 수 없습니다",
+        "a narrow revision cannot withdraw existing user exclusions",
     )?;
     for check in &request.definition.checks {
         if let Some(old) = required.iter().find(|c| c.id == check.id) {
             require(
                 old.acceptance == check.acceptance,
-                "수용 조건이 바뀌면 전체 계획 수립 및 사용자 승인이 필요합니다",
+                "changed acceptance conditions remain unperformed work for reporting and a separately started, approved cycle",
             )?;
             require(
                 !old.environment_sensitive || check.environment_sensitive,
-                "좁은 범위의 개정으로 외부 상태 검사를 재사용 가능하게 만들 수 없습니다",
+                "a narrow revision cannot make an external-state check reusable",
             )?;
         }
     }
@@ -266,7 +266,7 @@ fn validate_change(
         *previous != request.definition
             || prior_exclusions.iter().map(|e| &e.request).collect::<Vec<_>>()
                 != request.exclusions.iter().collect::<Vec<_>>(),
-        "정의가 변경되지 않았다면 개정 없이 새 시도를 사용하세요",
+        "unchanged definitions use a fresh attempt without a revision",
     )
 }
 
@@ -278,20 +278,20 @@ pub(super) fn validate_selection(work: &Work, rows: &[StoredCanonicalSource]) ->
         (Some(id), Some((reference, revision))) => {
             require(
                 *id == reference.source.record_id && managed.definition == revision.definition,
-                "요청은 최신 저장 개정과 그 정확한 정의를 사용해야 합니다",
+                "request must use the latest stored revision and its exact definition",
             )?;
             if let Some(binding) = &work.binding {
                 let transition =
                     stage_transition::decode(reference.source.resolve(rows)?.source())?;
                 require(
                     binding.attempt >= transition.next_attempt,
-                    "개정으로 기존 시도를 변경할 수 없습니다",
+                    "revision cannot change an existing attempt",
                 )?;
             }
             Ok(())
         }
         _ => Err(
-            "관리형 v3에는 저장된 개정이 필요합니다. 형식 변경으로 정의 잠금을 해제할 수 없습니다"
+            "managed v3 requires the stored revision; a format change cannot unlock a definition"
                 .into(),
         ),
     }
@@ -305,14 +305,14 @@ pub(in crate::services::selective_verification) fn resolve(
         return Ok(None);
     };
     let row = find(rows, id)?;
-    require(stage_transition::is_record(row), "정의 개정이 전환이 아닙니다")?;
+    require(stage_transition::is_record(row), "definition revision is not a transition")?;
     let context = ValidationContext::new(rows);
     let transition = context.transition(row)?;
     let revision =
-        transition.verification_revision.as_ref().ok_or("전환에 정의 개정이 없습니다")?;
+        transition.verification_revision.as_ref().ok_or("transition has no definition revision")?;
     require(
         work.managed.as_ref().is_some_and(|m| m.definition == revision.definition),
-        "개정 정의가 다릅니다",
+        "revision definition differs",
     )?;
     Ok(Some((Reference { number: revision.number, source: ExactRef::of(row) }, revision.clone())))
 }
@@ -328,13 +328,13 @@ pub fn reference(
         return Ok(None);
     };
     let row = find(rows, id)?;
-    require(stage_transition::is_record(row), "정의 개정이 전환이 아닙니다")?;
+    require(stage_transition::is_record(row), "definition revision is not a transition")?;
     let transition = context.transition(row)?;
     let revision =
-        transition.verification_revision.as_ref().ok_or("전환에 정의 개정이 없습니다")?;
+        transition.verification_revision.as_ref().ok_or("transition has no definition revision")?;
     require(
         work.managed.as_ref().is_some_and(|m| m.definition == revision.definition),
-        "개정 정의가 다릅니다",
+        "revision definition differs",
     )?;
     Ok(Some(Reference { number: revision.number, source: ExactRef::of(row) }))
 }
@@ -359,12 +359,12 @@ pub(in crate::services::selective_verification) fn validate_continuity(
         .checks
         .iter()
         .find(|c| c.id == check.id)
-        .ok_or("원래 정의가 없습니다")?;
+        .ok_or("original definition absent")?;
     for row in rows.iter().filter(|r| r.order().get() > after && stage_transition::is_record(r)) {
         if let Some(revision) = &context.transition(row)?.verification_revision {
             require(
                 revision.definition.checks.iter().find(|c| c.id == check.id) == Some(before),
-                "중간에 발생한 정의 변경 또는 제외는 A-B-A를 포함하여 이전 PASS를 무효화합니다",
+                "intervening definition change or exclusion invalidates old PASS, including A-B-A",
             )?;
         }
     }

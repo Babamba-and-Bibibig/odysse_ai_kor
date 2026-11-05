@@ -109,7 +109,7 @@ fn read_turns(
             continue;
         };
         let Some(observation) = observations.get_mut(turn) else { continue };
-        let item = items.iter().find(|item| target_turn(item) == turn).expect("선택된 턴");
+        let item = items.iter().find(|item| target_turn(item) == turn).expect("selected turn");
         let root_turn = item.expected_parent_root_turn_id().unwrap_or(turn);
         if text(usage, "thread_id") != Some(target_thread(item))
             || text(usage, "session_id") != Some(target_session(item))
@@ -122,7 +122,7 @@ fn read_turns(
     }
     let metadata = metadata.ok_or_else(Error::source_unavailable)?;
     for item in items {
-        let observation = observations.get_mut(target_turn(item)).expect("선택된 턴");
+        let observation = observations.get_mut(target_turn(item)).expect("selected turn");
         if text(&metadata, "id") != Some(target_thread(item))
             || text(&metadata, "session_id").is_some_and(|id| id != target_session(item))
         {

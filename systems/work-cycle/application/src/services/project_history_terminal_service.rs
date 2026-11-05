@@ -243,7 +243,7 @@ fn exact_existing_prepared(
             && let Ok(expected) = build_prepared(&before, input, &input.captured_at)
             && expected.event_id() == stored.event_id()
         {
-            return exact_or_mismatch(expected, stored, "종료 준비").map(Some);
+            return exact_or_mismatch(expected, stored, "terminal preparation").map(Some);
         }
         before = before.replay_stored(stored)?.into_lifecycle();
     }
@@ -272,7 +272,7 @@ fn exact_existing_bound(
                     || prepared.frozen_final_text_sha256() != bound.message_sha256()
                 {
                     return Err(ProjectHistoryTerminalError::ExistingBoundaryMismatch(
-                        "종료 연결",
+                        "terminal binding",
                     ));
                 }
                 return Ok(Some(stored.clone()));
@@ -395,13 +395,13 @@ impl From<ProjectHistoryStoreError> for ProjectHistoryTerminalError {
 impl fmt::Display for ProjectHistoryTerminalError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Domain(error) => write!(formatter, "프로젝트 이력 종료 실패: {error}"),
-            Self::Store(error) => write!(formatter, "프로젝트 이력 저장소 실패: {error}"),
+            Self::Domain(error) => write!(formatter, "project-history terminal failed: {error}"),
+            Self::Store(error) => write!(formatter, "project-history store failed: {error}"),
             Self::ExistingBoundaryMismatch(boundary) => {
-                write!(formatter, "기존 {boundary}가 정확히 제공된 입력과 다릅니다")
+                write!(formatter, "existing {boundary} differs from exact supplied input")
             }
             Self::ExactReadbackMismatch => {
-                formatter.write_str("프로젝트 이력 종료의 정확한 재조회 불일치")
+                formatter.write_str("project-history terminal exact readback mismatch")
             }
         }
     }

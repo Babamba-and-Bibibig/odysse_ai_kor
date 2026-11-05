@@ -107,15 +107,15 @@ pub fn resolve_command(command: &Command, cycle: &str, attempt: u64, bootstrap_r
     }
     require(attempt > 0 && !cycle.is_empty()
         && cycle.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')),
-        "정식 시도 결속이 유효하지 않습니다")?;
+        "invalid canonical attempt binding")?;
     let mut resolved = command.clone();
     for (&position, binding) in &command.argument_bindings {
         require(command.args.get(position).is_some_and(String::is_empty),
-            "시도 결속에는 명시적으로 비어 있는 전체 argv 슬롯이 필요합니다")?;
+            "attempt bindings require an explicitly empty whole argv slot")?;
         resolved.args[position] = match binding {
             AttemptArgument::AttemptId => format!("{cycle}-stage8-attempt{attempt}"),
             AttemptArgument::RuntimeDirectory { path } => {
-                require(plain_runtime_suffix(path), "시도 runtime의 상대 하위 경로가 유효하지 않습니다")?;
+                require(plain_runtime_suffix(path), "invalid attempt runtime suffix")?;
                 format!("{bootstrap_root}/.xavi/validation/{cycle}/stage8-attempt{attempt}/runtime/{path}")
             }
         };
@@ -242,7 +242,7 @@ pub fn capture_request(text: &str, snapshot: Snapshot) -> Result<String> {
     require(
         ids.len() == request.selections.len()
             && ids == request.definition.checks.iter().map(|c| &c.id).collect(),
-        "selections에는 모든 필수 검사가 정확히 한 번씩 있어야 합니다",
+        "selections must contain every required check exactly once",
     )?;
     let checks = request
         .definition
@@ -300,28 +300,28 @@ fn validate_request_version(text: &str, request: &Request) -> Result<()> {
         REQUEST_SCHEMA => raw.get("definition_revision").is_none(),
         REVISION_REQUEST_SCHEMA => request.definition_revision.as_deref().is_some_and(nonblank),
         _ => false,
-    }, "새 v2 요청 또는 저장된 definition_revision ID를 포함한 v3 요청을 제출하세요")
+    }, "submit a fresh v2 request, or v3 with a stored definition_revision ID")
 }
 
 /// Validates declarations without inferring semantic dependencies from code.
 pub fn validate_definition(definition: &Definition) -> Result<()> {
     require(
         matches!(definition.version, 1 | 2) && !definition.checks.is_empty(),
-        "잘못된 검증 정의입니다",
+        "invalid verification definition",
     )?;
     require(
         definition.frozen.keys().map(String::as_str).collect::<BTreeSet<_>>()
             == BTreeSet::from(["binary", "envelope", "source"]),
-        "전체 입력 고정에는 source/envelope/binary가 필요합니다",
+        "whole freeze requires source/envelope/binary",
     )?;
     let validate_dependencies = |dependencies: &[Dependency]| -> Result<()> {
-        require(!dependencies.is_empty(), "입력 정의는 비어 있으면 안 됩니다")?;
+        require(!dependencies.is_empty(), "input definition must not be empty")?;
         let mut ids = BTreeSet::new();
         for dependency in dependencies {
             let mut validate = || -> Result<()> {
                 require(
                     nonblank(&dependency.id) && ids.insert(&dependency.id),
-                    "의존성 ID가 중복됐거나 비어 있습니다",
+                    "duplicate or empty dependency ID",
                 )?;
                 let path = match &dependency.source {
                     InputSource::File { path, .. } | InputSource::Tree { path, .. } => path,
@@ -332,12 +332,12 @@ pub fn validate_definition(definition: &Definition) -> Result<()> {
                                 && begin != end
                                 && !begin.contains(['\r', '\n'])
                                 && !end.contains(['\r', '\n']),
-                            "구간 구분선은 서로 다른 정확한 줄이어야 합니다",
+                            "section delimiters must be distinct exact lines",
                         )?;
                         path
                     }
                 };
-                require(nonblank(path), "의존성 경로가 비어 있습니다")?;
+                require(nonblank(path), "dependency path is empty")?;
                 Ok(())
             };
             validate().map_err(|error| {
@@ -346,36 +346,36 @@ pub fn validate_definition(definition: &Definition) -> Result<()> {
                     InputSource::Section { path, .. } => ("section", path),
                     InputSource::Tree { path, .. } => ("tree", path),
                 };
-                format!("의존성 {:?} {kind}.path {path:?}: {error}", dependency.id)
+                format!("dependency {:?} {kind}.path {path:?}: {error}", dependency.id)
             })?;
         }
         Ok(())
     };
     for (group, dependencies) in &definition.frozen {
         validate_dependencies(dependencies)
-            .map_err(|error| format!("검증 frozen {group:?}: {error}"))?;
+            .map_err(|error| format!("verification frozen {group:?}: {error}"))?;
     }
     require(
         definition.frozen["source"]
             .iter()
             .any(|d| matches!(&d.source, InputSource::Tree { path, .. } if path == ".")),
-        "source 고정에는 출력 제외를 명시한 전체 ProjectRoot 트리가 포함돼야 합니다",
+        "source freeze must include the complete ProjectRoot tree with explicit output exclusions",
     )?;
     let mut ids = BTreeSet::new();
     for check in &definition.checks {
         let mut validate = || -> Result<()> {
             require(
                 definition.version == 2 || check.command.argument_bindings.is_empty(),
-                "시도 argv 결속에는 definition version 2가 필요합니다",
+                "attempt argv bindings require definition version 2",
             )?;
             for (&position, binding) in &check.command.argument_bindings {
                 require(
                     check.command.args.get(position).is_some_and(String::is_empty),
-                    "시도 결속에는 명시적으로 비어 있는 전체 argv 슬롯이 필요합니다",
+                    "attempt bindings require an explicitly empty whole argv slot",
                 )
                 .map_err(|error| format!("command.argument_bindings[{position}]: {error}"))?;
                 if let AttemptArgument::RuntimeDirectory { path } = binding {
-                    require(plain_runtime_suffix(path), "시도 runtime의 상대 하위 경로가 유효하지 않습니다").map_err(
+                    require(plain_runtime_suffix(path), "invalid attempt runtime suffix").map_err(
                         |error| {
                             format!("command.argument_bindings[{position}].path {path:?}: {error}")
                         },
@@ -389,15 +389,15 @@ pub fn validate_definition(definition: &Definition) -> Result<()> {
                     && !check.id.chars().any(char::is_control)
                     && ids.insert(&check.id)
                     && nonblank(&check.acceptance),
-                "필수 검사 ID 또는 수용 조건이 잘못됐습니다",
+                "invalid required check ID or acceptance",
             )?;
             validate_dependencies(&check.dependencies)?;
-            require(nonblank(&check.command.program), "리터럴 명령/환경이 잘못됐습니다")
+            require(nonblank(&check.command.program), "invalid literal command/environment")
                 .map_err(|error| format!("command.program {:?}: {error}", check.command.program))?;
-            require(nonblank(&check.command.cwd), "리터럴 명령/환경이 잘못됐습니다")
+            require(nonblank(&check.command.cwd), "invalid literal command/environment")
                 .map_err(|error| format!("command.cwd {:?}: {error}", check.command.cwd))?;
             for (position, arg) in check.command.args.iter().enumerate() {
-                require(!arg.contains('\0'), "리터럴 명령/환경이 잘못됐습니다")
+                require(!arg.contains('\0'), "invalid literal command/environment")
                     .map_err(|error| format!("command.args[{position}]: {error}"))?;
             }
             require(
@@ -406,12 +406,12 @@ pub fn validate_definition(definition: &Definition) -> Result<()> {
                     .environment
                     .iter()
                     .all(|(k, v)| nonblank(k) && !k.contains('=') && !v.contains('\0')),
-                "리터럴 명령/환경이 잘못됐습니다",
+                "invalid literal command/environment",
             )
             .map_err(|error| format!("command.environment: {error}"))?;
             Ok(())
         };
-        validate().map_err(|error| format!("검증 검사 {:?}: {error}", check.id))?;
+        validate().map_err(|error| format!("verification check {:?}: {error}", check.id))?;
     }
     Ok(())
 }
@@ -424,12 +424,12 @@ pub fn validate_snapshot(definition: &Definition, snapshot: &Snapshot) -> Result
             && snapshot.frozen.len() == 3
             && snapshot.frozen.iter().map(|i| i.key.as_str()).collect::<BTreeSet<_>>()
                 == BTreeSet::from(["source", "envelope", "binary"]),
-        "전체 입력 스냅샷이 잘못됐습니다",
+        "invalid whole input snapshot",
     )?;
     require(
         snapshot.checks.keys().collect::<BTreeSet<_>>()
             == definition.checks.iter().map(|c| &c.id).collect(),
-        "스냅샷의 필수 검사 목록이 다릅니다",
+        "snapshot required check inventory differs",
     )?;
     for check in &definition.checks {
         let inputs = &snapshot.checks[&check.id];
@@ -442,7 +442,7 @@ pub fn validate_snapshot(definition: &Definition, snapshot: &Snapshot) -> Result
         require(
             inputs_valid(inputs)
                 && inputs.iter().map(|i| i.key.clone()).collect::<BTreeSet<_>>() == expected,
-            "스냅샷의 의존성 목록이 다릅니다",
+            "snapshot dependency inventory differs",
         )?;
     }
     Ok(())
@@ -450,15 +450,15 @@ pub fn validate_snapshot(definition: &Definition, snapshot: &Snapshot) -> Result
 
 pub(super) fn validate_plan(work: &Work) -> Result<()> {
     let v2 = matches!(work.schema.as_str(), REQUEST_SCHEMA | PLAN_SCHEMA | REVISION_REQUEST_SCHEMA | REVISION_PLAN_SCHEMA);
-    require(v2 == work.managed.is_some(), "v1/v2 입력 계약과 캡처된 자료가 다릅니다")?;
+    require(v2 == work.managed.is_some(), "v1/v2 input contract and captured data differ")?;
     let Some(managed) = &work.managed else { return Ok(()) };
     require(matches!(work.schema.as_str(), REVISION_REQUEST_SCHEMA | REVISION_PLAN_SCHEMA)
-        == managed.definition_revision.is_some(), "개정 참조에는 v3 계획 계약이 필요합니다")?;
+        == managed.definition_revision.is_some(), "revision reference requires the v3 plan contract")?;
     validate_snapshot(&managed.definition, &managed.snapshot)?;
     require(
         same_inputs(&work.frozen_inputs, &managed.snapshot.frozen)
             && work.checks.len() == managed.definition.checks.len(),
-        "관리형 계획이 캡처된 입력과 다릅니다",
+        "managed plan differs from captured input",
     )?;
     for check in &work.checks {
         let d = managed
@@ -466,12 +466,12 @@ pub(super) fn validate_plan(work: &Work) -> Result<()> {
             .checks
             .iter()
             .find(|d| d.id == check.id)
-            .ok_or("알 수 없는 관리형 검사입니다")?;
+            .ok_or("unknown managed check")?;
         require(
             check.acceptance == d.acceptance
                 && check.environment_sensitive == d.environment_sensitive
                 && same_inputs(&check.inputs, &managed.snapshot.checks[&check.id]),
-            "관리형 검사가 캡처된 정의와 다릅니다",
+            "managed check differs from captured definition",
         )?;
     }
     require(
@@ -479,7 +479,7 @@ pub(super) fn validate_plan(work: &Work) -> Result<()> {
             .rerun_requests
             .keys()
             .all(|id| work.checks.iter().any(|c| &c.id == id && c.action == Action::Execute)),
-        "재실행 요청이 실행 대상으로 선택된 검사를 가리키지 않습니다",
+        "rerun request targets no executed check",
     )
 }
 
@@ -501,16 +501,16 @@ pub fn definition(injection: &CompleteDelegatedInjection) -> Result<Option<Defin
 
 /// Rechecks a current program observation before or after a command.
 pub fn matches_snapshot(injection: &CompleteDelegatedInjection, current: &Snapshot) -> Result<()> {
-    let work = plan(injection)?.ok_or("관리형 계획이 없습니다")?;
+    let work = plan(injection)?.ok_or("managed plan missing")?;
     matches_snapshot_with_plan(&work, current)
 }
 
 fn matches_snapshot_with_plan(work: &Work, current: &Snapshot) -> Result<()> {
-    let managed = work.managed.as_ref().ok_or("관리형 계획이 없습니다")?;
+    let managed = work.managed.as_ref().ok_or("managed plan missing")?;
     validate_snapshot(&managed.definition, current)?;
     require(
         managed.snapshot == *current,
-        "전체 입력 또는 검사 입력이 바뀌었습니다; 새로 검증된 시도를 사용하세요",
+        "whole or check inputs changed; use a fresh verified attempt",
     )
 }
 
@@ -527,7 +527,7 @@ fn matches_snapshot_in_context(
     current: &Snapshot,
     context: &ValidationContext<'_>,
 ) -> Result<()> {
-    let work = context.plan(injection)?.ok_or("관리형 계획이 없습니다")?;
+    let work = context.plan(injection)?.ok_or("managed plan missing")?;
     matches_snapshot_with_plan(&work, current)
 }
 
@@ -595,7 +595,7 @@ fn no_later_execution_failure(
             let owner = records
                 .iter()
                 .find(|r| r.source().record_id() == receipt.injection_record_id)
-                .ok_or("이후 실행의 소유자가 없습니다")?;
+                .ok_or("later execution owner absent")?;
             let instruction = context.instruction(owner)
                 .map_err(|e| e.to_string())?;
             require(
@@ -604,7 +604,7 @@ fn no_later_execution_failure(
                     && after
                         .as_ref()
                         .is_some_and(|snapshot| matches_snapshot_in_context(&instruction, snapshot, &context).is_ok()),
-                "이후 실제 실행이 실패했거나 유효한 고정 입력이 없습니다; 이전 PASS로 이를 가릴 수 없습니다",
+                "later actual execution failed or lacks valid frozen inputs; an older PASS cannot hide it",
             )?;
         }
     }
@@ -621,7 +621,7 @@ fn definition_lock(records: &[StoredCanonicalSource]) -> Result<Option<(Definiti
     {
         let injection = context.instruction(record)
             .map_err(|e| e.to_string())?;
-        if injection.approval_evidence_record_id() != approval.source().record_id() {
+        if injection.approval_evidence_record_id() != Some(approval.source().record_id()) {
             continue;
         }
         let Some(work) = context.plan(&injection)? else { continue };
@@ -656,19 +656,19 @@ pub(super) fn validate_selection(work: &Work, records: &[StoredCanonicalSource])
     let Some(managed) = &work.managed else {
         return require(
             !selected(records),
-            "이 싸이클은 관리형 검증을 선택했습니다; 기존 입력으로 해제할 수 없습니다",
+            "this cycle selected managed verification; a legacy input cannot disable it",
         );
     };
     revision::validate_selection(work, records)?;
     if managed.definition_revision.is_none() && let Some((previous, locked_by)) = definition_lock(records)? {
         require(previous == managed.definition, &format!(
-            "의존성/명령 정의가 다음 근거로 고정되었습니다: {locked_by}; 준비 정정 또는 결속된 새 시도를 위해 이를 보존하세요; 좁은 범위의 변경에는 검토된 verification_revision 전환과 새 v3 시도가 필요합니다; 새로운 목표·아키텍처·수용 조건에는 Stage 2와 새 Stage 3 사용자 승인이 필요합니다"
+            "dependency/command definition is fixed by {locked_by}; preserve it for preparation correction or a bound new attempt; a narrow change requires a reviewed verification_revision transition and fresh v3 attempt; new goals, architecture or acceptance require Stage 2 and fresh Stage 3 user approval"
         ))?;
     }
     for check in &work.checks {
         if let Some(run) = execution::unresolved(records, &check.id)? {
             return Err(format!(
-                "검사 {}에 미확정 실행 {run}이 있습니다; 채택하거나 재실행하지 말고 조사하세요",
+                "check {} has unresolved execution {run}; inspect it instead of adopting or rerunning",
                 check.id
             ));
         }
@@ -677,7 +677,7 @@ pub(super) fn validate_selection(work: &Work, records: &[StoredCanonicalSource])
             let injection = return_injection(records, origin)?;
             require(
                 context.plan(&injection)?.is_some_and(|work| work.managed.is_some()),
-                "캡처된 정의가 없는 과거 해시는 v2 PASS로 인증할 수 없습니다",
+                "historical hashes without captured definitions cannot be certified as v2 PASS",
             )?;
             let matrix = context.matrix(&injection, origin.source().payload())?;
             execution::validate_matrix_receipts(&injection, &matrix, records)?;
@@ -692,7 +692,7 @@ pub(super) fn validate_selection(work: &Work, records: &[StoredCanonicalSource])
             require(
                 request.source().kind() == CanonicalSourceKind::UserBoundary
                     && request.source().role() == CanonicalRole::User,
-                "명시적 재실행은 루트가 해석한 실제 사용자 요청을 참조해야 합니다",
+                "explicit rerun must reference an actual user request interpreted by the root",
             )?;
             for prior in records.iter().filter(|r| execution::is_record(r)) {
                 let receipt = context.receipt(prior)?;
@@ -704,7 +704,7 @@ pub(super) fn validate_selection(work: &Work, records: &[StoredCanonicalSource])
                 let owner = records
                     .iter()
                     .find(|r| r.source().record_id() == receipt.injection_record_id)
-                    .ok_or("실행 소유자가 없습니다")?;
+                    .ok_or("run owner missing")?;
                 let prior_injection = context.instruction(owner)
                     .map_err(|e| e.to_string())?;
                 if let Some(previous) = context.plan(&prior_injection)?
@@ -714,7 +714,7 @@ pub(super) fn validate_selection(work: &Work, records: &[StoredCanonicalSource])
                             || context.status(&receipt.run_id)?.is_some_and(|run| {
                                 matches!(run.event, execution::Event::NotStarted { .. })
                             }),
-                        "이 검사의 명시적 재실행 요청은 이미 소비됐습니다",
+                        "this explicit rerun request was already consumed for the check",
                     )?;
                 }
             }
@@ -723,7 +723,7 @@ pub(super) fn validate_selection(work: &Work, records: &[StoredCanonicalSource])
             require(
                 forced.is_some_and(|r| r.order > origin.order),
                 &format!(
-                    "검사 {}에 이미 재사용 가능한 PASS {}가 있습니다; 검토/채택하거나 새 명시적 사용자 재실행 요청을 참조하세요",
+                    "check {} already has reusable PASS {}; review/adopt it or reference a new explicit user rerun request",
                     check.id, origin.record_id
                 ),
             )?;
@@ -748,13 +748,13 @@ pub(super) fn allow_start_with_review(
     review_inputs: bool,
 ) -> Result<()> {
     let context = ValidationContext::new(records);
-    let work = context.plan(injection)?.ok_or("관리형 지시가 없습니다")?;
-    require(work.managed.is_some(), "관리형 실행에는 v2/v3가 필요합니다")?;
+    let work = context.plan(injection)?.ok_or("managed instruction absent")?;
+    require(work.managed.is_some(), "managed execution requires v2/v3")?;
     let position = work
         .execution_order
         .iter()
         .position(|id| id == check_id)
-        .ok_or("검사가 실행 대상으로 선택되지 않았습니다")?;
+        .ok_or("check is not selected for execution")?;
     // Previously completed checks have already consumed their one-shot rerun references.
     // Revalidate only the proposed start, retaining the complete required inventory.
     let mut pending = (*work).clone();
@@ -771,13 +771,13 @@ pub(super) fn allow_start_with_review(
     super::validate_selection(&pending, records)?;
     for id in &work.execution_order[..position] {
         let previous = context.status(&execution::run_id(injection, id))?
-            .ok_or("이전 필수 검사가 실행되지 않았습니다")?;
+            .ok_or("previous required check has not executed")?;
         let execution::Event::Finished {
             exit_code: Some(0), after: Some(after), error: None, ..
         } = &previous.event
         else {
             return Err(
-                "이전 검사 실패, 미실행 또는 미확정 상태입니다; 다음 검사를 시작하지 마세요"
+                "previous check failed, did not run, or is unresolved; do not start the next check"
                     .into(),
             );
         };
@@ -789,7 +789,7 @@ pub(super) fn allow_start_with_review(
 /// Compact review material; no historical instruction bodies are copied into a fresh request.
 pub fn review(text: &str, records: &[StoredCanonicalSource]) -> Result<Value> {
     let _context = ValidationContext::new(records);
-    let work = decode(text)?.ok_or("관리형 캡처 요청이 없습니다")?;
+    let work = decode(text)?.ok_or("managed captured request missing")?;
     let preflight = super::preflight(text, records);
     let locked_by = definition_lock(records)?.map(|(_, evidence)| evidence);
     let mut checks = Vec::new();
@@ -805,7 +805,7 @@ pub fn review(text: &str, records: &[StoredCanonicalSource]) -> Result<Value> {
             json!({"reference":reference,"coverage":revision::coverage(&revision)})),
         "dispatch_preflight":{"valid":preflight.is_ok(),"error":preflight.err()},
         "definition_locked_by":locked_by,"execution_authorized":false,
-        "preparation":"읽기 전용 입력 캡처와 dispatch 사전 검사입니다; 제품 준비·예약·호스트 권한 부여·실행은 수행하지 않았습니다. dispatch에서 현재 상태를 다시 확인하세요."}))
+        "preparation":"Read-only input capture and dispatch preflight; no product preparation, reservation, host permission, or execution was performed. Recheck current state at dispatch."}))
 }
 
 /// Serializes measured execution facts; callers provide only coverage and limitations prose.
@@ -816,9 +816,9 @@ pub fn result(
     limitations: &str,
 ) -> Result<String> {
     let context = ValidationContext::new(records);
-    require(nonblank(scope) && nonblank(limitations), "범위와 한계가 필요합니다")?;
-    let work = context.plan(injection)?.ok_or("관리형 계획이 없습니다")?;
-    require(work.managed.is_some(), "결과 조립기에는 관리형 검증이 필요합니다")?;
+    require(nonblank(scope) && nonblank(limitations), "coverage and limitations are required")?;
+    let work = context.plan(injection)?.ok_or("managed plan absent")?;
+    require(work.managed.is_some(), "result builder requires managed verification")?;
     let mut rows = String::new();
     let mut revised_rows = Vec::new();
     let mut checks = Vec::new();
@@ -834,7 +834,7 @@ pub fn result(
             (Action::Adopt { source }, None) => (
                 "PASS",
                 json!({"kind":"adopted","source":source}),
-                format!("채택됨 {}", source.record_id),
+                format!("Adopted {}", source.record_id),
             ),
             (
                 Action::Execute,
@@ -848,23 +848,23 @@ pub fn result(
             ) => {
                 require(
                     error.is_none() || *exit_code != Some(0),
-                    "정상 종료에 완전한 관측이 없습니다; 보존된 영수증을 조사하세요",
+                    "successful exit lacks complete observations; inspect its preserved receipt",
                 )?;
-                matches_snapshot_in_context(injection, after.as_ref().ok_or("최종 입력이 없습니다")?, &context)?;
+                matches_snapshot_in_context(injection, after.as_ref().ok_or("final inputs are absent")?, &context)?;
                 executed.push(check.id.clone());
                 artifacts.extend(outputs.iter().cloned());
                 (
                     if *exit_code == Some(0) { "PASS" } else { "FAIL" },
                     json!({"kind":"executed"}),
-                    format!("프로세스 종료: {exit_code:?}"),
+                    format!("Process exit: {exit_code:?}"),
                 )
             }
             (_, Some(execution::Receipt { event: execution::Event::NotStarted { error }, .. })) => {
-                ("UNRUN", json!({"kind":"unrun"}), format!("프로세스 생성이 이루어지지 않았습니다: {error}"))
+                ("UNRUN", json!({"kind":"unrun"}), format!("Spawn did not occur: {error}"))
             }
-            (_, None) => ("UNRUN", json!({"kind":"unrun"}), "실행을 시작하지 않았습니다".into()),
+            (_, None) => ("UNRUN", json!({"kind":"unrun"}), "No execution was started".into()),
             _ => return Err(
-                "실행이 미확정이거나 지시와 다릅니다; 원래 실행을 조사하세요"
+                "execution is unresolved or differs from its instruction; inspect the original run"
                     .into(),
             ),
         };
@@ -890,9 +890,9 @@ pub fn result(
         "frozen_before":work.frozen_inputs,"frozen_after":work.frozen_inputs,"executed":executed}});
     let payload = if let Some((reference, revision)) = revision::resolve(&work, records)? {
         for excluded in revision.exclusions.iter().filter(|e| e.request.selector.is_none()) {
-            let requirement = revision.required.iter().find(|c| c.id == excluded.request.check_id).ok_or("제외된 요구사항이 없습니다")?;
+            let requirement = revision.required.iter().find(|c| c.id == excluded.request.check_id).ok_or("excluded requirement absent")?;
             details["checks"].as_array_mut().unwrap().push(json!({"id":requirement.id,"name":requirement.acceptance,
-                "method":"명시적 사용자 입력으로 제외됨; 실행하지 않음", "actual_result":excluded.request.limitation,
+                "method":"Excluded by explicit user input; no execution", "actual_result":excluded.request.limitation,
                 "basis":{"kind":"unrun"},"observation_error":null}));
             revised_rows.push(json!({"check_id":requirement.id,"state":"UNRUN","basis":{"kind":"unrun"}}));
         }

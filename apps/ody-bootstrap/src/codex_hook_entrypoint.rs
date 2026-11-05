@@ -85,9 +85,9 @@ fn current_hook_executable() -> EntryResult<PathBuf> {
 
 use ody_application::services::close_lifecycle_service::is_user_termination_prompt;
 
-pub(crate) const FORMAL_CYCLE_START_MARKER: &str = "작업_시작)";
-pub(crate) const FORMAL_CYCLE_PLAN_DECISION_MARKER: &str = "작업_계속)";
-pub(crate) const FORMAL_CYCLE_RECOVERY_MARKER: &str = "작업_복구)";
+pub(crate) const FORMAL_CYCLE_START_MARKER: &str = "1작업싸이클 시작)";
+pub(crate) const FORMAL_CYCLE_PLAN_DECISION_MARKER: &str = "1작업싸이클 계속)";
+pub(crate) const FORMAL_CYCLE_RECOVERY_MARKER: &str = "1작업싸이클 복구)";
 pub(crate) const FORMAL_CYCLE_END_MARKER: &str =
     ody_application::services::close_lifecycle_service::EXACT_USER_TERMINATION_MARKER;
 
@@ -95,6 +95,7 @@ mod activity_trace;
 mod stage_notice;
 mod read_phase;
 mod local_tool_notice;
+mod document_sources;
 use read_phase::HookReadPhase;
 pub(crate) mod clarification;
 mod delegation_cleanup;
@@ -107,6 +108,7 @@ pub(crate) mod project_documents;
 mod recover_returns;
 mod retained_returns;
 mod terminal;
+mod operational_failure;
 mod termination;
 mod user_continuation;
 mod root_turn_recovery;
@@ -168,7 +170,7 @@ fn bash_command_target(arguments: &[String], executable: &str) -> BashCommandTar
         return BashCommandTarget::OtherOdy;
     }
     match arguments.get(2).map(String::as_str) {
-        Some("transition") if !arguments.iter().any(|arg| arg == "--input-json") => {
+        Some("transition" | "partial-report") if !arguments.iter().any(|arg| arg == "--input-json") => {
             BashCommandTarget::PublicReadOnly
         }
         Some("status" | "context" | "verify" | "summary" | "prompt") => {
@@ -188,6 +190,7 @@ fn bash_command_target(arguments: &[String], executable: &str) -> BashCommandTar
             | "delegation-recovery"
             | "recovery"
             | "transition"
+            | "partial-report"
             | "report-close"
             | "stage9-close"
             | "report-presentation"
@@ -224,7 +227,7 @@ fn case4_bash_pre_guard_for_arguments(arguments: &[String], executable: &str) ->
     match bash_command_target(arguments, executable) {
         BashCommandTarget::ProtectedMutation | BashCommandTarget::InternalHook => {
             Case4BashPreGuard::Deny(
-                "Ody protected/internal hook commands cannot be invoked directly through Bash"
+                "Ody 보호/내부 훅 명령은 Bash를 통해 직접 호출할 수 없습니다"
                     .to_owned(),
             )
         }
@@ -232,7 +235,7 @@ fn case4_bash_pre_guard_for_arguments(arguments: &[String], executable: &str) ->
             if arguments.get(2).is_some_and(|command| command == "create") =>
         {
             Case4BashPreGuard::Deny(
-                "Ody cycle creation is owned only by the formal Start hook".to_owned(),
+                "Ody 작업 사이클 생성은 정식 Start 훅만 담당합니다".to_owned(),
             )
         }
         BashCommandTarget::PublicMutation => Case4BashPreGuard::BoundMutation,
@@ -275,7 +278,7 @@ fn parse_single_shell_command(command: &str) -> EntryResult<Vec<String>> {
         if character == '\0' || (quote == ShellQuote::Unquoted && matches!(character, '\n' | '\r'))
         {
             return Err(
-                "Bash admission requires a NUL-free command without unquoted line boundaries"
+                "Bash 실행 허용에는 NUL이 없고 따옴표 밖에 줄 경계가 없는 명령이 필요합니다"
                     .into(),
             );
         }
@@ -291,14 +294,14 @@ fn parse_single_shell_command(command: &str) -> EntryResult<Vec<String>> {
                 '"' => quote = ShellQuote::Unquoted,
                 '$' | '`' => {
                     return Err(
-                        "Bash admission rejects expansion inside double-quoted arguments".into()
+                        "Bash 실행 허용 시 큰따옴표로 묶인 인수 안의 확장은 거부합니다".into()
                     );
                 }
                 '\\' => {
                     let escaped =
-                        characters.next().ok_or("Bash admission rejects a trailing escape")?;
+                        characters.next().ok_or("Bash 실행 허용 시 끝에 남은 이스케이프는 거부합니다")?;
                     if matches!(escaped, '\0' | '\n' | '\r') {
-                        return Err("Bash admission rejects escaped line boundaries".into());
+                        return Err("Bash 실행 허용 시 이스케이프된 줄 경계는 거부합니다".into());
                     }
                     if matches!(escaped, '"' | '\\') {
                         argument.push(escaped);
@@ -326,16 +329,16 @@ fn parse_single_shell_command(command: &str) -> EntryResult<Vec<String>> {
                 }
                 '\\' => {
                     let escaped =
-                        characters.next().ok_or("Bash admission rejects a trailing escape")?;
+                        characters.next().ok_or("Bash 실행 허용 시 끝에 남은 이스케이프는 거부합니다")?;
                     if matches!(escaped, '\0' | '\n' | '\r') {
-                        return Err("Bash admission rejects escaped line boundaries".into());
+                        return Err("Bash 실행 허용 시 이스케이프된 줄 경계는 거부합니다".into());
                     }
                     argument.push(escaped);
                     started = true;
                 }
                 ';' | '|' | '&' | '<' | '>' | '(' | ')' | '$' | '`' | '*' | '?' | '[' | ']'
                 | '{' | '}' | '~' | '#' | '!' => {
-                    return Err("Bash admission rejects shell operators or expansion syntax".into());
+                    return Err("Bash 실행 허용 시 셸 연산자나 확장 구문은 거부합니다".into());
                 }
                 _ => {
                     argument.push(character);
@@ -345,26 +348,26 @@ fn parse_single_shell_command(command: &str) -> EntryResult<Vec<String>> {
         }
     }
     if quote != ShellQuote::Unquoted {
-        return Err("Bash admission rejects an unterminated quoted argument".into());
+        return Err("Bash 실행 허용 시 따옴표가 닫히지 않은 인수는 거부합니다".into());
     }
     if started {
         arguments.push(argument);
     }
     if arguments.is_empty() {
-        return Err("Bash admission requires one nonblank command".into());
+        return Err("Bash 실행 허용에는 공백만으로 이루어지지 않은 명령 하나가 필요합니다".into());
     }
     Ok(arguments)
 }
 
 fn encode_single_shell_command(arguments: &[String]) -> EntryResult<String> {
     if arguments.is_empty() {
-        return Err("protected Bash command requires at least one argument".into());
+        return Err("보호 대상 Bash 명령에는 인수가 하나 이상 필요합니다".into());
     }
     arguments
         .iter()
         .map(|argument| {
             if argument.contains('\0') {
-                return Err("protected Bash argument contains an unsupported byte".into());
+                return Err("보호 대상 Bash 인수에 지원하지 않는 바이트가 있습니다".into());
             }
             Ok(format!("'{}'", argument.replace('\'', "'\\''")))
         })
@@ -402,15 +405,15 @@ struct ProtectedInvocation {
 fn exact_argv_option<'a>(arguments: &'a [String], flag: &str) -> EntryResult<&'a str> {
     let mut matches =
         arguments.iter().enumerate().filter(|(_, argument)| argument.as_str() == flag);
-    let (index, _) = matches.next().ok_or_else(|| format!("missing protected intent {flag}"))?;
+    let (index, _) = matches.next().ok_or_else(|| format!("보호 실행 의도 {flag}가 없습니다"))?;
     if matches.next().is_some() {
-        return Err(format!("duplicate protected intent {flag}").into());
+        return Err(format!("보호 실행 의도 {flag}가 중복되었습니다").into());
     }
     arguments
         .get(index + 1)
         .map(String::as_str)
         .filter(|value| !value.is_empty() && !value.starts_with("--"))
-        .ok_or_else(|| format!("missing value for protected intent {flag}").into())
+        .ok_or_else(|| format!("보호 실행 의도 {flag}의 값이 없습니다").into())
 }
 
 fn parse_stdin_expectation(arguments: &[String]) -> EntryResult<ParsedStdinExpectation> {
@@ -418,30 +421,30 @@ fn parse_stdin_expectation(arguments: &[String]) -> EntryResult<ParsedStdinExpec
     if sha256.len() != 64
         || !sha256.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
     {
-        return Err("protected intent stdin SHA-256 must be lowercase hexadecimal".into());
+        return Err("보호 실행 의도의 stdin SHA-256은 소문자 16진수여야 합니다".into());
     }
     let byte_length = exact_argv_option(arguments, "--stdin-byte-length")?
         .parse::<u64>()
-        .map_err(|_| "protected intent stdin byte length must be an unsigned integer")?;
+        .map_err(|_| "보호 실행 의도의 stdin 바이트 길이는 부호 없는 정수여야 합니다")?;
     let maximum_byte_length = exact_argv_option(arguments, "--stdin-maximum-byte-length")?
         .parse::<u64>()
-        .map_err(|_| "protected intent stdin maximum must be an unsigned integer")?;
+        .map_err(|_| "보호 실행 의도의 stdin 최댓값은 부호 없는 정수여야 합니다")?;
     if maximum_byte_length > crate::next_operation_renderer::MAXIMUM_STDIN_BYTE_LENGTH as u64
         || byte_length > maximum_byte_length
     {
-        return Err("protected intent stdin length exceeds its operation bound".into());
+        return Err("보호 실행 의도의 stdin 길이가 해당 작업의 한도를 초과합니다".into());
     }
     if exact_argv_option(arguments, "--stdin-require-eof")? != "true" {
-        return Err("protected intent stdin must require EOF".into());
+        return Err("보호 실행 의도의 stdin은 EOF를 필수로 요구해야 합니다".into());
     }
     if arguments.get(2).is_some_and(|command| command == "plan")
         && (exact_argv_option(arguments, "--plan-sha256")? != sha256
             || exact_argv_option(arguments, "--plan-byte-length")?
                 .parse::<u64>()
-                .map_err(|_| "plan byte length must be an unsigned integer")?
+                .map_err(|_| "계획의 바이트 길이는 부호 없는 정수여야 합니다")?
                 != byte_length)
     {
-        return Err("plan-specific stdin metadata differs from the protected binding".into());
+        return Err("계획 전용 stdin 메타데이터가 보호 바인딩과 다릅니다".into());
     }
     Ok(ParsedStdinExpectation { sha256: sha256.to_owned(), byte_length, maximum_byte_length })
 }
@@ -453,7 +456,7 @@ fn inline_input_arguments(arguments: &[String]) -> EntryResult<(Vec<String>, Opt
         return Ok((arguments.to_vec(), None));
     };
     if index + 2 != arguments.len() || index < 3 {
-        return Err("--stdin-text must be the final option with one exact text value".into());
+        return Err("--stdin-text는 정확한 텍스트 값 하나를 갖는 마지막 옵션이어야 합니다".into());
     }
     let payload = arguments[index + 1].clone();
     let hash = Sha256Digest::of_payload(payload.as_bytes()).to_string();
@@ -466,7 +469,7 @@ fn inline_input_arguments(arguments: &[String]) -> EntryResult<(Vec<String>, Opt
         }
         let supplied = exact_argv_option(&normalized, flag)?;
         if supplied != "auto" && supplied != value {
-            return Err(format!("{flag} differs from the exact inline input").into());
+            return Err(format!("{flag}가 정확한 인라인 입력과 다릅니다").into());
         }
         let position = normalized.iter().position(|arg| arg == flag).unwrap();
         normalized[position + 1] = value.clone();
@@ -477,9 +480,9 @@ fn inline_input_arguments(arguments: &[String]) -> EntryResult<(Vec<String>, Opt
 fn parse_case4_snapshot(arguments: &[String]) -> EntryResult<Case4Snapshot> {
     let head_order = exact_argv_option(arguments, "--snapshot-head-order")?
         .parse::<u64>()
-        .map_err(|_| "protected intent snapshot order must be an unsigned integer")?;
+        .map_err(|_| "보호 실행 의도의 스냅샷 순서는 부호 없는 정수여야 합니다")?;
     let head_hash = exact_argv_option(arguments, "--snapshot-head-hash")?;
-    require_lower_hex_sha256(head_hash, "protected intent snapshot hash")?;
+    require_lower_hex_sha256(head_hash, "보호 실행 의도의 스냅샷 해시")?;
     Ok(Case4Snapshot { head_order, head_hash: head_hash.to_owned() })
 }
 
@@ -489,13 +492,14 @@ fn require_lower_hex_sha256(value: &str, field: &str) -> EntryResult<()> {
     {
         Ok(())
     } else {
-        Err(format!("{field} must be lowercase hexadecimal SHA-256").into())
+        Err(format!("{field}는 소문자 16진수 SHA-256이어야 합니다").into())
     }
 }
 
 fn case4_operation_name(command: &str) -> EntryResult<&'static str> {
     Ok(match command {
         "transition" => "ReviewStageTransition",
+        "partial-report" => "ReviewPartialReport",
         "plan" => "AppendOrchestraPlan",
         "judge" => "SubmitJudgment",
         "clarify" => "ResumeClarification",
@@ -510,8 +514,8 @@ fn case4_operation_name(command: &str) -> EntryResult<&'static str> {
         "stage9-close" => "JudgeStage9Close",
         "report-presentation" => "RecordReportPresentation",
         "final-close" => "FinalClose",
-        "create" => return Err("작업싸이클 생성은 정식 Start 훅이 계속 담당합니다".into()),
-        _ => return Err(format!("지원하지 않는 보호된 작업싸이클 변경: {command:?}").into()),
+        "create" => return Err("작업 사이클 생성은 계속 정식 Start 훅이 담당합니다".into()),
+        _ => return Err(format!("지원하지 않는 보호 대상 작업 사이클 변경: {command:?}").into()),
     })
 }
 
@@ -604,12 +608,12 @@ fn parse_protected_invocation(
         || arguments.get(arguments.len() - 4).map(String::as_str) != Some("--admission-id")
         || arguments.get(arguments.len() - 2).map(String::as_str) != Some("--admission-token")
     {
-        return Err("protected Bash invocation does not use the exact direct wrapper shape".into());
+        return Err("보호 대상 Bash 호출이 정확한 직접 래퍼 형식을 사용하지 않습니다".into());
     }
     let admission_id = arguments[arguments.len() - 3].clone();
     let raw_token = arguments[arguments.len() - 1].clone();
-    require_lower_hex_sha256(&admission_id, "admission id")?;
-    require_lower_hex_sha256(&raw_token, "admission token")?;
+    require_lower_hex_sha256(&admission_id, "실행 허용 ID")?;
+    require_lower_hex_sha256(&raw_token, "실행 허용 토큰")?;
     let template = arguments[..arguments.len() - 4].to_vec();
     let options = CliOptions::parse(&template[2..])?;
     options.ensure_only(&[
@@ -635,7 +639,7 @@ fn parse_protected_invocation(
 
 fn strip_case4_metadata(arguments: &[String]) -> EntryResult<Vec<String>> {
     if arguments.first().map(String::as_str) != Some("cycle") {
-        return Err("protected original argv must begin with cycle".into());
+        return Err("보호 대상 원래 argv는 cycle로 시작해야 합니다".into());
     }
     let mut stripped = Vec::with_capacity(arguments.len());
     let mut index = 1;
@@ -651,7 +655,7 @@ fn strip_case4_metadata(arguments: &[String]) -> EntryResult<Vec<String>> {
         ) {
             if arguments.get(index + 1).is_none() {
                 return Err(
-                    format!("missing value for protected metadata {}", arguments[index]).into()
+                    format!("보호 메타데이터 {}의 값이 없습니다", arguments[index]).into()
                 );
             }
             index += 2;
@@ -661,7 +665,7 @@ fn strip_case4_metadata(arguments: &[String]) -> EntryResult<Vec<String>> {
         }
     }
     if stripped.is_empty() {
-        return Err("protected cycle mutation lacks its subcommand".into());
+        return Err("보호 대상 작업 사이클 변경에 하위 명령이 없습니다".into());
     }
     Ok(stripped)
 }
@@ -674,23 +678,23 @@ fn read_case4_stdin(
         || expectation.maximum_byte_length()
             > crate::next_operation_renderer::MAXIMUM_STDIN_BYTE_LENGTH as u64
     {
-        return Err("protected stdin exceeds its authenticated operation bound".into());
+        return Err("보호 대상 stdin이 인증된 작업 한도를 초과합니다".into());
     }
     let expected = usize::try_from(expectation.byte_length())
-        .map_err(|_| "protected stdin byte length does not fit this process")?;
+        .map_err(|_| "보호 대상 stdin 바이트 길이를 이 프로세스에서 표현할 수 없습니다")?;
     let read_limit =
-        expectation.byte_length().checked_add(1).ok_or("protected stdin read bound overflow")?;
+        expectation.byte_length().checked_add(1).ok_or("보호 대상 stdin 읽기 한도에서 오버플로가 발생했습니다")?;
     let mut bytes = Vec::with_capacity(expected.saturating_add(1));
     stdin.take(read_limit).read_to_end(&mut bytes)?;
     if bytes.len() != expected {
         return Err(if bytes.len() > expected {
-            "protected stdin contains trailing bytes beyond the authenticated exact length".into()
+            "보호 대상 stdin에 인증된 정확한 길이를 넘는 후행 바이트가 있습니다".into()
         } else {
-            "protected stdin reached EOF before the authenticated exact length".into()
+            "보호 대상 stdin이 인증된 정확한 길이에 도달하기 전에 EOF에 도달했습니다".into()
         });
     }
     if Sha256Digest::of_payload(&bytes).to_string() != expectation.sha256() {
-        return Err("protected stdin SHA-256 differs from the authenticated binding".into());
+        return Err("보호 대상 stdin SHA-256이 인증된 바인딩과 다릅니다".into());
     }
     Ok(bytes)
 }
@@ -703,24 +707,24 @@ fn case4_association_sha256(
     project_root: &Path,
 ) -> EntryResult<String> {
     let values = [
-        status.installation_id().ok_or("configured hook status lacks installation id")?,
-        status.active_cycle_id().ok_or("configured hook status lacks active cycle")?,
+        status.installation_id().ok_or("구성된 훅 상태에 설치 ID가 없습니다")?,
+        status.active_cycle_id().ok_or("구성된 훅 상태에 활성 작업 사이클이 없습니다")?,
         status
             .installed_hooks_sha256()
-            .ok_or("configured hook status lacks installed hooks digest")?,
+            .ok_or("구성된 훅 상태에 설치된 훅의 다이제스트가 없습니다")?,
         path_text(
-            status.stable_gate_path().ok_or("configured hook status lacks stable gate path")?,
+            status.stable_gate_path().ok_or("구성된 훅 상태에 고정 게이트 경로가 없습니다")?,
             "고정 관문",
         )?,
-        status.stable_gate_sha256().ok_or("configured hook status lacks stable gate digest")?,
+        status.stable_gate_sha256().ok_or("구성된 훅 상태에 고정 게이트 다이제스트가 없습니다")?,
         path_text(target.executable_path(), "설치된 실행 파일")?,
-        status.executable_sha256().ok_or("configured hook status lacks executable digest")?,
+        status.executable_sha256().ok_or("구성된 훅 상태에 실행 파일 다이제스트가 없습니다")?,
         path_text(bootstrap_root, "BootstrapRoot")?,
         path_text(project_root, "ProjectRoot")?,
         path_text(context.database_path(), "정식 데이터베이스")?,
         context.cycle_id(),
         context.root_logical_agent_id(),
-        context.runtime_session_id().ok_or("configured hook context lacks runtime session")?,
+        context.runtime_session_id().ok_or("구성된 훅 문맥에 런타임 세션이 없습니다")?,
     ];
     let mut bytes = b"xavi:case4-hook-association:v1".to_vec();
     for value in values {
@@ -739,33 +743,33 @@ fn validate_case4_installation(
 ) -> EntryResult<Case4InstallationBinding> {
     match manager.resolve_installed_association(installation_id)? {
         ProjectHookAssociation::Bound(cycle_id) if cycle_id == context.cycle_id() => {}
-        _ => return Err("protected mutation requires the exact bound cycle association".into()),
+        _ => return Err("보호 대상 변경에는 정확히 결속된 작업 사이클 연결이 필요합니다".into()),
     }
     let status = manager.status()?;
     if status.state() != ProjectHookState::Configured
         || status.installation_id() != Some(installation_id)
         || status.active_cycle_id() != Some(context.cycle_id())
     {
-        return Err("protected mutation requires one exact configured hook installation".into());
+        return Err("보호 대상 변경에는 정확히 일치하는 구성된 훅 설치 하나가 필요합니다".into());
     }
     let target = manager.resolve_dispatch_target()?;
     if target.installation_id() != installation_id {
-        return Err("stable gate target installation identity differs".into());
+        return Err("고정 게이트 대상의 설치 식별 정보가 다릅니다".into());
     }
     let target_path = std::fs::canonicalize(target.executable_path())?;
     if target_path != target.executable_path() || current_hook_executable()? != target_path {
-        return Err("current executable is not the exact stable-gate payload".into());
+        return Err("현재 실행 파일이 정확한 고정 게이트 페이로드가 아닙니다".into());
     }
     if context.bootstrap_root() != bootstrap_root
         || context.cycle_id() != status.active_cycle_id().unwrap_or_default()
         || context.project_root() != Some(path_text(project_root, "ProjectRoot")?)
         || std::fs::canonicalize(context.database_path())? != context.database_path()
     {
-        return Err("installed context differs from the exact protected roots".into());
+        return Err("설치된 문맥이 정확한 보호 대상 루트들과 다릅니다".into());
     }
     let executable_sha256 = status
         .executable_sha256()
-        .ok_or("configured hook status lacks executable digest")?
+        .ok_or("구성된 훅 상태에 실행 파일 다이제스트가 없습니다")?
         .to_owned();
     require_lower_hex_sha256(&executable_sha256, "설치된 실행 파일 digest")?;
     Ok(Case4InstallationBinding {
@@ -793,7 +797,7 @@ fn validate_case4_root_turn(
     if authority.runtime_session_id() != runtime_session_id
         || context.runtime_session_id() != Some(runtime_session_id)
     {
-        return Err("Bash admission runtime session differs from durable root authority".into());
+        return Err("Bash 실행 허용의 런타임 세션이 영속 루트 권한과 다릅니다".into());
     }
     let records =
         ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(context.database_path(), context.cycle_id())?.into_records();
@@ -804,7 +808,7 @@ fn validate_case4_root_turn(
         .find(|(position, _)| stored_source_is_root_control_turn(&records, *position))
         .map(|(_, record)| record)
     else {
-        return Err("Bash admission lacks a durable formal root turn".into());
+        return Err("Bash 실행 허용에 영속적으로 기록된 정식 루트 턴이 없습니다".into());
     };
     if current.source().runtime().runtime_session_ref().value() != Some(runtime_session_id)
         || current.source().runtime().runtime_turn_ref().value() != Some(runtime_turn_id)
@@ -843,6 +847,11 @@ fn case4_operation_intent(
     } else if requested_operation == "RecordDelegationOmission" {
         let Some(report) = contract.omission_report_operation() else { return Ok(None); };
         report
+    } else if requested_operation == "ReviewPartialReport"
+        && contract.operation() != Some(NextOperation::ReviewPartialReport)
+    {
+        let Some(review) = contract.partial_report_operation() else { return Ok(None); };
+        review
     } else if requested_operation == "ReviewStageTransition" {
         let Some(review) = contract.stage_transition_operation() else { return Ok(None); };
         review
@@ -865,7 +874,7 @@ fn case4_replay_has_canonical_anchor(admission: &BashAdmission) -> EntryResult<b
     let record_id = exact_argv_option(admission.original_argv(), "--record-id")?;
     let records = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(admission.canonical_database_path(), admission.cycle_id())?.into_records();
     let order = usize::try_from(admission.snapshot_head_order())
-        .map_err(|_| "admitted snapshot order does not fit this process")?;
+        .map_err(|_| "허용된 스냅샷 순서를 이 프로세스에서 표현할 수 없습니다")?;
     let snapshot_matches = if order == 0 {
         admission.snapshot_head_hash() == Sha256Digest::of_payload(&[]).to_string()
     } else {
@@ -912,7 +921,7 @@ fn classify_case4_execution(
         return if live_matches && case4_presentation_has_xrp1_anchor(admission)? {
             Ok(BashAdmissionExecutionKind::ExactStoredReplay)
         } else {
-            Err("report presentation requires the live legacy replay operation and one exact XRP1 anchor"
+            Err("보고서 제시에는 현재 유효한 레거시 재현 작업과 정확한 XRP1 앵커 하나가 필요합니다"
                 .into())
         };
     }
@@ -926,7 +935,7 @@ fn classify_case4_execution(
     }
     let detail = match (intent, mismatches) {
         (Some(intent), Some(fields)) => format!(
-            "submitted operation={}, head={}; current operation={:?}, head={}; mismatched fields: {}",
+            "제출된 작업={}, head={}; 현재 작업={:?}, head={}; 불일치 필드: {}",
             admission.operation(),
             admission.snapshot_head_order(),
             intent.operation(),
@@ -934,7 +943,7 @@ fn classify_case4_execution(
             fields.join(", "),
         ),
         _ => format!(
-            "no live operation is available; submitted operation={}, head={}",
+            "현재 유효한 작업이 없습니다; 제출된 작업={}, head={}",
             admission.operation(),
             admission.snapshot_head_order()
         ),
@@ -1016,7 +1025,7 @@ fn issue_case4_bash_admission(
     {
         return Err("Bash mutation must directly invoke the exact 설치된 실행 파일".into());
     }
-    let command = arguments.get(2).ok_or("Bash mutation lacks its cycle subcommand")?;
+    let command = arguments.get(2).ok_or("Bash 변경에 작업 사이클 하위 명령이 없습니다")?;
     let operation = case4_operation_name(command)?;
     let snapshot = parse_case4_snapshot(arguments)?;
     let stdin = parse_stdin_expectation(arguments)?;
@@ -1106,7 +1115,7 @@ fn route_case4_bash_pre(
         BashCommandTarget::ProtectedMutation | BashCommandTarget::InternalHook => {
             Ok(Some(CodexHookResponse::DenyPreTool {
                 reason:
-                    "Ody protected/internal hook commands cannot be invoked directly through Bash"
+                    "Ody 보호/내부 훅 명령은 Bash를 통해 직접 호출할 수 없습니다"
                         .to_owned(),
             }))
         }
@@ -1114,7 +1123,7 @@ fn route_case4_bash_pre(
             if arguments.get(2).is_some_and(|command| command == "create") =>
         {
             Ok(Some(CodexHookResponse::DenyPreTool {
-                reason: "Ody cycle creation is owned only by the formal Start hook".to_owned(),
+                reason: "Ody 작업 사이클 생성은 정식 Start 훅만 담당합니다".to_owned(),
             }))
         }
         BashCommandTarget::PublicMutation => {
@@ -1130,7 +1139,7 @@ fn route_case4_bash_pre(
                 input,
             )
             .unwrap_or_else(|error| CodexHookResponse::DenyPreTool {
-                reason: format!("Ody protected Bash admission denied: {error}"),
+                reason: format!("Ody 보호 대상 Bash 실행 허용 거부: {error}"),
             });
             Ok(Some(response))
         }
@@ -1169,7 +1178,7 @@ fn reconcile_case4_bash_post(
             || outcome.admission().cycle_id() != context.cycle_id()
             || outcome.admission().canonical_database_path() != context.database_path()
         {
-            return Err("Bash Post admission differs from the active installed context".into());
+            return Err("Bash Post의 실행 허용이 현재 활성화된 설치 문맥과 다릅니다".into());
         }
         if matches!(outcome, BashAdmissionPostOutcome::PartialOrUnknownEffect { .. }) {
             return Ok(Some(CodexHookResponse::AddPostToolContext {
@@ -1344,7 +1353,7 @@ fn validate_case4_protected_live(
         || bootstrap_root != admission.canonical_bootstrap_root()
         || project_root != admission.canonical_project_root()
     {
-        return Err("protected admission paths or cycle differ from the live context".into());
+        return Err("보호 실행 허용의 경로나 작업 사이클이 현재 유효한 문맥과 다릅니다".into());
     }
     let root = RootContext {
         cycle_id: context.cycle_id(),
@@ -1363,7 +1372,7 @@ fn validate_case4_protected_live(
         || binding.executable_sha256 != admission.executable_sha256()
         || binding.executable_path != admission.canonical_executable_path()
     {
-        return Err("protected admission differs from the live installation binding".into());
+        return Err("보호 실행 허용이 현재 유효한 설치 바인딩과 다릅니다".into());
     }
     clarification::validate_operation_turn(
         &context,
@@ -1381,7 +1390,7 @@ fn validate_case4_protected_live(
         Some(admission_id),
     )?;
     if execution_kind != admission.execution_kind() {
-        return Err("protected admission execution kind changed before its effect".into());
+        return Err("보호 실행 허용의 실행 종류가 효과 발생 전에 변경되었습니다".into());
     }
     if admission.operation() == "FinalClose" && execution_kind == BashAdmissionExecutionKind::FreshExecution {
         let records = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(context.database_path(), root.cycle_id)?.into_records();
@@ -1449,7 +1458,7 @@ fn run_protected_cycle_with_io(args: &[String], stdin: &mut impl Read) -> EntryR
             || admission.runtime_turn_id() != options.required_non_blank("runtime-turn-id")?
             || admission.tool_use_id() != options.required_non_blank("tool-use-id")?
         {
-            return Err("protected invocation identity differs from its admission".into());
+            return Err("보호 대상 호출의 식별 정보가 실행 허용과 다릅니다".into());
         }
         validate_case4_protected_live(
             &manager,
@@ -1469,17 +1478,17 @@ fn run_protected_cycle_with_io(args: &[String], stdin: &mut impl Read) -> EntryR
             admission
                 .original_argv()
                 .get(1..)
-                .ok_or("protected original argv lacks its executable")?,
+                .ok_or("보호 대상 원래 argv에 실행 파일이 없습니다")?,
         )?;
         let original = parse_single_shell_command(admission.command())?;
         let (normalized, inline) = inline_input_arguments(&original)?;
         let exact_input = if let Some(payload) = inline {
             if normalized != admission.original_argv() {
-                return Err("inline input differs from the authenticated operation argv".into());
+                return Err("인라인 입력이 인증된 작업 argv와 다릅니다".into());
             }
             let mut extra = [0_u8];
             if stdin.read(&mut extra)? != 0 {
-                return Err("inline input requires empty process stdin at EOF".into());
+                return Err("인라인 입력을 사용하려면 프로세스 stdin이 비어 있고 EOF 상태여야 합니다".into());
             }
             read_case4_stdin(&mut io::Cursor::new(payload.into_bytes()), admission.stdin())?
         } else {
@@ -1493,9 +1502,9 @@ fn run_protected_cycle_with_io(args: &[String], stdin: &mut impl Read) -> EntryR
         Err(error) => {
             let rejection = store.reject_pending(admission_id, raw_token);
             return Err(match rejection {
-                Ok(_) => format!("Ody protected mutation PreEffectRejected: {error}").into(),
+                Ok(_) => format!("Ody 보호 대상 변경이 PreEffectRejected로 분류되었습니다: {error}").into(),
                 Err(rejection_error) => format!(
-                    "Ody protected mutation failed before effect ({error}); terminal rejection also failed: {rejection_error}"
+                    "Ody 보호 대상 변경이 효과 발생 전에 실패했습니다 ({error}); 최종 거부 처리도 실패했습니다: {rejection_error}"
                 )
                 .into(),
             });
@@ -1506,7 +1515,7 @@ fn run_protected_cycle_with_io(args: &[String], stdin: &mut impl Read) -> EntryR
         Ok(lock) => lock,
         Err(error) => {
             let _ = store.reject_pending(admission_id, raw_token);
-            return Err(format!("Ody protected mutation did not start: {error}").into());
+            return Err(format!("Ody 보호 대상 변경이 시작되지 않았습니다: {error}").into());
         }
     };
     if let Err(error) = validate_case4_protected_live(
@@ -1519,17 +1528,17 @@ fn run_protected_cycle_with_io(args: &[String], stdin: &mut impl Read) -> EntryR
         project_root,
     ) {
         let _ = store.reject_pending(admission_id, raw_token);
-        return Err(format!("Ody protected mutation PreEffectRejected: {error}").into());
+        return Err(format!("Ody 보호 대상 변경이 PreEffectRejected로 분류되었습니다: {error}").into());
     }
 
     if let Err(error) = store.begin_execution(admission_id, raw_token) {
         return Err(match store.reject_pending(admission_id, raw_token) {
             Ok(_) => format!(
-                "Ody protected mutation did not begin canonical execution and was classified PreEffectRejected: {error}"
+                "Ody 보호 대상 변경은 정본 실행을 시작하지 않았으며 PreEffectRejected로 분류되었습니다: {error}"
             )
             .into(),
             Err(classification_error) => format!(
-                "Ody protected mutation begin failed without starting its effect ({error}); the admission is already consumed or its durable state is unavailable, so retry is forbidden: {classification_error}"
+                "Ody 보호 대상 변경은 효과가 시작되지 않은 채 시작 처리에 실패했습니다 ({error}); 실행 허용이 이미 소비되었거나 영속 상태를 사용할 수 없으므로 재시도는 금지됩니다: {classification_error}"
             )
             .into(),
         });
@@ -1547,25 +1556,32 @@ fn run_protected_cycle_with_io(args: &[String], stdin: &mut impl Read) -> EntryR
             BashAdmissionExecutionKind::ExactStoredReplay
         }
         Err(error) => {
-            if admission.operation() == "SubmitJudgment"
+            let confirmed_no_commit = admission.operation() == "SubmitJudgment"
                 && matches!(
                     error.downcast_ref::<DelegatedLifecycleError>(),
                     Some(DelegatedLifecycleError::Evidence(
                         CanonicalEvidenceServiceError::Store(store_error)
                     )) if store_error.commit_effect() == CanonicalCommitEffect::ConfirmedNoCommit
-                )
-            {
+                );
+            let message = crate::operational_failure_entrypoint::diagnostic(bootstrap_root,
+                admission.canonical_database_path(), cycle_id,
+                ody_application::services::operational_failure_service::FailurePoint::ProtectedOperation,
+                admission.operation(), admission_id, &error.to_string().replace(raw_token, "[redacted]"),
+                if confirmed_no_commit { ody_application::services::operational_failure_service::FailureEffect::ConfirmedNoCommit }
+                else { ody_application::services::operational_failure_service::FailureEffect::Unknown });
+            eprintln!("{message}");
+            if confirmed_no_commit {
                 match store.mark_confirmed_no_effect(admission_id) {
                     Ok(_) => {
                         return Err(format!(
-                            "Ody SubmitJudgment canonical append was confirmed uncommitted: {error}"
+                            "Ody SubmitJudgment 정본 추가 기록이 커밋되지 않았음이 확인되었습니다: {error}"
                         )
                         .into());
                     }
                     Err(classification_error) => {
                         let _ = store.mark_indeterminate(admission_id);
                         return Err(format!(
-                            "Ody SubmitJudgment append was uncommitted, but admission classification failed; retry is forbidden: {classification_error}; original error: {error}"
+                            "Ody SubmitJudgment 추가 기록은 커밋되지 않았지만 실행 허용 분류에 실패했습니다; 재시도는 금지됩니다: {classification_error}; 원래 오류: {error}"
                         )
                         .into());
                     }
@@ -1573,7 +1589,7 @@ fn run_protected_cycle_with_io(args: &[String], stdin: &mut impl Read) -> EntryR
             }
             let _ = store.mark_indeterminate(admission_id);
             return Err(format!(
-                "Ody protected mutation has PartialOrUnknownEffect after execution began: {error}"
+                "Ody 보호 대상 변경은 실행 시작 후 PartialOrUnknownEffect 상태입니다: {error}"
             )
             .into());
         }
@@ -1582,19 +1598,24 @@ fn run_protected_cycle_with_io(args: &[String], stdin: &mut impl Read) -> EntryR
         Ok(BashAdmissionPostOutcome::FreshExecution { .. }
         | BashAdmissionPostOutcome::ExactStoredReplay { .. }) => Ok(()),
         Ok(BashAdmissionPostOutcome::PartialOrUnknownEffect { .. }) => Err(
-            "Ody protected mutation result differs from its admitted execution kind; retry is forbidden"
+            "Ody 보호 대상 변경 결과가 허용된 실행 종류와 다릅니다; 재시도는 금지됩니다"
                 .into(),
         ),
         Ok(BashAdmissionPostOutcome::PreEffectRejected { .. }) => {
-            Err("executing admission unexpectedly became PreEffectRejected".into())
+            Err("실행 중인 실행 허용이 예기치 않게 PreEffectRejected 상태가 되었습니다".into())
         }
         Ok(BashAdmissionPostOutcome::ConfirmedNoEffect { .. }) => {
-            Err("executing admission unexpectedly became ConfirmedNoEffect".into())
+            Err("실행 중인 실행 허용이 예기치 않게 ConfirmedNoEffect 상태가 되었습니다".into())
         }
         Err(error) => {
             let _ = store.mark_indeterminate(admission_id);
+            eprintln!("{}", crate::operational_failure_entrypoint::diagnostic(bootstrap_root,
+                admission.canonical_database_path(), cycle_id,
+                ody_application::services::operational_failure_service::FailurePoint::ProtectedOperation,
+                admission.operation(), admission_id, &error.to_string().replace(raw_token, "[redacted]"),
+                ody_application::services::operational_failure_service::FailureEffect::Committed));
             Err(format!(
-                "Ody protected mutation result could not be durably classified and is PartialOrUnknownEffect: {error}"
+                "Ody 보호 대상 변경 결과를 영속적으로 분류하지 못해 PartialOrUnknownEffect 상태입니다: {error}"
             )
             .into())
         }
@@ -1653,7 +1674,7 @@ fn run_with_activity_reader(
 ) -> EntryResult<()> {
     let Some(command) = args.first() else {
         return Err(
-            "missing hook command (expected setup-plan, setup, status, disable, rollback, dispatch-project, or handle-project)"
+            "훅 명령이 없습니다 (setup-plan, setup, status, disable, rollback, dispatch-project 또는 handle-project 필요)"
                 .into(),
         );
     };
@@ -1664,7 +1685,7 @@ fn run_with_activity_reader(
         "disable" => restore_project(&args[1..], stdout, false),
         "rollback" => restore_project(&args[1..], stdout, true),
         "handle-project" => handle_project(&args[1..], stdin, stdout, read_activity),
-        _ => Err(format!("unsupported hook command: {command:?}").into()),
+        _ => Err(format!("지원하지 않는 훅 명령: {command:?}").into()),
     }
 }
 
@@ -1689,7 +1710,7 @@ fn dispatch_project(args: &[String], invoked_as: &Path) -> EntryResult<()> {
         return Err(error.into());
     }
     #[cfg(not(unix))]
-    Err("stable project hook dispatch requires Unix process replacement".into())
+    Err("고정 프로젝트 훅 디스패치에는 Unix 프로세스 교체가 필요합니다".into())
 }
 
 fn dispatch_check_only(options: &CliOptions) -> EntryResult<bool> {
@@ -1709,7 +1730,7 @@ fn validate_dispatch_project_process(
         || target.stable_gate_path() != current_hook_executable()?.as_path()
     {
         return Err(
-            "internal hook dispatcher requires the exact immutable stable-gate provenance".into()
+            "내부 훅 디스패처에는 정확하고 불변인 고정 게이트 출처 증명이 필요합니다".into()
         );
     }
     Ok(target)
@@ -1790,14 +1811,14 @@ fn setup_project(args: &[String], stdout: &mut impl Write) -> EntryResult<()> {
     }
     writeln!(
         stdout,
-        "{{\"status\":{},\"repository_root\":{},\"bound_cycle_id\":{},\"installation_id\":{},\"stable_gate_path\":{},\"stable_gate_sha256\":{},\"executable_path\":{},\"executable_sha256\":{},\"installed_hooks_sha256\":{},\"configured\":true,\"formal_admission\":\"exact_prompt_contains_작업_시작)\",\"formal_plan_decision\":\"same_session_stage3_waiting_userapproval_prompt_contains_작업_계속)\",\"session_handoff\":\"automatic_first_root_UserPromptSubmit_of_bound_cycle\",\"manual_recovery\":\"prompt_contains_exact_작업_복구)\",\"cycle_end_admission\":\"prompt_contains_exact_작업_종료)\",\"fresh_session_required\":{},\"uninstall_required\":true}}",
+        "{{\"status\":{},\"repository_root\":{},\"bound_cycle_id\":{},\"installation_id\":{},\"stable_gate_path\":{},\"stable_gate_sha256\":{},\"executable_path\":{},\"executable_sha256\":{},\"installed_hooks_sha256\":{},\"configured\":true,\"formal_admission\":\"exact_prompt_contains_1작업싸이클 시작)\",\"formal_plan_decision\":\"same_session_stage3_waiting_userapproval_prompt_contains_1작업싸이클 계속)\",\"session_handoff\":\"automatic_first_root_UserPromptSubmit_of_bound_cycle\",\"manual_recovery\":\"prompt_contains_exact_1작업싸이클 복구)\",\"cycle_end_admission\":\"prompt_contains_exact_1작업싸이클 종료)\",\"fresh_session_required\":{},\"uninstall_required\":true}}",
         json_string(disposition),
         json_string(path_text(bootstrap_root, "BootstrapRoot")?),
         json_optional(receipt.active_cycle_id()),
         json_string(receipt.installation_id()),
         json_optional(receipt.stable_gate_path().and_then(|path| path.to_str()),),
         json_optional(receipt.stable_gate_sha256()),
-        json_string(path_text(receipt.executable_path(), "project-local executable")?),
+        json_string(path_text(receipt.executable_path(), "프로젝트 로컬 실행 파일")?),
         json_string(receipt.executable_sha256()),
         json_string(receipt.installed_hooks_sha256()),
         fresh_session_required,
@@ -1815,7 +1836,7 @@ fn status_project(args: &[String], stdout: &mut impl Write) -> EntryResult<()> {
     let uninstall_required = status.state() != ProjectHookState::Disabled;
     writeln!(
         stdout,
-        "{{\"status\":{},\"repository_root\":{},\"installation_id\":{},\"bound_cycle_id\":{},\"pending_cycle_id\":{},\"bound_cycle_state\":{},\"installed_hooks_sha256\":{},\"stable_gate_path\":{},\"stable_gate_sha256\":{},\"executable_sha256\":{},\"configured\":{},\"formal_admission\":\"exact_prompt_contains_작업_시작)\",\"formal_plan_decision\":\"same_session_stage3_waiting_userapproval_prompt_contains_작업_계속)\",\"session_handoff\":\"automatic_first_root_UserPromptSubmit_of_bound_cycle\",\"manual_recovery\":\"prompt_contains_exact_작업_복구)\",\"cycle_end_admission\":\"prompt_contains_exact_작업_종료)\",\"uninstall_required\":{}}}",
+        "{{\"status\":{},\"repository_root\":{},\"installation_id\":{},\"bound_cycle_id\":{},\"pending_cycle_id\":{},\"bound_cycle_state\":{},\"installed_hooks_sha256\":{},\"stable_gate_path\":{},\"stable_gate_sha256\":{},\"executable_sha256\":{},\"configured\":{},\"formal_admission\":\"exact_prompt_contains_1작업싸이클 시작)\",\"formal_plan_decision\":\"same_session_stage3_waiting_userapproval_prompt_contains_1작업싸이클 계속)\",\"session_handoff\":\"automatic_first_root_UserPromptSubmit_of_bound_cycle\",\"manual_recovery\":\"prompt_contains_exact_1작업싸이클 복구)\",\"cycle_end_admission\":\"prompt_contains_exact_1작업싸이클 종료)\",\"uninstall_required\":{}}}",
         json_string(project_hook_state_name(status.state())),
         json_string(path_text(bootstrap_root, "BootstrapRoot")?),
         json_optional(status.installation_id()),
@@ -2056,9 +2077,10 @@ fn handle_project(
     }
     let mut response = match response {
         Ok(response) => response,
-        Err(error) if trace_errors.is_empty() => return Err(error),
         Err(error) => {
-            return Err(format!("{error}\n활동 기록 실패: {}", trace_errors.join("; ")).into());
+            let notice = crate::operational_failure_entrypoint::hook_diagnostic(args,
+                &Sha256Digest::of_payload(input.raw()).to_string(), &error.to_string());
+            return Err(format!("{notice}\n활동 기록 확인: {}", trace_errors.join("; ")).into());
         }
     };
     // All notices for this delivery share the post-routing closeout projection.
@@ -2105,6 +2127,7 @@ fn handle_project(
         response = response.with_notice(notice);
     }
     let response = project_documents::recover_output(args, &input, response);
+    let response = document_sources::after_hook(args, &input, response);
     let response = crate::short_term_memory_entrypoint::after_hook(args, &input, response);
     let encoded = stage_notice::encode_in_phase(args, &input, &response, display.as_ref(), &mut reads)?;
     let progress = trace.as_ref().and_then(|trace| {
@@ -2138,6 +2161,9 @@ fn handle_project(
     }) };
     stdout.write_all(&encoded)?;
     stdout.flush()?;
+    if let Err(error) = document_sources::acknowledge_output(args, &input, &response) {
+        eprintln!("Ody 문서 동기화 알림 영수증 저장 실패: {error}");
+    }
     if let Err(error) = project_documents::acknowledge_output(args, &response) {
         eprintln!("Ody 프로젝트 문맥은 출력됐지만 전달 영수증 저장은 실패했습니다: {error}");
     }
@@ -2145,7 +2171,7 @@ fn handle_project(
         eprintln!("Ody 중간보고 문맥은 출력됐지만 영수증 저장은 실패했습니다: {error}");
     }
     if let Err(error) = crate::short_term_memory_entrypoint::acknowledge_output(args, &input, &response) {
-        eprintln!("Ody memory restore output was written, but its receipt could not be saved: {error}");
+        eprintln!("Ody memory restore 출력은 기록되었지만 영수증을 저장하지 못했습니다: {error}");
     }
     Ok(())
 }
@@ -2235,7 +2261,7 @@ fn handle_project_response_in_phase(
         if manager.cached_command_is_exactly_disabled(installation_id)? {
             return Ok(if matches!(&bash_pre_guard, Case4BashPreGuard::BoundMutation) {
                 CodexHookResponse::DenyPreTool {
-                    reason: "Ody protected Bash admission denied: stable hook installation is disabled"
+                    reason: "Ody 보호 대상 Bash 실행 허용 거부: 고정 훅 설치가 비활성화되어 있습니다"
                         .to_owned(),
                 }
             } else {
@@ -2250,20 +2276,20 @@ fn handle_project_response_in_phase(
                 }
                 if matches!(product_effect, ody_project_system::codex_hook::product_effect::ProductEffectObservation::Known(_)) {
                     return Ok(CodexHookResponse::DenyPreTool {
-                        reason: format!("Ody product effect denied (AssociationUnavailable): {error}"),
+                        reason: format!("Ody 제품에 대한 효과 거부 (AssociationUnavailable): {error}"),
                     });
                 }
                 if matches!(&bash_pre_guard, Case4BashPreGuard::BoundMutation) {
                     return Ok(CodexHookResponse::DenyPreTool {
                         reason: format!(
-                            "Ody protected Bash admission denied: installed association is conflicting or invalid: {error}"
+                            "Ody 보호 대상 Bash 실행 허용 거부: 설치된 연결이 충돌하거나 유효하지 않습니다: {error}"
                         ),
                     });
                 }
                 return association_failure_response(
                     input,
                     format!(
-                        "Ody recovery inspection failed closed: installed association is conflicting or invalid: {error}"
+                        "Ody 복구 검사가 안전을 위해 차단되었습니다: 설치된 연결이 충돌하거나 유효하지 않습니다: {error}"
                     ),
                 );
             }
@@ -2329,6 +2355,14 @@ fn handle_project_response_in_phase(
             (arguments.first().map(String::as_str) == current_hook_executable().ok()?.to_str()
                 && crate::verification_entrypoint::is_command(&arguments)).then_some(arguments)
         });
+        let failure_command = input.bash_pre_tool().and_then(|bash| {
+            let arguments = parse_single_shell_command(bash.command()).ok()?;
+            (arguments.first().map(String::as_str) == current_hook_executable().ok()?.to_str()
+                && crate::operational_failure_entrypoint::is_command(&arguments)).then_some(arguments)
+        });
+        if failure_command.is_some() && !matches!(&association, ProjectHookAssociation::Bound(_)) {
+            return Ok(CodexHookResponse::DenyPreTool { reason: "실패 검토에는 현재 결속된 루트가 필요합니다".into() });
+        }
         let restriction_command = input.bash_pre_tool().and_then(|bash| {
             let arguments = parse_single_shell_command(bash.command()).ok()?;
             (arguments.first().map(String::as_str) == current_hook_executable().ok()?.to_str()
@@ -2384,7 +2418,7 @@ fn handle_project_response_in_phase(
                 || !crate::short_term_memory_entrypoint::actor_command_matches(arguments, bootstrap_root, input.runtime_session_id())
             {
                 return Ok(CodexHookResponse::DenyPreTool {
-                    reason: "Ody memory requires the current root and exact workspace/session".to_owned(),
+                    reason: "Ody 메모리에는 현재 루트와 정확히 일치하는 작업공간/세션이 필요합니다".to_owned(),
                 });
             }
         }
@@ -2477,7 +2511,7 @@ fn handle_project_response_in_phase(
                     &input,
                 ) {
                     let legacy_project_root = legacy_project_root.ok_or(
-                        "Case 5 terminal association recovery lacks legacy ProjectRoot",
+                        "Case 5 종료 연결 복구에 레거시 ProjectRoot가 없습니다",
                     )?;
                     return Ok(match recover_case5_terminal_association(
                         &manager,
@@ -2490,7 +2524,7 @@ fn handle_project_response_in_phase(
                         Ok(()) => CodexHookResponse::Continue,
                         Err(error) => CodexHookResponse::Block {
                             reason: format!(
-                                "Ody Case 5 terminal association recovery failed closed: {error}"
+                                "Ody Case 5 종료 연결 복구가 안전을 위해 차단되었습니다: {error}"
                             ),
                         },
                     });
@@ -2523,13 +2557,13 @@ fn handle_project_response_in_phase(
                         input.runtime_session_id(),
                     ) {
                         if known_product_effect {
-                            let category = if error.to_string().contains("싸이클 제어 잠금이 사용 중입니다") {
+                            let category = if error.to_string().contains("cycle control lock is busy") {
                                 "ControlBusy"
                             } else {
                                 "ContinuationPending"
                             };
                             return Ok(CodexHookResponse::DenyPreTool {
-                                reason: format!("Ody product effect denied ({category}): {error}"),
+                                reason: format!("Ody 제품에 대한 효과 거부 ({category}): {error}"),
                             });
                         }
                         // The original protected/delegation owner still rejects an unproven
@@ -2579,6 +2613,15 @@ fn handle_project_response_in_phase(
                     project_root: path_text(project_root, "ProjectRoot")?,
                     logical_id: context.root_logical_agent_id(),
                 };
+                if let Some(arguments) = &failure_command {
+                    let is_root = input.observed_runtime_agent_id().is_none()
+                        && root_formal_turn_status_in_records(input, records) == RootFormalTurnStatus::Current;
+                    let root_id = ody_application::services::control_boundary_service::root_turn_recovery::latest_root(records)
+                        .map(|r| r.source().record_id());
+                    return Ok(if crate::operational_failure_entrypoint::matches_scope(arguments, bootstrap_root, root_id, is_root) {
+                        CodexHookResponse::Continue
+                    } else { CodexHookResponse::DenyPreTool { reason: "실패 검토에는 정확히 일치하는 현재 루트와 작업공간이 필요합니다".into() } });
+                }
                 if let Some(response) = project_documents::pre(
                     &bound_root, records, input, document_command.as_deref(),
                 )? {
@@ -2588,13 +2631,29 @@ fn handle_project_response_in_phase(
                     && let Some(outcome) = project_documents::resume_stop(&context, &bound_root, input)?
                 {
                     let released = outcome.release_authority().is_some();
-                    release_terminal_cycle_after_stop(
+                    let release = release_terminal_cycle_after_stop(
                         &manager, installation_id, &context, input, &bound_root, outcome.release_authority(),
-                    )?;
+                    );
                     let response = outcome.into_response();
+                    if let Err(error) = release {
+                        return Ok(project_documents::preserve_notice(response, crate::operational_failure_entrypoint::diagnostic(
+                            bootstrap_root, context.database_path(), bound_root.cycle_id,
+                            ody_application::services::operational_failure_service::FailurePoint::AssociationRelease,
+                            "association-release", &Sha256Digest::of_payload(input.raw()).to_string(), &error.to_string(),
+                            ody_application::services::operational_failure_service::FailureEffect::Committed)));
+                    }
                     return if released {
                         project_documents::after_release(&bound_root, context.database_path(), input, response)
                     } else { Ok(response) };
+                }
+                if input.is_pre_tool_use() && failure_command.is_none()
+                    && ody_application::services::operational_failure_service::latest(records).is_some()
+                    && (known_product_effect || matches!(&bash_pre_guard, Case4BashPreGuard::BoundMutation)
+                        || input.delegated_dispatch().is_some()
+                        || code_command.as_ref().is_some_and(|a| crate::code_evidence_entrypoint::is_mutation(a))
+                        || verification_command.as_ref().is_some_and(|a| a.get(2).is_some_and(|v| matches!(v.as_str(), "run" | "prepare")))
+                        || input.tool_activity().is_some_and(|tool| tool.kind == ody_project_system::codex_hook::activity::ToolActivityKind::TriggerTurn)) {
+                    return Ok(CodexHookResponse::DenyPreTool { reason: "Ody 진행 불가 검토 이후 신규 개발·검사·위임·재실행은 중단합니다. 원래 실행의 결과·Case 기록·문서 마감과 실제 Stop을 처리하세요.".into() });
                 }
                 if input.subagent_start().is_some() {
                     return reconcile_delegated_event(
@@ -2706,7 +2765,7 @@ fn handle_project_response_in_phase(
                             || terminal_root)
                         && crate::short_term_memory_entrypoint::actor_command_matches(arguments, bootstrap_root, input.runtime_session_id());
                     return Ok(if allowed { CodexHookResponse::Continue } else {
-                        CodexHookResponse::DenyPreTool { reason: "Ody memory requires the current formal root and exact workspace/session".to_owned() }
+                        CodexHookResponse::DenyPreTool { reason: "Ody 메모리에는 현재 정식 루트와 정확히 일치하는 작업공간/세션이 필요합니다".to_owned() }
                     });
                 }
                 if !ody_control && let Some(response) = withdrawal::pre(input, &snapshot, bootstrap_root)? {
@@ -2760,7 +2819,7 @@ fn handle_project_response_in_phase(
                         Err(error) => {
                             return Ok(CodexHookResponse::Block {
                                 reason: format!(
-                                    "Ody recovery inspection failed closed: durable authority is invalid: {error}"
+                                    "Ody 복구 검사가 안전을 위해 차단되었습니다: 영속 권한이 유효하지 않습니다: {error}"
                                 ),
                             });
                         }
@@ -2768,13 +2827,13 @@ fn handle_project_response_in_phase(
                     if let Err(error) = validate_root_authority(&bound_root, &authority) {
                         return Ok(CodexHookResponse::Block {
                             reason: format!(
-                                "Ody recovery inspection failed closed: root authority differs: {error}"
+                                "Ody 복구 검사가 안전을 위해 차단되었습니다: 루트 권한이 다릅니다: {error}"
                             ),
                         });
                     }
                     if context.runtime_session_id() != Some(authority.runtime_session_id()) {
                         return Ok(CodexHookResponse::Block {
-                            reason: "Ody recovery inspection failed closed: bound association differs from durable recovery authority."
+                            reason: "Ody 복구 검사가 안전을 위해 차단되었습니다: 결속된 연결이 영속 복구 권한과 다릅니다."
                                 .to_owned(),
                         });
                     }
@@ -2783,14 +2842,14 @@ fn handle_project_response_in_phase(
                         Err(error) => {
                             return Ok(CodexHookResponse::Block {
                                 reason: format!(
-                                    "Ody recovery inspection failed closed: canonical recovery is invalid: {error}"
+                                    "Ody 복구 검사가 안전을 위해 차단되었습니다: 정본 복구가 유효하지 않습니다: {error}"
                                 ),
                             });
                         }
                     };
                     if recovered.recovery_integrity() != RecoveryIntegrity::Exact {
                         return Ok(CodexHookResponse::Block {
-                            reason: "Ody recovery inspection failed closed: canonical recovery integrity is not exact."
+                            reason: "Ody 복구 검사가 안전을 위해 차단되었습니다: 정본 복구 무결성이 정확히 일치하지 않습니다."
                                 .to_owned(),
                         });
                     }
@@ -2811,7 +2870,7 @@ fn handle_project_response_in_phase(
             ProjectHookAssociation::Unbound => {
                 if matches!(&bash_pre_guard, Case4BashPreGuard::BoundMutation) {
                     return Ok(CodexHookResponse::DenyPreTool {
-                        reason: "Ody protected Bash admission denied: no cycle is bound"
+                        reason: "Ody 보호 대상 Bash 실행 허용 거부: 결속된 작업 사이클이 없습니다"
                             .to_owned(),
                     });
                 }
@@ -2830,7 +2889,7 @@ fn handle_project_response_in_phase(
             ProjectHookAssociation::Pending(_) => {
                 if matches!(product_effect, ody_project_system::codex_hook::product_effect::ProductEffectObservation::Known(_)) {
                     return Ok(CodexHookResponse::DenyPreTool {
-                        reason: "Ody product effect denied (AssociationUnavailable): cycle association is pending".to_owned(),
+                        reason: "Ody 제품에 대한 효과 거부 (AssociationUnavailable): 작업 사이클 연결이 대기 중입니다".to_owned(),
                     });
                 }
                 if matches!(&bash_pre_guard, Case4BashPreGuard::IrrelevantBash) {
@@ -2838,25 +2897,25 @@ fn handle_project_response_in_phase(
                 }
                 if matches!(&bash_pre_guard, Case4BashPreGuard::BoundMutation) {
                     return Ok(CodexHookResponse::DenyPreTool {
-                        reason: "Ody protected Bash admission denied: cycle association is pending"
+                        reason: "Ody 보호 대상 Bash 실행 허용 거부: 작업 사이클 연결이 대기 중입니다"
                             .to_owned(),
                     });
                 }
                 return association_failure_response(
                     input,
-                    "Ody recovery inspection failed closed: the installed association is pending and has no exact bound cycle authority."
+                    "Ody 복구 검사가 안전을 위해 차단되었습니다: 설치된 연결이 대기 중이며 정확히 결속된 작업 사이클 권한이 없습니다."
                         .to_owned(),
                 );
             }
             ProjectHookAssociation::TerminalPending { .. } => {
                 if matches!(product_effect, ody_project_system::codex_hook::product_effect::ProductEffectObservation::Known(_)) {
                     return Ok(CodexHookResponse::DenyPreTool {
-                        reason: "Ody product effect denied (AssociationUnavailable): terminal association is pending".to_owned(),
+                        reason: "Ody 제품에 대한 효과 거부 (AssociationUnavailable): 종료 연결이 대기 중입니다".to_owned(),
                     });
                 }
                 if matches!(&bash_pre_guard, Case4BashPreGuard::BoundMutation) {
                     return Ok(CodexHookResponse::DenyPreTool {
-                        reason: "Ody protected Bash admission denied: terminal successor association is pending"
+                        reason: "Ody 보호 대상 Bash 실행 허용 거부: 종료 후 후속 작업 사이클 연결이 대기 중입니다"
                             .to_owned(),
                     });
                 }
@@ -2953,7 +3012,7 @@ fn handle_project_response_in_phase(
                 RootFormalTurnStatus::Superseded | RootFormalTurnStatus::Casual
                     if input.delegated_dispatch().is_some() => {
                     return Ok(CodexHookResponse::DenyPreTool {
-                        reason: "Ody project hook denied: selected delegated Pre requires the current formal root turn"
+                        reason: "Ody 프로젝트 훅 거부: 선택된 위임 Pre에는 현재 정식 루트 턴이 필요합니다"
                             .to_owned(),
                     });
                 }
@@ -2964,7 +3023,7 @@ fn handle_project_response_in_phase(
                     if input.delegated_dispatch_result().is_some() =>
                 {
                     return Err(
-                        "selected delegated Post identity belongs to a superseded formal root turn"
+                        "선택된 위임 Post 식별 정보가 이전 정식 루트 턴에 속합니다"
                             .into(),
                     );
                 }
@@ -3008,7 +3067,11 @@ fn handle_project_response_in_phase(
                 release_authority,
             ) {
                 return Ok(CodexHookResponse::Continue.with_notice(format!(
-                    "Ody terminal association release could not be confirmed: {error}"
+                    "Ody 종료 연결 해제를 확인하지 못했습니다: {error}. 이전 결과: {response:?}\n{}",
+                    crate::operational_failure_entrypoint::diagnostic(Path::new(root.bootstrap_root), context.database_path(), root.cycle_id,
+                        ody_application::services::operational_failure_service::FailurePoint::AssociationRelease,
+                        "association-release", &Sha256Digest::of_payload(input.raw()).to_string(), &error.to_string(),
+                        ody_application::services::operational_failure_service::FailureEffect::Committed)
                 )));
             }
             return if release_authority.is_some() {
@@ -3091,7 +3154,7 @@ fn handle_project_response_in_phase(
                 HookRoute::RootSessionBoundaryCandidate | HookRoute::RootUserBoundaryCandidate => {}
                 _ => {
                     return Err(
-                        "prepared cycle requires initial SessionStart or UserPromptSubmit".into()
+                        "준비된 작업 사이클에는 최초 SessionStart 또는 UserPromptSubmit이 필요합니다".into()
                     );
                 }
             }
@@ -3116,7 +3179,7 @@ fn handle_project_response_in_phase(
     .or_else(|error| {
         if known_product_effect || requires_mode {
             let reason = error.to_string();
-            let category = if reason.contains("싸이클 제어 잠금이 사용 중입니다") {
+            let category = if reason.contains("cycle control lock is busy") {
                 "ControlBusy"
             } else {
                 "AssociationUnavailable"
@@ -3125,7 +3188,7 @@ fn handle_project_response_in_phase(
             Ok(CodexHookResponse::DenyPreTool { reason: notice.clone() }.with_notice(notice))
         } else if input.delegated_dispatch().is_some() {
             Ok(CodexHookResponse::DenyPreTool {
-                reason: format!("Ody project hook denied: {error}"),
+                reason: format!("Ody 프로젝트 훅 거부: {error}"),
             })
         } else {
             Err(error)
@@ -3214,7 +3277,7 @@ fn active_session_notice_in_phase(args: &[String], reads: &mut HookReadPhase) ->
             CompactContinuity::NotRequired | CompactContinuity::Matched
         )
     {
-        return Err("session startup requires exact recovery and compact continuity".into());
+        return Err("세션 시작에는 정확히 일치하는 복구와 압축 연속성이 필요합니다".into());
     }
     let display = stage_notice::for_cycle(&RootContext {
         cycle_id: context.cycle_id(),
@@ -3350,7 +3413,7 @@ fn casual_recovery_notice_in_phase(
     let authority = ControlBoundaryService::recovery_authority_from_snapshot(snapshot.records())?;
     validate_root_authority(&root, &authority)?;
     if context.runtime_session_id() != Some(authority.runtime_session_id()) {
-        return Err("bound session differs from canonical recovery authority".into());
+        return Err("결속된 세션이 정본 복구 권한과 다릅니다".into());
     }
     let recovered = ControlBoundaryService::project_recovery(snapshot, &authority)?;
     if recovered.recovery_integrity() != RecoveryIntegrity::Exact
@@ -3359,7 +3422,7 @@ fn casual_recovery_notice_in_phase(
             CompactContinuity::NotRequired | CompactContinuity::Matched
         )
     {
-        return Err("automatic continuation requires exact recovery and compact continuity".into());
+        return Err("자동 계속 진행에는 정확히 일치하는 복구와 압축 연속성이 필요합니다".into());
     }
     let state = recovered.state();
     if let Some(response) = project_documents::continue_on_prompt_in_snapshot(
@@ -3381,7 +3444,7 @@ fn casual_recovery_notice_in_phase(
             record.source().runtime().runtime_agent_id().value() == Some(input.runtime_session_id())
         })
     {
-        return Err("child input cannot take over the formal root".into());
+        return Err("자식 입력은 정식 루트를 인계받을 수 없습니다".into());
     }
     if reconcile_exact_formal_prompt_replay(input, context.database_path(), &root)? {
         if matches!(
@@ -3439,7 +3502,7 @@ fn recover_case5_terminal_association(
 ) -> EntryResult<()> {
     let stop = input
         .stop()
-        .ok_or("Case 5 terminal association recovery requires an actual Stop boundary")?;
+        .ok_or("Case 5 종료 연결 복구에는 실제 Stop 경계가 필요합니다")?;
     let bootstrap_root = path_text(bootstrap_root, "BootstrapRoot")?;
     let preparation = TerminalPreparationCompositionInput {
         bootstrap_root: &bootstrap_root,
@@ -3486,7 +3549,7 @@ fn case5_legacy_project_root<'a>(
     bootstrap_root: &Path,
 ) -> EntryResult<Option<&'a str>> {
     if context.bootstrap_root() != bootstrap_root {
-        return Err("resolved hook context differs from the verified BootstrapRoot".into());
+        return Err("확인된 훅 문맥이 검증된 BootstrapRoot와 다릅니다".into());
     }
     let bootstrap_root = path_text(bootstrap_root, "BootstrapRoot")?;
     Ok(context.project_root().filter(|stored_project_root| {
@@ -3545,7 +3608,7 @@ fn validate_resolved_context_roots(
     project_root: &Path,
 ) -> EntryResult<()> {
     if context.bootstrap_root() != bootstrap_root {
-        return Err("resolved hook context differs from the verified BootstrapRoot".into());
+        return Err("확인된 훅 문맥이 검증된 BootstrapRoot와 다릅니다".into());
     }
     let expected_project_root = path_text(project_root, "ProjectRoot")?;
     match (context.is_prepared(), context.project_root()) {
@@ -3554,10 +3617,10 @@ fn validate_resolved_context_roots(
             Ok(())
         }
         (true, Some(_)) => {
-            Err("prepared hook context unexpectedly carries durable ProjectRoot identity".into())
+            Err("준비된 훅 문맥에 예기치 않게 영속 ProjectRoot 식별 정보가 있습니다".into())
         }
-        (false, None) => Err("nonempty hook context lacks durable ProjectRoot identity".into()),
-        (false, Some(_)) => Err("durable hook context differs from the derived ProjectRoot".into()),
+        (false, None) => Err("비어 있지 않은 훅 문맥에 영속 ProjectRoot 식별 정보가 없습니다".into()),
+        (false, Some(_)) => Err("영속 훅 문맥이 도출된 ProjectRoot와 다릅니다".into()),
     }
 }
 
@@ -3578,7 +3641,7 @@ fn rebind_terminal_context(
 }
 
 fn formal_cycle_id(project_root: &Path, input: &CodexHookInput) -> EntryResult<String> {
-    let prompt = input.user_prompt().ok_or("formal cycle identity requires UserPromptSubmit")?;
+    let prompt = input.user_prompt().ok_or("정식 작업 사이클 식별 정보에는 UserPromptSubmit이 필요합니다")?;
     let mut exact_boundary =
         format!("{}\0{}\0{}\0", project_root.display(), prompt.session_id(), prompt.turn_id())
             .into_bytes();
@@ -3598,7 +3661,7 @@ fn require_prepared_formal_cycle_identity(
     let expected_cycle_id = formal_cycle_id(project_root, input)?;
     if prepared_cycle_id != expected_cycle_id {
         return Err(format!(
-            "prepared formal cycle {prepared_cycle_id:?} belongs to a different exact user boundary"
+            "준비된 정식 작업 사이클 {prepared_cycle_id:?}는 다른 정확한 사용자 경계에 속합니다"
         )
         .into());
     }
@@ -3627,7 +3690,7 @@ fn reconcile_exact_formal_prompt_replay(
     database: &Path,
     root: &RootContext<'_>,
 ) -> EntryResult<bool> {
-    let prompt = input.user_prompt().ok_or("formal replay requires UserPromptSubmit")?;
+    let prompt = input.user_prompt().ok_or("정식 재현에는 UserPromptSubmit이 필요합니다")?;
     let canonical = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(database, root.cycle_id)?;
     let records = canonical.records();
     let Some((record_index, record)) = records.iter().enumerate().find(|(_, record)| {
@@ -3655,12 +3718,12 @@ fn reconcile_exact_formal_prompt_replay(
     });
     let stored_input = CodexHookInput::read_stored(record.source().payload())?;
     let stored_prompt =
-        stored_input.user_prompt().ok_or("stored formal replay is not UserPromptSubmit")?;
+        stored_input.user_prompt().ok_or("저장된 정식 재현이 UserPromptSubmit이 아닙니다")?;
     if is_first_request {
         if user_prompt_intent(stored_prompt.prompt()) != UserPromptIntent::Start
             || !stored_source_is_formal_turn(records, record_index)
         {
-            return Err("stored first-request replay lacks the exact start marker".into());
+            return Err("저장된 최초 요청 재현에 정확한 시작 표식이 없습니다".into());
         }
         let receipt = CanonicalCommitReceipt::new(
             CommitDisposition::AlreadyPresent,
@@ -3681,7 +3744,7 @@ fn reconcile_exact_formal_prompt_replay(
     } else {
         if !stored_source_is_formal_turn(records, record_index) {
             return Err(
-                "stored formal-owner replay lacks an exact recovery or legacy continue/start boundary"
+                "저장된 정식 담당자 재현에 정확한 복구 또는 레거시 계속/시작 경계가 없습니다"
                     .into(),
             );
         }
@@ -3710,7 +3773,7 @@ fn reconcile_exact_formal_prompt_replay(
                 canonical_database: database,
                 logical_cycle_id: root.cycle_id,
                 source_owner_record_id: previous_owner
-                    .ok_or("cross-session replay lacks its prior formal owner")?
+                    .ok_or("세션 간 재현에 이전 정식 담당자가 없습니다")?
                     .source()
                     .record_id(),
                 destination_source: record.source(),
@@ -3732,7 +3795,7 @@ fn reconcile_stranded_first_admission(
 ) -> EntryResult<bool> {
     let prompt = input
         .user_prompt()
-        .ok_or("stranded first-admission reconciliation requires UserPromptSubmit")?;
+        .ok_or("미완결 최초 실행 허용의 정합성 복구에는 UserPromptSubmit이 필요합니다")?;
     let intent = user_prompt_intent(prompt.prompt());
     if !matches!(intent, UserPromptIntent::Start | UserPromptIntent::Recovery) {
         return Ok(false);
@@ -3748,7 +3811,7 @@ fn reconcile_stranded_first_admission(
         || record.source().kind() != CanonicalSourceKind::UserBoundary
         || !stored_source_is_formal_turn(records, 0)
     {
-        return Err("canonical cycle lacks one exact formal first request".into());
+        return Err("정본 작업 사이클에 정확한 정식 최초 요청 하나가 없습니다".into());
     }
     if !matches!(
         canonical.state().view(),
@@ -3760,9 +3823,9 @@ fn reconcile_stranded_first_admission(
     }
     let stored_input = CodexHookInput::read_stored(record.source().payload())?;
     let stored_prompt =
-        stored_input.user_prompt().ok_or("stored first request is not UserPromptSubmit")?;
+        stored_input.user_prompt().ok_or("저장된 최초 요청이 UserPromptSubmit이 아닙니다")?;
     if user_prompt_intent(stored_prompt.prompt()) != UserPromptIntent::Start {
-        return Err("stored first request lacks its exact Start authority".into());
+        return Err("저장된 최초 요청에 정확한 Start 권한이 없습니다".into());
     }
     let exact_original_start = intent == UserPromptIntent::Start
         && record.source().payload() == input.raw()
@@ -3819,7 +3882,7 @@ fn terminal_stop_bypasses_root_turn_filter(
 fn final_close_pre_tool_denial() -> CodexHookResponse {
     CodexHookResponse::DenyPreTool {
         reason: format!(
-            "Ody 프로젝트 훅 거부: 같은 root runtime turn의 영속 FinalClose 뒤에 PreToolUse가 도착했습니다. \
+            "Ody 프로젝트 훅 거부: PreToolUse가 동일한 root 런타임 turn의 영속 FinalClose 이후에 도착했습니다. \
              FinalClose는 종료 상태이며 새 turn이나 ‘계속’ 입력으로 재개되지 않습니다. \
              확정된 최종 응답을 전달하고 실제 root Stop의 종료 결속·연결 해제를 따르세요. \
              해제 후 Ody 유지보수는 현재 승인 안에서, 새 제품 변경은 {FORMAL_CYCLE_START_MARKER} 접수 후 처리하세요."
@@ -4117,7 +4180,7 @@ fn subagent_start_is_formal_in_snapshot_with_sessions(
     state: CycleState,
     sessions: Option<&Path>,
 ) -> EntryResult<bool> {
-    let observation = input.subagent_start().ok_or("formal Start gate requires SubagentStart")?;
+    let observation = input.subagent_start().ok_or("정식 Start 게이트에는 SubagentStart가 필요합니다")?;
     if DelegatedAttempt::from_active(state).is_err()
         || !(0..records.len()).any(|position| stored_source_is_formal_turn(records, position))
     {
@@ -4133,13 +4196,13 @@ fn subagent_start_is_formal_in_snapshot_with_sessions(
         let pre = records
             .iter()
             .find(|record| record.source().record_id() == pre_id)
-            .ok_or("selected spawn Pre source is absent")?;
+            .ok_or("선택된 생성 호출의 Pre 원본이 없습니다")?;
         let post = post_id
             .map(|id| {
                 records
                     .iter()
                     .find(|record| record.source().record_id() == id)
-                    .ok_or("selected spawn Post source is absent")
+                    .ok_or("선택된 생성 호출의 Post 원본이 없습니다")
             })
             .transpose()?;
         let Some(sessions) = sessions else { return Ok(false) };
@@ -4230,13 +4293,13 @@ fn route_ongoing_runtime_recovery(
     database: &Path,
     root: &RootContext<'_>,
 ) -> EntryResult<CodexHookResponse> {
-    let prompt = input.user_prompt().ok_or("runtime recovery requires UserPromptSubmit")?;
+    let prompt = input.user_prompt().ok_or("런타임 복구에는 UserPromptSubmit이 필요합니다")?;
     reconcile_stranded_first_admission(input, database, root)?;
     let return_notice = recover_returns::prepare_recovery(database, root)?;
     let snapshot = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(database, root.cycle_id)?;
     let records = snapshot.records();
     let state = snapshot.state();
-    let attempt = state.attempt().ok_or("runtime recovery requires an active attempt")?;
+    let attempt = state.attempt().ok_or("런타임 복구에는 활성 시도가 필요합니다")?;
     let handoff_stage = match state.view() {
         CycleStateView::Waiting { resume_at, .. } => resume_at,
         _ => attempt.stage(),
@@ -4247,11 +4310,11 @@ fn route_ongoing_runtime_recovery(
         records.iter().find(|record| record.source().record_id() == record_id)
     {
         if existing.source().payload() != input.raw() {
-            return Err("runtime recovery replay differs from durable evidence".into());
+            return Err("런타임 복구 재현이 영속 증거와 다릅니다".into());
         }
         existing.source().clone()
     } else {
-        let latest = records.last().ok_or("runtime recovery lacks a canonical head")?;
+        let latest = records.last().ok_or("런타임 복구에 정본 head가 없습니다")?;
         CanonicalSourceEnvelope::new(
             CanonicalSourceInput {
                 record_id,
@@ -4281,7 +4344,7 @@ fn route_ongoing_runtime_recovery(
         .rev()
         .find(|position| stored_source_is_formal_turn(&records, *position))
         .and_then(|position| records.get(position))
-        .ok_or("runtime recovery lacks a prior admitted formal owner")?;
+        .ok_or("런타임 복구에 이전에 허용된 정식 담당자가 없습니다")?;
     let crosses_session = previous_owner.source().runtime().runtime_session_ref().value()
         != Some(prompt.session_id());
     let authority =
@@ -4326,7 +4389,7 @@ fn route_ongoing_runtime_recovery(
     let handoff_evidence = open_evidence_read_only(database)?;
     let handoff_state = handoff_evidence.replay_cycle(root.cycle_id)?;
     if handoff_state != state || handoff_state.attempt() != Some(attempt) {
-        return Err("runtime recovery handoff changed the exact Stage or attempt".into());
+        return Err("런타임 복구 인계가 정확한 Stage 또는 시도를 변경했습니다".into());
     }
     next_operation_response(database, root).map(|response| {
         if return_notice.is_empty() { response } else { response.with_notice(return_notice) }
@@ -4351,11 +4414,11 @@ fn persist_runtime_handoff(
     database: &Path,
     root: &RootContext<'_>,
 ) -> EntryResult<()> {
-    let prompt = input.user_prompt().ok_or("runtime handoff requires UserPromptSubmit")?;
+    let prompt = input.user_prompt().ok_or("런타임 인계에는 UserPromptSubmit이 필요합니다")?;
     let snapshot = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(database, root.cycle_id)?;
     let records = snapshot.records();
     let state = snapshot.state();
-    let handoff_attempt = state.attempt().ok_or("runtime handoff requires an active attempt")?;
+    let handoff_attempt = state.attempt().ok_or("런타임 인계에는 활성 시도가 필요합니다")?;
     let handoff_stage = handoff_attempt.stage();
     let raw_hash = Sha256Digest::of_payload(input.raw());
     let record_id = format!("{}-codex-runtime-handoff-{raw_hash}", root.cycle_id);
@@ -4363,11 +4426,11 @@ fn persist_runtime_handoff(
         records.iter().find(|record| record.source().record_id() == record_id)
     {
         if existing.source().payload() != input.raw() {
-            return Err("runtime handoff replay differs from durable evidence".into());
+            return Err("런타임 인계 재현이 영속 증거와 다릅니다".into());
         }
         existing.source().clone()
     } else {
-        let latest = records.last().ok_or("runtime handoff lacks a canonical head")?;
+        let latest = records.last().ok_or("런타임 인계에 정본 head가 없습니다")?;
         CanonicalSourceEnvelope::new(
             CanonicalSourceInput {
                 record_id,
@@ -4397,7 +4460,7 @@ fn persist_runtime_handoff(
         .rev()
         .find(|position| stored_source_is_formal_turn(&records, *position))
         .and_then(|position| records.get(position))
-        .ok_or("runtime handoff lacks a prior admitted formal owner")?;
+        .ok_or("런타임 인계에 이전에 허용된 정식 담당자가 없습니다")?;
     let crosses_session = previous_owner.source().runtime().runtime_session_ref().value()
         != Some(prompt.session_id());
     let authority =
@@ -4451,7 +4514,7 @@ fn exact_stage4_timeout_correction_route(
         return Ok(false);
     }
     let prompt =
-        input.user_prompt().ok_or("Stage 4 timeout correction requires UserPromptSubmit")?;
+        input.user_prompt().ok_or("Stage 4 시간 초과 정정에는 UserPromptSubmit이 필요합니다")?;
     let intent = user_prompt_intent(prompt.prompt());
     let stored_legacy_handoff_replay =
         matches!(intent, UserPromptIntent::PlanDecision | UserPromptIntent::Start)
@@ -4481,32 +4544,32 @@ fn route_stage4_timeout_correction(
     root: &RootContext<'_>,
 ) -> EntryResult<CodexHookResponse> {
     let prompt =
-        input.user_prompt().ok_or("Stage 4 timeout correction requires UserPromptSubmit")?;
+        input.user_prompt().ok_or("Stage 4 시간 초과 정정에는 UserPromptSubmit이 필요합니다")?;
     persist_runtime_handoff(input, database, root)?;
 
     let preflight =
         open_delegated_read_only(database)?.preflight_stage4_timeout_correction(root.cycle_id)?;
     let handoff_record_id = preflight
         .handoff_record_id()
-        .ok_or("Stage 4 timeout correction lacks its exact runtime handoff")?;
+        .ok_or("Stage 4 시간 초과 정정에 정확한 런타임 인계가 없습니다")?;
     if preflight.requires_handoff() {
-        return Err("Stage 4 timeout correction did not persist its runtime handoff".into());
+        return Err("Stage 4 시간 초과 정정이 런타임 인계를 영속 저장하지 않았습니다".into());
     }
     let raw_hash = Sha256Digest::of_payload(input.raw());
     if handoff_record_id != runtime_handoff_record_id(root.cycle_id, raw_hash) {
-        return Err("Stage 4 timeout correction handoff differs from the exact prompt".into());
+        return Err("Stage 4 시간 초과 정정 인계가 정확한 프롬프트와 다릅니다".into());
     }
     let handoff_captured_at = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(database, root.cycle_id)?.into_records()
         .into_iter()
         .find(|record| record.source().record_id() == handoff_record_id)
-        .ok_or("Stage 4 timeout correction handoff source is missing")?
+        .ok_or("Stage 4 시간 초과 정정 인계 원본이 없습니다")?
         .source()
         .captured_at()
         .to_owned();
     let authority = open_control_read_only(database)?.recovery_authority(root.cycle_id)?;
     validate_root_authority(root, &authority)?;
     if authority.runtime_session_id() != prompt.session_id() {
-        return Err("Stage 4 timeout correction session differs from the durable authority".into());
+        return Err("Stage 4 시간 초과 정정 세션이 영속 권한과 다릅니다".into());
     }
     let source = CanonicalSourceEnvelope::new(
         CanonicalSourceInput {
@@ -4577,13 +4640,13 @@ fn json_optional(value: Option<&str>) -> String {
 
 fn current_codex_thread_id() -> EntryResult<String> {
     match std::env::var("CODEX_THREAD_ID") {
-        Ok(value) if value.trim().is_empty() => Err("CODEX_THREAD_ID must not be blank".into()),
+        Ok(value) if value.trim().is_empty() => Err("CODEX_THREAD_ID는 공백이거나 비어 있으면 안 됩니다".into()),
         Ok(value) => Ok(value),
         Err(std::env::VarError::NotPresent) => Err(
-            "CODEX_THREAD_ID is unavailable; hook mutation requires internally derived Codex session identity"
+            "CODEX_THREAD_ID를 사용할 수 없습니다; 훅 변경에는 내부에서 도출된 Codex 세션 식별 정보가 필요합니다"
                 .into(),
         ),
-        Err(std::env::VarError::NotUnicode(_)) => Err("CODEX_THREAD_ID must be valid UTF-8".into()),
+        Err(std::env::VarError::NotUnicode(_)) => Err("CODEX_THREAD_ID는 유효한 UTF-8이어야 합니다".into()),
     }
 }
 
@@ -4635,6 +4698,9 @@ fn resolve_effect_control_suffix(
     records: &[StoredCanonicalSource],
     state: CycleState,
 ) -> EntryResult<ody_application::services::control_boundary_service::SettledControlSuffix<'_>> {
+    let records = match records.iter().position(ody_application::services::operational_failure_service::is_record) {
+        Some(position) => &records[..position], None => records,
+    };
     if state.attempt().is_some_and(|attempt| attempt.stage().number() >= 4) {
         Ok(resolve_delegated_control_suffix(records)?)
     } else {
@@ -4651,6 +4717,9 @@ fn constrain_next_operation_except(
     if contract.operation().is_none()
         && contract.runtime_recovery_operation().is_none()
         && contract.omission_report_operation().is_none()
+        && !matches!(contract.current_state(),
+            CycleStateView::Active(_) | CycleStateView::Waiting { .. }
+                | CycleStateView::Blocked(_) | CycleStateView::ReportCloseOperations(_))
     {
         return Ok(contract);
     }
@@ -4668,6 +4737,9 @@ fn constrain_next_operation_from_snapshot(
     if contract.operation().is_none()
         && contract.runtime_recovery_operation().is_none()
         && contract.omission_report_operation().is_none()
+        && !matches!(contract.current_state(),
+            CycleStateView::Active(_) | CycleStateView::Waiting { .. }
+                | CycleStateView::Blocked(_) | CycleStateView::ReportCloseOperations(_))
     {
         return Ok(contract);
     }
@@ -4769,7 +4841,7 @@ fn route(
         )
     {
         return Err(
-            "root composition requires --cycle-id, --repo-root, and --root-logical-id together"
+            "루트 구성에는 --cycle-id, --repo-root, --root-logical-id를 함께 지정해야 합니다"
                 .into(),
         );
     }
@@ -4810,7 +4882,7 @@ fn route(
         | HookRoute::RootUserBoundaryCandidate
         | HookRoute::DelegatedDispatchCandidate
         | HookRoute::DelegatedTechnicalResultCandidate => {
-            Err("hook route lacks a safe composition outcome".into())
+            Err("훅 경로에 안전한 구성 결과가 없습니다".into())
         }
     }
 }
@@ -4822,7 +4894,7 @@ fn route_delegated_dispatch(
 ) -> EntryResult<CodexHookResponse> {
     let observation = input
         .delegated_dispatch()
-        .ok_or("delegated dispatch route requires selected PreToolUse")?;
+        .ok_or("위임 디스패치 경로에는 선택된 PreToolUse가 필요합니다")?;
     if input.tool_activity().is_some_and(|tool| {
         tool.kind == ody_project_system::codex_hook::activity::ToolActivityKind::TriggerTurn
     }) {
@@ -4848,13 +4920,13 @@ fn route_delegated_dispatch(
         let view = delegated.project(root.cycle_id, state)?;
         let (injection, injection_record_id) = reserved_dispatch(&view)?;
         let dispatch_authority = ody_application::services::delegated_lifecycle_service::initial_review::dispatch_authority(&records, injection_record_id)?
-            .ok_or("delegated launch requires the current root's issued instruction")?;
+            .ok_or("위임 실행 시작에는 현재 루트가 발행한 지시가 필요합니다")?;
         if observation.session_id() != injection.expected_runtime_session_id()
             || observation.turn_id() != injection.expected_runtime_turn_id()
             || authority.root_logical_agent_id() != injection.expected_logical_parent_id()
         {
             return Err(
-                "runtime session, turn, or parent does not match the durable injection".into()
+                "런타임 세션, 턴 또는 부모가 영속 지시 주입과 일치하지 않습니다".into()
             );
         }
         let logical_task_name = if let Some(logical_task_name) = observation.logical_task_name() {
@@ -4872,10 +4944,10 @@ fn route_delegated_dispatch(
             logical_task_name
         } else {
             let exact_prompt = std::str::from_utf8(injection.exact_prompt())
-                .map_err(|_| "durable delegated prompt is not UTF-8")?;
+                .map_err(|_| "영속 위임 프롬프트가 UTF-8이 아닙니다")?;
             if observation.exact_message() != Some(exact_prompt) {
                 return Err(
-                    "task-name-free delegated dispatch message differs from the durable exact prompt"
+                    "작업 이름 없는 위임 디스패치 메시지가 영속 저장된 정확한 프롬프트와 다릅니다"
                         .into(),
                 );
             }
@@ -4924,7 +4996,7 @@ fn route_delegated_dispatch(
         Ok(Some(notice)) => CodexHookResponse::Continue.with_notice(notice),
         Ok(None) => CodexHookResponse::Continue.without_notice(),
         Err(error) => CodexHookResponse::DenyPreTool {
-            reason: format!("Ody delegated dispatch denied: {error}"),
+            reason: format!("Ody 위임 디스패치 거부: {error}"),
         },
     })
 }
@@ -4956,7 +5028,7 @@ fn route_delegated_post_in_snapshot(
 ) -> EntryResult<CodexHookResponse> {
     let observation = input
         .delegated_dispatch_result()
-        .ok_or("delegated Post route requires selected PostToolUse")?;
+        .ok_or("위임 Post 경로에는 선택된 PostToolUse가 필요합니다")?;
     let authority = open_control(database)?.recovery_authority(root.cycle_id)?;
     validate_root_authority(root, &authority)?;
     let raw_hash = input.original_event_hash();
@@ -4995,7 +5067,7 @@ fn route_delegated_post_in_snapshot(
         ),
         DurableDelegatedLifecycleView::AwaitingInjection(_)
         | DurableDelegatedLifecycleView::DispatchReserved(_) => {
-            return Err("no durable selected Pre is awaiting this Post".into());
+            return Err("이 Post를 기다리는 영속 저장된 선택 Pre가 없습니다".into());
         }
     };
     let logical_task_name = post_logical_task_name(observation, injection)?;
@@ -5006,7 +5078,7 @@ fn route_delegated_post_in_snapshot(
         || observation.turn_id() != injection.expected_runtime_turn_id()
         || authority.root_logical_agent_id() != injection.expected_logical_parent_id()
     {
-        return Err("delegated Post does not match the durable injection authority".into());
+        return Err("위임 Post가 영속 지시 주입 권한과 일치하지 않습니다".into());
     }
     let correlation = DelegatedDispatchCorrelation::new(
         injection.dispatch_id(),
@@ -5082,7 +5154,7 @@ fn bind_retained_start_after_post_with_sessions(
             &start, &records, state, sessions,
         )? {
             if selected.is_some() {
-                return Err("multiple retained Starts match the selected spawn".into());
+                return Err("보관된 여러 Start가 선택된 생성 호출과 일치합니다".into());
             }
             selected = Some(start);
         }
@@ -5110,10 +5182,10 @@ fn post_logical_task_name(
         return Ok(logical_task_name.to_owned());
     }
     let exact_prompt = std::str::from_utf8(injection.exact_prompt())
-        .map_err(|_| "durable delegated prompt is not UTF-8")?;
+        .map_err(|_| "영속 위임 프롬프트가 UTF-8이 아닙니다")?;
     if observation.exact_message() != Some(exact_prompt) {
         return Err(
-            "task-name-free delegated Post message differs from the durable exact prompt".into()
+            "작업 이름 없는 위임 Post 메시지가 영속 저장된 정확한 프롬프트와 다릅니다".into()
         );
     }
     Ok(injection.logical_agent_id().to_owned())
@@ -5134,7 +5206,7 @@ fn post_dispatch_boundary(
     }
     let logical_task_handle = observation
         .logical_task_handle()
-        .ok_or("delegated Post response lacks both a logical task handle and runtime agent id")?;
+        .ok_or("위임 Post 응답에 논리 작업 핸들과 런타임 에이전트 ID가 모두 없습니다")?;
     Ok(DelegatedDispatchBoundary::post_tool_use(
         correlation,
         raw_hash,
@@ -5162,7 +5234,7 @@ fn route_subagent_start_in_snapshot(
     records: &[StoredCanonicalSource],
     state: CycleState,
 ) -> EntryResult<CodexHookResponse> {
-    let observation = input.subagent_start().ok_or("SubagentStart route requires its event")?;
+    let observation = input.subagent_start().ok_or("SubagentStart 경로에는 해당 이벤트가 필요합니다")?;
     let delegated = open_delegated(database)?;
     match DelegatedLifecycleService::project_snapshot(records, state)? {
         DurableDelegatedLifecycleView::FollowupPending(p) => {
@@ -5171,7 +5243,7 @@ fn route_subagent_start_in_snapshot(
                 || !bound.matches_runtime_agent_id(observation.agent_id())
                 || bound.runtime_agent_type().is_some_and(|value| value != observation.agent_type())
             {
-                return Err("followup Start does not name its dispatched existing worker".into());
+                return Err("후속 Start가 디스패치된 기존 담당자를 지정하지 않습니다".into());
             }
             return Ok(CodexHookResponse::Continue.with_notice("기존 담당의 후속 작업 시작"));
         }
@@ -5272,7 +5344,7 @@ fn route_subagent_start_in_snapshot(
         DurableDelegatedLifecycleView::RuntimeBound(bound) => {
             if !bound_start_matches(&bound, observation) {
                 return Err(
-                    "SubagentStart identity differs from the durable runtime binding".into()
+                    "SubagentStart 식별 정보가 영속 런타임 바인딩과 다릅니다".into()
                 );
             }
         }
@@ -5280,18 +5352,18 @@ fn route_subagent_start_in_snapshot(
             if started.boundary().raw_payload_hash() != Sha256Digest::of_payload(input.raw())
                 || !start_boundary_matches(started.boundary(), observation)
             {
-                return Err("SubagentStart replay differs from the durable runtime start".into());
+                return Err("SubagentStart 재현이 영속 런타임 시작과 다릅니다".into());
             }
         }
         DurableDelegatedLifecycleView::EarlyStopReceivedAwaitingPost(stopped) => {
             if !early_stop_boundary_matches(stopped.boundary(), observation) {
-                return Err("SubagentStart identity differs from the durable early Stop".into());
+                return Err("SubagentStart 식별 정보가 영속 저장된 조기 Stop과 다릅니다".into());
             }
         }
         DurableDelegatedLifecycleView::ResultReceivedUnjudged(result) => {
             if !bound_start_matches(result.bound(), observation) {
                 return Err(
-                    "SubagentStart identity differs from the durable completed runtime".into()
+                    "SubagentStart 식별 정보가 영속 저장된 완료 런타임과 다릅니다".into()
                 );
             }
         }
@@ -5335,7 +5407,7 @@ fn matching_subagent_start_authority(
     let authority = open_control(database)?.recovery_authority(root.cycle_id)?;
     validate_root_authority(root, &authority)?;
     if observation.session_id() != injection.expected_runtime_session_id() {
-        return Err("SubagentStart runtime session differs from the durable dispatch".into());
+        return Err("SubagentStart 런타임 세션이 영속 디스패치와 다릅니다".into());
     }
     dispatch_runtime_authority(root, &authority, injection)
 }
@@ -5387,7 +5459,7 @@ fn route_subagent_stop(
     database: &Path,
     root: &RootContext<'_>,
 ) -> EntryResult<CodexHookResponse> {
-    let stop = input.subagent_stop().ok_or("SubagentStop route requires its event")?;
+    let stop = input.subagent_stop().ok_or("SubagentStop 경로에는 해당 이벤트가 필요합니다")?;
     let receipt = match retained_returns::retain(input, database, root) {
         Ok(receipt) => receipt,
         Err(error) => {
@@ -5476,9 +5548,9 @@ fn persist_subagent_stop_in_snapshot(
             && row.source().runtime().runtime_agent_id().value() == Some(observation.agent_id())
     }) {
         if stored.source().payload()
-            != stop.last_assistant_message().ok_or("return replay lacks final")?.as_bytes()
+            != stop.last_assistant_message().ok_or("반환 재현에 최종 메시지가 없습니다")?.as_bytes()
         {
-            return Err("return replay changed the final answer of an already received turn".into());
+            return Err("반환 재현이 이미 수신된 턴의 최종 응답을 변경했습니다".into());
         }
         return Ok(());
     }
@@ -5549,9 +5621,9 @@ fn persist_subagent_stop_in_snapshot(
             validate_stop_identity(result.bound(), observation)?;
             let exact_return = stop
                 .last_assistant_message()
-                .ok_or("SubagentStop replay lacks the exact delegated final message")?;
+                .ok_or("SubagentStop 재현에 정확한 위임 최종 메시지가 없습니다")?;
             if result.exact_payload() != exact_return.as_bytes() {
-                return Err("SubagentStop replay differs from the durable raw return".into());
+                return Err("SubagentStop 재현이 영속 저장된 반환 원문과 다릅니다".into());
             }
         }
         DurableDelegatedLifecycleView::FollowupPending(pending)
@@ -5571,7 +5643,7 @@ fn persist_subagent_stop_in_snapshot(
         DurableDelegatedLifecycleView::AwaitingInjection(_)
         | DurableDelegatedLifecycleView::DispatchReserved(_)
         | DurableDelegatedLifecycleView::FollowupPending(_) => {
-            return Err("delegated runtime binding is not durable".into());
+            return Err("위임 런타임 바인딩이 영속 저장되지 않았습니다".into());
         }
     }
     Ok(())
@@ -5590,7 +5662,7 @@ fn return_source_for_bound(
         let stored_binding = records
             .iter()
             .find(|record| record.source().record_id() == bound.binding_record_id())
-            .ok_or("durable delegated Stop binding source is missing")?;
+            .ok_or("영속 위임 Stop 바인딩 원본이 없습니다")?;
         validate_stop_identity(bound, stop.observation())?;
         return agent_return_source(
             root,
@@ -5607,10 +5679,10 @@ fn return_source_for_bound(
         if source.payload()
             != stop
                 .last_assistant_message()
-                .ok_or("SubagentStop lacks the exact delegated final message")?
+                .ok_or("SubagentStop에 정확한 위임 최종 메시지가 없습니다")?
                 .as_bytes()
         {
-            return Err("SubagentStop replay differs from the durable early Stop".into());
+            return Err("SubagentStop 재현이 영속 저장된 조기 Stop과 다릅니다".into());
         }
         return Ok(source);
     }
@@ -5634,15 +5706,15 @@ fn early_stop_runtime_source(
     let observation = stop.observation();
     let injection = observed.reservation().injection();
     if observation.session_id() != injection.expected_runtime_session_id() {
-        return Err("SubagentStop runtime session differs from the durable dispatch".into());
+        return Err("SubagentStop 런타임 세션이 영속 디스패치와 다릅니다".into());
     }
     let dispatch_authority = dispatch_runtime_authority(root, authority, injection)?;
     let exact_return = stop
         .last_assistant_message()
-        .ok_or("SubagentStop lacks the exact delegated final message")?;
+        .ok_or("SubagentStop에 정확한 위임 최종 메시지가 없습니다")?;
     if !injection.exact_return_matches_delegated_correlation(exact_return.as_bytes()) {
         return Err(
-            "SubagentStop final message lacks the exact delegated return correlation".into()
+            "SubagentStop 최종 메시지에 정확한 위임 반환 상관관계 정보가 없습니다".into()
         );
     }
 
@@ -5690,7 +5762,7 @@ fn validate_early_stop_replay(
     let stored = records
         .iter()
         .find(|record| record.source().record_id() == stopped.stop_record_id())
-        .ok_or("durable early delegated Stop source is missing")?;
+        .ok_or("영속 저장된 조기 위임 Stop 원본이 없습니다")?;
     let original = CodexHookInput::read_stored(stored.source().payload())?;
     if stored.source().cycle_id() != cycle_id
         || stored.source().kind() != CanonicalSourceKind::RuntimeBoundary
@@ -5699,7 +5771,7 @@ fn validate_early_stop_replay(
             != stop.last_assistant_message()
         || !early_stop_boundary_matches(stopped.boundary(), stop.observation())
     {
-        return Err("SubagentStop replay differs from the durable early Stop".into());
+        return Err("SubagentStop 재현이 영속 저장된 조기 Stop과 다릅니다".into());
     }
     Ok(())
 }
@@ -5765,12 +5837,12 @@ fn early_stop_completion_sources(
     authority: &RecoveryAuthority,
 ) -> EntryResult<PostObservedStopSources> {
     let Some((stopped, stored)) = early_stop_for_pending(records, pending)? else {
-        return Err("durable early delegated Stop source is missing".into());
+        return Err("영속 저장된 조기 위임 Stop 원본이 없습니다".into());
     };
     let stored_input = CodexHookInput::read_stored(stored.source().payload())?;
     let stop = stored_input
         .subagent_stop()
-        .ok_or("durable early delegated Stop source is not SubagentStop")?;
+        .ok_or("영속 저장된 조기 위임 Stop 원본이 SubagentStop이 아닙니다")?;
     let raw_hash = stored_input.original_event_hash();
     let binding_record_id = subagent_stop_early_binding_record_id(root.cycle_id, raw_hash);
     let bound = stopped.bind_runtime(pending, &binding_record_id)?;
@@ -5818,24 +5890,24 @@ fn early_stop_return_source(
 ) -> EntryResult<CanonicalSourceEnvelope> {
     validate_root_authority(root, authority)?;
     let Some((stopped, stored)) = early_stop_for_pending(records, bound.pending_dispatch())? else {
-        return Err("durable early delegated Stop source is missing".into());
+        return Err("영속 저장된 조기 위임 Stop 원본이 없습니다".into());
     };
     let input = CodexHookInput::read_stored(stored.source().payload())?;
     let stop =
-        input.subagent_stop().ok_or("durable early delegated Stop source is not SubagentStop")?;
+        input.subagent_stop().ok_or("영속 저장된 조기 위임 Stop 원본이 SubagentStop이 아닙니다")?;
     let raw_hash = Sha256Digest::of_payload(input.raw());
     let expected_record_id = subagent_stop_early_record_id(root.cycle_id, raw_hash);
     let injection = bound.reservation().injection();
     let exact_return = stop
         .last_assistant_message()
-        .ok_or("SubagentStop lacks the exact delegated final message")?;
+        .ok_or("SubagentStop에 정확한 위임 최종 메시지가 없습니다")?;
     if stopped.stop_record_id() != expected_record_id
         || stored.source().kind() != CanonicalSourceKind::RuntimeBoundary
         || !matches!(stored.action(), Some(PersistedCycleAction::DelegatedEarlyStop(_)))
         || stored.source().payload() != input.raw()
         || !injection.exact_return_matches_delegated_correlation(exact_return.as_bytes())
     {
-        return Err("SubagentStop replay differs from the durable early Stop".into());
+        return Err("SubagentStop 재현이 영속 저장된 조기 Stop과 다릅니다".into());
     }
     agent_return_source(root, &input, stop, bound, authority, stored.source().captured_at())
 }
@@ -5882,19 +5954,19 @@ fn post_observed_stop_sources(
     let observation = stop.observation();
     let injection = pending.reservation().injection();
     if observation.session_id() != injection.expected_runtime_session_id() {
-        return Err("SubagentStop runtime session differs from the durable dispatch".into());
+        return Err("SubagentStop 런타임 세션이 영속 디스패치와 다릅니다".into());
     }
     if authority.root_logical_agent_id() != injection.expected_logical_parent_id() {
-        return Err("SubagentStop parent differs from the durable dispatch".into());
+        return Err("SubagentStop 부모가 영속 디스패치와 다릅니다".into());
     }
     let exact_return = stop
         .last_assistant_message()
-        .ok_or("SubagentStop lacks the exact delegated final message")?;
+        .ok_or("SubagentStop에 정확한 위임 최종 메시지가 없습니다")?;
     if pending.post_boundary().runtime_agent_candidate().is_none()
         && !injection.exact_return_matches_delegated_correlation(exact_return.as_bytes())
     {
         return Err(
-            "SubagentStop final message lacks the exact delegated return correlation".into()
+            "SubagentStop 최종 메시지에 정확한 위임 반환 상관관계 정보가 없습니다".into()
         );
     }
 
@@ -5948,7 +6020,7 @@ fn agent_return_source(
     validate_stop_identity(bound, observation)?;
     let exact_return = stop
         .last_assistant_message()
-        .ok_or("SubagentStop lacks the exact delegated final message")?;
+        .ok_or("SubagentStop에 정확한 위임 최종 메시지가 없습니다")?;
     let raw_hash = Sha256Digest::of_payload(input.raw());
     let return_record_id = subagent_stop_return_record_id(root.cycle_id, raw_hash);
     let runtime_session_id = known("runtime_session_id", observation.session_id())?;
@@ -6020,7 +6092,7 @@ fn validate_stop_identity(
         || !bound.matches_runtime_agent_id(observation.agent_id())
         || bound.runtime_agent_type().is_some_and(|value| value != observation.agent_type())
     {
-        return Err("delegated stop identity differs from the durable runtime binding".into());
+        return Err("위임 종료 식별 정보가 영속 런타임 바인딩과 다릅니다".into());
     }
     Ok(())
 }
@@ -6036,7 +6108,7 @@ fn route_user_prompt(
     database: &Path,
     root: &RootContext<'_>,
 ) -> EntryResult<CodexHookResponse> {
-    let prompt = input.user_prompt().ok_or("root user route requires UserPromptSubmit")?;
+    let prompt = input.user_prompt().ok_or("루트 사용자 경로에는 UserPromptSubmit이 필요합니다")?;
     let intent = user_prompt_intent(prompt.prompt());
     let evidence = open_evidence(database)?;
     let records = evidence.read_cycle(root.cycle_id)?;
@@ -6055,7 +6127,7 @@ fn route_user_prompt(
             || existing.source().runtime().runtime_turn_ref().value() != Some(prompt.turn_id())
             || existing.source().runtime().logical_agent_id().value() != Some("xavi-user")
         {
-            return Err("user prompt replay differs from the durable exact boundary".into());
+            return Err("사용자 프롬프트 재현이 영속 저장된 정확한 경계와 다릅니다".into());
         }
         return next_operation_response(database, root).map(CodexHookResponse::without_notice);
     }
@@ -6102,13 +6174,13 @@ fn route_user_prompt(
         )
     {
         let (wait, plan_id) = latest_stage3_plan_wait(&records)
-            .ok_or("approval prompt lacks its exact durable wait and recovery suffix")?;
+            .ok_or("승인 프롬프트에 정확한 영속 대기와 복구 접미 기록이 없습니다")?;
         let authority = open_control(database)?.recovery_authority(root.cycle_id)?;
         validate_root_authority(root, &authority)?;
         if authority.runtime_session_id() != prompt.session_id() {
             return Ok(CodexHookResponse::Block {
                 reason: format!(
-                    "Ody plan-decision prompt denied: {FORMAL_CYCLE_PLAN_DECISION_MARKER:?} may answer this Stage 3 plan only in the same runtime session. A new-formal-root handoff requires a prompt containing the exact marker {FORMAL_CYCLE_RECOVERY_MARKER:?}."
+                    "Ody 계획 결정 프롬프트 거부: {FORMAL_CYCLE_PLAN_DECISION_MARKER:?}는 동일한 런타임 세션에서만 이 Stage 3 계획에 응답할 수 있습니다. 새 정식 루트로 인계하려면 정확한 표식 {FORMAL_CYCLE_RECOVERY_MARKER:?}가 포함된 프롬프트가 필요합니다."
                 ),
             });
         }
@@ -6121,12 +6193,12 @@ fn route_user_prompt(
     } else {
         let reason = match intent {
             UserPromptIntent::PlanDecision => format!(
-                "Ody plan-decision prompt denied: {FORMAL_CYCLE_PLAN_DECISION_MARKER:?} is only the same-session Stage 3 answer while Waiting(UserApproval, resume_at=UserApproval); it does not authorize active, blocked, timeout, clarification, cross-session, or general progression."
+                "Ody 계획 결정 프롬프트 거부: {FORMAL_CYCLE_PLAN_DECISION_MARKER:?}는 Waiting(UserApproval, resume_at=UserApproval) 상태에서 동일 세션의 Stage 3 응답에만 해당합니다; 활성 상태, 차단 상태, 시간 초과, 명확화, 세션 간 전환 또는 일반적인 진행을 허가하지 않습니다."
             ),
             UserPromptIntent::Recovery => format!(
-                "Ody recovery prompt denied: the exact recovery marker {FORMAL_CYCLE_RECOVERY_MARKER:?} did not match a supported new-formal-root runtime handoff at this boundary."
+                "Ody 복구 프롬프트 거부: 정확한 복구 표식 {FORMAL_CYCLE_RECOVERY_MARKER:?}가 이 경계에서 지원되는 새 정식 루트 런타임 인계와 일치하지 않았습니다."
             ),
-            _ => "Ody control prompt denied: the current cycle state cannot accept this user boundary."
+            _ => "Ody 제어 프롬프트 거부: 현재 작업 사이클 상태는 이 사용자 경계를 수락할 수 없습니다."
                 .to_owned(),
         };
         return Ok(CodexHookResponse::Block { reason });
@@ -6235,7 +6307,7 @@ fn route_compact_boundary(
             if existing.source().kind() != CanonicalSourceKind::RuntimeBoundary
                 || existing.source().payload() != input.raw()
             {
-                return Err("compact replay record conflicts with the exact hook input".into());
+                return Err("압축 재현 기록이 정확한 훅 입력과 충돌합니다".into());
             }
             let notice = if phase == CompactPhase::Post {
                 root.map(|root| recover_returns::run(database, root, false))
@@ -6280,7 +6352,7 @@ pub(crate) fn recover_runtime_returns(
     let authority = open_control_read_only(database)?.recovery_authority(cycle)?;
     let project_root = path_text(roots.project_root().as_path(), "ProjectRoot")?;
     if authority.repository_root() != project_root {
-        return Err("recovery root differs from canonical authority".into());
+        return Err("복구 루트가 정본 권한과 다릅니다".into());
     }
     recover_returns::prepare_recovery(
         database,
@@ -6352,7 +6424,7 @@ fn validate_root_authority(
     if authority.repository_root() != root.project_root
         || authority.root_logical_agent_id() != root.logical_id
     {
-        return Err("launcher root context differs from durable recovery authority".into());
+        return Err("실행기 루트 문맥이 영속 복구 권한과 다릅니다".into());
     }
     Ok(())
 }
@@ -6364,7 +6436,7 @@ fn dispatch_runtime_authority(
 ) -> EntryResult<RecoveryAuthority> {
     validate_root_authority(root, current)?;
     if current.root_logical_agent_id() != injection.expected_logical_parent_id() {
-        return Err("delegated runtime parent differs from the durable dispatch".into());
+        return Err("위임 런타임 부모가 영속 디스패치와 다릅니다".into());
     }
     Ok(RecoveryAuthority::new(
         root.project_root,
@@ -6405,7 +6477,7 @@ fn reserved_dispatch(
             result.bound().reservation().injection_record_id(),
         ),
         DurableDelegatedLifecycleView::AwaitingInjection(_) => {
-            return Err("no durable dispatch reservation is awaiting this tool call".into());
+            return Err("이 도구 호출을 기다리는 영속 디스패치 예약이 없습니다".into());
         }
     })
 }
@@ -6421,13 +6493,13 @@ fn is_exact_delegated_replay(
         return Ok(false);
     };
     let Some(PersistedCycleAction::DelegatedDispatch(action)) = record.action() else {
-        return Err("delegated boundary replay lacks its durable typed action".into());
+        return Err("위임 경계 재현에 영속 저장된 타입 지정 동작이 없습니다".into());
     };
     if !input.matches_stored(record.source().payload())?
         || action.boundary().phase() != phase
         || action.boundary().raw_payload_hash() != record.source().payload_hash()
     {
-        return Err("delegated boundary replay differs from the durable exact source/action".into());
+        return Err("위임 경계 재현이 영속 저장된 정확한 원본/동작과 다릅니다".into());
     }
     if phase == DelegatedDispatchPhase::PostToolUse {
         if let Some(handle) = action.boundary().logical_task_handle() {
@@ -6436,7 +6508,7 @@ fn is_exact_delegated_replay(
                 handle,
             )?;
         } else if action.boundary().runtime_agent_candidate().is_none() {
-            return Err("durable delegated Post lacks a provider dispatch handle".into());
+            return Err("영속 위임 Post에 제공자 디스패치 핸들이 없습니다".into());
         }
     }
     Ok(true)
@@ -6449,7 +6521,7 @@ fn validate_logical_task_handle(logical_task_name: &str, handle: &str) -> EntryR
         !logical_task_name.contains('/') && handle.strip_prefix("/root/") == Some(logical_task_name)
     };
     if !matches {
-        return Err("delegated Post logical task handle differs from the selected task".into());
+        return Err("위임 Post의 논리 작업 핸들이 선택된 작업과 다릅니다".into());
     }
     Ok(())
 }

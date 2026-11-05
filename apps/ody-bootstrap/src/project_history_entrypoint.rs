@@ -214,7 +214,7 @@ pub(crate) fn persist_first_admission(
     let runtime_session_id = runtime
         .runtime_session_ref()
         .value()
-        .ok_or("first admission requires known 실행 세션 식별 정보")?;
+        .ok_or("first admission requires known runtime session identity")?;
     let runtime_turn_id = runtime
         .runtime_turn_ref()
         .value()
@@ -270,11 +270,11 @@ pub(crate) fn persist_first_admission(
                         .reconcile_same_session_next_cycle(project_id, &next_cycle)?;
                     Ok(lifecycle_disposition(receipt.disposition()))
                 }
-                _ => Err("프로젝트 이력 데이터베이스 contains ambiguous project identities".into()),
+                _ => Err("project-history database contains ambiguous project identities".into()),
             }
         }
         Ok(_) => {
-            Err(format!("프로젝트 이력 경로가 일반 파일 하나가 아닙니다: {}", history_path.display())
+            Err(format!("project-history path is not one regular file: {}", history_path.display())
                 .into())
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -387,7 +387,7 @@ fn resolve_history_path(bootstrap_root: &str) -> EntryResult<PathBuf> {
     }
     let canonical_ody = std::fs::canonicalize(&ody_root)?;
     if canonical_ody != root.join(".xavi") {
-        return Err("project-history parent escapes the verified 저장소 루트".into());
+        return Err("project-history parent escapes the verified repository root".into());
     }
     Ok(root.join(PROJECT_HISTORY_PATH))
 }

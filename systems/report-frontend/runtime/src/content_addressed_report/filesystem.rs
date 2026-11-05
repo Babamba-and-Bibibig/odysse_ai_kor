@@ -76,7 +76,7 @@ pub(super) fn find_unique_report_root(
     publication_id: &ProjectReportPublicationId,
 ) -> ProjectReportRuntimeResult<PathBuf> {
     find_report_root(project_state_root, publication_id)?.ok_or_else(|| {
-        integrity(format!("자동 프로젝트 계층에 게시본 {publication_id}가 없습니다"))
+        integrity(format!("automatic project hierarchy has no publication {publication_id}"))
     })
 }
 
@@ -87,7 +87,7 @@ pub(super) fn find_report_root(
     require_project_root(project_state_root)?;
     let sessions_root = project_state_root.join("sessions");
     if !path_exists(&sessions_root)? { return Ok(None); }
-    require_directory(&sessions_root, "프로젝트 세션 디렉터리")?;
+    require_directory(&sessions_root, "project sessions directory")?;
     let mut matching = Vec::new();
     for session in fs::read_dir(&sessions_root)? {
         let session = session?;
@@ -106,9 +106,9 @@ pub(super) fn find_report_root(
             let registered = read_pointer(&report_root.join(CURRENT_FILE))
                 .is_ok_and(|(pointer, _)| pointer.publication_id == *publication_id);
             if registered || path_exists(&candidate)? {
-                require_directory(&report_root, "싸이클 html-report 디렉터리")?;
+                require_directory(&report_root, "cycle html-report directory")?;
                 if fs::canonicalize(&report_root)? != report_root {
-                    return Err(unsafe_path("선택된 보고서 계층이 정확한 정식 경로가 아닙니다"));
+                    return Err(unsafe_path("selected report hierarchy is not its exact canonical path"));
                 }
                 matching.push(report_root);
             }
@@ -118,15 +118,15 @@ pub(super) fn find_report_root(
         [report_root] => Ok(Some(report_root.clone())),
         [] => Ok(None),
         _ => Err(integrity(format!(
-            "자동 프로젝트 계층에 게시본 {publication_id}가 중복됐습니다"
+            "automatic project hierarchy contains duplicate publication {publication_id}"
         ))),
     }
 }
 
 fn require_project_root(project_state_root: &Path) -> ProjectReportRuntimeResult<()> {
-    require_directory(project_state_root, "자동 프로젝트 상태 디렉터리")?;
+    require_directory(project_state_root, "automatic project state directory")?;
     if fs::canonicalize(project_state_root)? != project_state_root {
-        return Err(unsafe_path("자동 프로젝트 상태 디렉터리는 정확한 정식 경로를 사용해야 합니다"));
+        return Err(unsafe_path("automatic project state directory must use its exact canonical path"));
     }
     Ok(())
 }
@@ -145,11 +145,11 @@ pub(super) fn project_current_binding(
     if let Some(cycle_id) = required_cycle_id {
         let report_root = find_unique_report_root(project_state_root, &pointer.publication_id)?;
         if report_root.parent().and_then(Path::file_name).and_then(|name| name.to_str()) != Some(cycle_id) {
-            return Err(integrity("프로젝트 현재 상태가 다른 싸이클에 속합니다"));
+            return Err(integrity("project current belongs to a different cycle"));
         }
         let (cycle_pointer, cycle_digest) = read_pointer(&report_root.join(CURRENT_FILE))?;
         if cycle_pointer.publication_id != pointer.publication_id || cycle_digest != digest {
-            return Err(integrity("프로젝트와 싸이클의 현재 포인터가 다릅니다"));
+            return Err(integrity("project and cycle current pointers differ"));
         }
     }
     Ok((pointer.publication_id, digest))
@@ -194,7 +194,7 @@ pub(super) fn promote_project_current(
         || bytes != pointer::encode(&pointer.publication_id, ProjectReportFileExpectations::from_receipt(published))
         || Sha256Digest::of_payload(&bytes) != expected_pointer_sha256
     {
-        return Err(integrity("검증된 Stage 9 수신과 싸이클 현재 포인터가 다릅니다"));
+        return Err(integrity("verified Stage 9 receipt and cycle current pointer differ"));
     }
     write_current_pointer(project_state_root, PROJECT_CURRENT_FILE, &bytes)
 }
@@ -208,15 +208,15 @@ pub(super) fn promote_current(
         .root()
         .file_name()
         .and_then(|value| value.to_str())
-        .ok_or_else(|| unsafe_path("게시본 수신 루트에 정식 UTF-8 이름이 없습니다"))?;
+        .ok_or_else(|| unsafe_path("publication receipt root has no canonical UTF-8 name"))?;
     let publication_id = ProjectReportPublicationId::parse(name)?;
     if receipt.root() != layout.publications_root.join(publication_id.as_str()) {
-        return Err(unsafe_path("게시본 수신이 이 보고서 저장소에 속하지 않습니다"));
+        return Err(unsafe_path("publication receipt does not belong to this report store"));
     }
     let expected = ProjectReportFileExpectations::from_receipt(receipt);
     let verified = verify_publication(receipt.root(), &publication_id, expected)?;
     if &verified != receipt {
-        return Err(integrity("게시본 수신 필드가 정확한 재조회와 다릅니다"));
+        return Err(integrity("publication receipt fields do not match exact readback"));
     }
 
     let encoded = pointer::encode(&publication_id, expected);
@@ -226,19 +226,19 @@ pub(super) fn promote_current(
 fn write_current_pointer(parent: &Path, name: &str, encoded: &[u8]) -> ProjectReportRuntimeResult<()> {
     let current = parent.join(name);
     if path_exists(&current)? {
-        require_file(&current, "현재 보고서 포인터")?;
+        require_file(&current, "current report pointer")?;
         if read_plain(&current, Some(pointer::MAX_POINTER_BYTES))? == encoded { return Ok(()); }
     }
     let mut staged = OwnedFile::write(parent, &format!(".{name}-stage"), encoded)?;
     if read_plain(&staged.path, Some(pointer::MAX_POINTER_BYTES))? != encoded {
-        return Err(integrity("준비된 현재 포인터의 정확한 바이트 재조회 실패"));
+        return Err(integrity("staged current pointer failed exact byte readback"));
     }
-    if path_exists(&current)? { require_file(&current, "현재 보고서 포인터")?; }
+    if path_exists(&current)? { require_file(&current, "current report pointer")?; }
     fs::rename(&staged.path, &current)?;
     staged.disarm();
     sync_directory(parent)?;
     if read_plain(&current, Some(pointer::MAX_POINTER_BYTES))? != encoded {
-        return Err(integrity("승격된 현재 포인터의 정확한 바이트 재조회 실패"));
+        return Err(integrity("promoted current pointer failed exact byte readback"));
     }
     Ok(())
 }
@@ -271,7 +271,7 @@ pub(super) fn load_current_with_pointer_sha256_if_present(
     if !path_exists(&current)? {
         return Ok(None);
     }
-    require_directory(&layout.publications_root, "보고서 게시본 디렉터리")?;
+    require_directory(&layout.publications_root, "report publications directory")?;
     load_current_from_layout(&layout).map(Some)
 }
 
@@ -279,7 +279,7 @@ fn load_current_from_layout(
     layout: &Layout,
 ) -> ProjectReportRuntimeResult<(PublishedProjectReport, Sha256Digest)> {
     let current = layout.report_root.join(CURRENT_FILE);
-    require_file(&current, "현재 보고서 포인터")?;
+    require_file(&current, "current report pointer")?;
     let pointer_bytes = read_plain(&current, Some(pointer::MAX_POINTER_BYTES))?;
     let pointer_sha256 = Sha256Digest::of_payload(&pointer_bytes);
     let CurrentPointer { publication_id, expected } = pointer::decode(&pointer_bytes)?;
@@ -292,22 +292,22 @@ fn load_current_from_layout(
 }
 
 fn prepare_layout(report_root: &Path) -> ProjectReportRuntimeResult<Layout> {
-    require_directory(report_root, "프로젝트 html-report 디렉터리")?;
+    require_directory(report_root, "project html-report directory")?;
     validate_report_root(report_root)?;
     let publications_root = report_root.join(PUBLICATIONS_DIRECTORY);
-    ensure_directory(&publications_root, report_root, "보고서 게시본 디렉터리")?;
+    ensure_directory(&publications_root, report_root, "report publications directory")?;
     validate_report_root(report_root)?;
     Ok(Layout { report_root: report_root.to_path_buf(), publications_root })
 }
 
 fn read_layout(report_root: &Path) -> ProjectReportRuntimeResult<Layout> {
     let layout = read_report_root(report_root)?;
-    require_directory(&layout.publications_root, "보고서 게시본 디렉터리")?;
+    require_directory(&layout.publications_root, "report publications directory")?;
     Ok(layout)
 }
 
 fn read_report_root(report_root: &Path) -> ProjectReportRuntimeResult<Layout> {
-    require_directory(report_root, "프로젝트 html-report 디렉터리")?;
+    require_directory(report_root, "project html-report directory")?;
     let publications_root = report_root.join(PUBLICATIONS_DIRECTORY);
     validate_report_root(report_root)?;
     Ok(Layout { report_root: report_root.to_path_buf(), publications_root })
@@ -318,14 +318,14 @@ fn validate_report_root(root: &Path) -> ProjectReportRuntimeResult<()> {
         let entry = entry?;
         let name = entry.file_name();
         if name == PUBLICATIONS_DIRECTORY {
-            require_directory(&entry.path(), "보고서 게시본 디렉터리")?;
+            require_directory(&entry.path(), "report publications directory")?;
         } else if name == CURRENT_FILE {
-            require_file(&entry.path(), "현재 보고서 포인터")?;
+            require_file(&entry.path(), "current report pointer")?;
         } else if name == SERVER_DIRECTORY {
-            require_directory(&entry.path(), "프로젝트 보고서 서버 상태 디렉터리")?;
+            require_directory(&entry.path(), "project report server state directory")?;
         } else {
             return Err(unsafe_path(format!(
-                "프로젝트 보고서 루트의 알 수 없는 항목: {}",
+                "unknown entry in project report root: {}",
                 entry.path().display()
             )));
         }
@@ -346,7 +346,7 @@ pub(super) fn read_publication(
     publication_id: &ProjectReportPublicationId,
     expected: ProjectReportFileExpectations,
 ) -> ProjectReportRuntimeResult<LoadedProjectReport> {
-    require_directory(root, "내용 기반 게시본")?;
+    require_directory(root, "content-addressed publication")?;
     let (layout, files) = if path_exists(&root.join(REPORT_DATA_FILE))? {
         exact_names(root, &[REPORT_DATA_FILE])?;
         let report_json = verify_hash(
@@ -358,7 +358,7 @@ pub(super) fn read_publication(
     } else {
         exact_names(root, &[ASSET_DIRECTORY, INDEX_FILE, MANIFEST_FILE])?;
         let assets = root.join(ASSET_DIRECTORY);
-        require_directory(&assets, "내용 기반 게시본 자원")?;
+        require_directory(&assets, "content-addressed publication assets")?;
         exact_names(&assets, &[SCRIPT_FILE, STYLES_FILE])?;
         let index_html = verify_hash(&root.join(INDEX_FILE), Some(MAX_INDEX_BYTES), expected.index_sha256())?;
         let manifest_json = verify_hash(&root.join(MANIFEST_FILE), Some(MAX_MANIFEST_BYTES), expected.manifest_sha256())?;
@@ -371,7 +371,7 @@ pub(super) fn read_publication(
     };
     if expected.layout().is_some_and(|expected_layout| expected_layout != layout) {
         return Err(integrity(
-            "내용 기반 게시본의 실제 파일 배치가 예상 구성과 다릅니다",
+            "content-addressed publication physical layout differs from its expected profile",
         ));
     }
     let published = PublishedProjectReport {

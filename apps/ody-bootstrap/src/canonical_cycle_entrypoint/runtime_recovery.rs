@@ -66,7 +66,7 @@ pub(super) fn submit(args: &[String], input: Vec<u8>) -> CliResult<ProtectedMuta
     let cycle = options.required_non_blank("cycle-id")?;
     let id = options.required_non_blank("record-id")?;
     let RuntimeRecoveryEvent::RootReview(review) = &data.event else {
-        unreachable!("준비된 루트 검토")
+        unreachable!("prepared root review")
     };
     let method = review.method;
     let service = RuntimeRecoveryService::new(

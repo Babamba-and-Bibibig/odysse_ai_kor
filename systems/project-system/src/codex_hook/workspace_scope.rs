@@ -26,7 +26,7 @@ pub fn verification_command(
     evidence_files: &[String], runtime_directories: &[String],
 ) -> Result<(), String> {
     let executable = crate::verification_inputs::command_executable(project_root, command)
-        .map_err(|error| format!("경로 정책으로 검증 명령이 거절됐습니다: {error}; 실행파일: {}; cwd: {}", command.program, command.cwd))?;
+        .map_err(|error| format!("verification command rejected by path policy: {error}; executable: {}; cwd: {}", command.program, command.cwd))?;
     verification_command_resolved(bootstrap_root, project_root, command, &executable, evidence_files, runtime_directories)
 }
 
@@ -42,14 +42,14 @@ pub fn verification_command_resolved(
         evidence_files, evidence_read_files: evidence_files, runtime_directories,
         is_verification_delegate: true, skill_roots, plugin_cache };
     let mut cwd = ShellDirectory::new(&crate::verification_inputs::project_path(project_root, &command.cwd).map_err(|e| e.to_string())?);
-    let program = executable.invocation.to_str().ok_or("실행파일 경로가 잘못됐습니다")?.to_owned();
+    let program = executable.invocation.to_str().ok_or("invalid executable path")?.to_owned();
     let words = command.environment.iter().map(|(k,v)| format!("{k}={v}"))
         .chain(std::iter::once(program)).chain(command.args.iter().cloned())
         .map(|value| Word { value, literal: true, quoted: true, redirection: false }).collect::<Vec<_>>();
     scope.command(&words, &mut cwd, true,
         Some(std::ffi::OsStr::new(command.environment.get("PATH").map(String::as_str).unwrap_or(""))))
         .map_err(|reason| format!(
-        "경로 정책으로 검증 명령이 거절됐습니다: {reason}; 실행파일: {}; cwd: {}",
+        "verification command rejected by path policy: {reason}; executable: {}; cwd: {}",
         command.program, cwd.display(),
     ))
 }
@@ -64,7 +64,7 @@ pub fn verification_executable(
             || path.strip_prefix(project_root).is_ok_and(|relative|
                 relative.components().any(|part| matches!(part, Component::Normal(name) if name == ".git" || name == ".xavi")))
         {
-            return Err(format!("실행 도구는 Ody 또는 프로젝트 시스템 저장소를 사용할 수 없습니다: {}", path.display()));
+            return Err(format!("execution tool cannot use Ody or project system storage: {}", path.display()));
         }
     }
     Ok(())
@@ -194,7 +194,7 @@ pub fn pre(
     let cwd = input.working_directory().unwrap_or(bootstrap_root);
     let result = if tool.tool_name == "apply_patch" {
         patch_targets(tool.input)
-            .ok_or_else(|| "패치의 전체 파일 대상을 확인할 수 없습니다".to_owned())
+            .ok_or_else(|| "patch의 전체 파일 대상을 확인할 수 없습니다".to_owned())
             .and_then(|targets| {
                 targets.iter().try_for_each(|(_, path)| scope.check(cwd, path, false).map(|_| ()))
             })
@@ -250,14 +250,14 @@ impl Scope<'_> {
     fn execution_tool(&self, cwd: &Path, tool: &crate::execution_tools::Executable) -> Result<(), String> {
         if self.mode == WorkspaceMode::Maintenance {
             if [&tool.invocation, &tool.target].iter().any(|path| path.starts_with(self.project_root)) {
-                return Err(format!("유지보수에서는 프로젝트 실행을 허용하지 않습니다: {}", tool.invocation.display()));
+                return Err(format!("project execution is not allowed in maintenance: {}", tool.invocation.display()));
             }
             return Ok(());
         }
         if let Err(reason) = verification_executable(self.bootstrap_root, self.project_root, tool) {
             if !self.is_verification_delegate { return Err(reason); }
             for path in [&tool.invocation, &tool.target] {
-                let text = path.to_str().ok_or("실행파일 경로가 잘못됐습니다")?;
+                let text = path.to_str().ok_or("invalid executable path")?;
                 if !super::product_effect::is_declared_runtime_path(cwd, self.bootstrap_root, self.runtime_directories, text)? {
                     return Err(reason);
                 }
@@ -367,7 +367,7 @@ impl Scope<'_> {
                 Token::Word(word) => words.push(word),
                 Token::Separator(_) => {
                     self.command(&words, &mut cwd, fully_parsed, search_path.as_deref()).map_err(|reason| format!(
-                        "{reason}; 거부된 명령: {}; 적용 작업 디렉터리: {}",
+                        "{reason}; 거부된 명령: {}; 적용 cwd: {}",
                         words.first().map_or("", |word| word.value.as_str()), cwd.display(),
                     ))?;
                     super::product_effect::update_shell_path(&words, &mut search_path);
@@ -378,7 +378,7 @@ impl Scope<'_> {
             }
         }
         self.command(&words, &mut cwd, fully_parsed, search_path.as_deref()).map_err(|reason| format!(
-            "{reason}; 거부된 명령: {}; 적용 작업 디렉터리: {}",
+            "{reason}; 거부된 명령: {}; 적용 cwd: {}",
             words.first().map_or("", |word| word.value.as_str()), cwd.display(),
         ))
     }
@@ -396,7 +396,7 @@ impl Scope<'_> {
                 continue;
             }
             let target = tokens.next().filter(|target| !target.redirection)
-                .ok_or_else(|| "출력 리디렉션의 파일 인수가 없습니다".to_owned())?;
+                .ok_or_else(|| "redirect의 파일 인수가 없습니다".to_owned())?;
             redirects.push((word, target));
         }
         let words = arguments.as_slice();
@@ -452,15 +452,22 @@ impl Scope<'_> {
         let args = &words[index + 1..];
         let name =
             Path::new(&executable.value).file_name().and_then(|name| name.to_str()).unwrap_or("");
-        // Python's value-free -B may precede -c. Stop at every other argument so
-        // -c after a module, script, or -- cannot enable the inline data exception.
-        let inline_option = args.iter().skip_while(|word| word.literal
-            && matches!(name, "python" | "python3") && word.value == "-B").next();
-        let inline_interpreter = matches!(name, "python" | "python3" | "node" | "perl" | "ruby")
-            && inline_option.is_some_and(|word| word.literal && matches!(word.value.as_str(), "-c" | "-e"));
+        // Locate the actual program selector before interpreting data operands.
+        // A -c inside script/module arguments must not hide the next file operand.
+        let selector = args.iter().enumerate().find(|(_, word)| !(word.literal
+            && matches!(name, "python" | "python3") && word.value == "-B"));
+        let interpreter_code = selector.filter(|(_, word)| word.literal
+            && matches!((name, word.value.as_str()),
+                ("python" | "python3", "-c") | ("node" | "perl" | "ruby", "-e")))
+            .map(|(position, _)| position + 1);
+        let interpreter_data_start = interpreter_code.map(|position| position + 1).or_else(|| {
+            selector.filter(|(_, word)| word.literal && word.value == "-"
+                && matches!(name, "python" | "python3"))
+                .map(|(position, _)| position + 1)
+        });
         if super::shell_directory::builtin_cd(words, index) {
             let target = cwd.change(args)?;
-            self.check(cwd, target.to_str().ok_or("cd 디렉터리가 UTF-8이 아닙니다")?, self.mode == WorkspaceMode::Maintenance)?;
+            self.check(cwd, target.to_str().ok_or("cd directory is not UTF-8")?, self.mode == WorkspaceMode::Maintenance)?;
             *cwd = target;
             return Ok(());
         }
@@ -557,12 +564,10 @@ impl Scope<'_> {
                 continue;
             }
             let value = word.value.as_str();
-            if options && !require_path && matches!(value, "-c" | "-e")
-                && matches!(name, "python" | "python3" | "node" | "perl" | "ruby")
-            {
-                skip_value = true;
+            if interpreter_code == Some(position) {
                 continue;
             }
+            let interpreter_data = interpreter_data_start.is_some_and(|start| position >= start);
             // Search -o emits matches, and -C takes a context count. Neither
             // is the generic output path / Git directory option below.
             if options && !require_path && matches!(name, "rg" | "grep") {
@@ -638,7 +643,7 @@ impl Scope<'_> {
             let value = option_value.unwrap_or(value);
             // Quoted markup is an interpreter data argument, not a shell input/output operator.
             // Explicit file options and real redirection targets never use this data branch.
-            if inline_interpreter && !require_path && option_value.is_none() && word.quoted
+            if interpreter_data && !require_path && option_value.is_none() && word.quoted
                 && (value.starts_with('<') || value.starts_with('>')
                     || value.trim_start_matches(|c: char| c.is_ascii_digit()).starts_with('>'))
             {
@@ -653,10 +658,12 @@ impl Scope<'_> {
                     continue;
                 }
             }
-            if inline_interpreter && !require_path && option_value.is_none()
-                && matches!(value.trim_start().as_bytes().first(), Some(b'{' | b'['))
+            // JSON strings explicitly distinguish verbatim text from a path-shaped argv.
+            // This is a data contract, not a claim about arbitrary interpreter file effects.
+            if interpreter_data && !require_path && option_value.is_none()
+                && matches!(value.trim_start().as_bytes().first(), Some(b'{' | b'[' | b'"'))
                 && serde_json::from_str::<serde_json::Value>(value)
-                    .is_ok_and(|value| value.is_object() || value.is_array())
+                    .is_ok_and(|value| value.is_object() || value.is_array() || value.is_string())
             {
                 continue;
             }
@@ -701,7 +708,7 @@ impl Scope<'_> {
             {
                 if value != "-" && value != "/dev/null" {
                     let target_cwd = &command_cwd;
-                    let declared_output = inline_interpreter && !require_path
+                    let declared_output = interpreter_data && !require_path
                         && self.is_verification_delegate
                         && super::product_effect::is_new_declared_evidence_path(
                             target_cwd,
@@ -1073,7 +1080,7 @@ pub(super) fn resolve(cwd: &Path, text: &str) -> Result<PathBuf, String> {
                             .is_ok_and(|metadata| metadata.file_type().is_symlink())
                         {
                             return Err(format!(
-                                "대상을 확인할 수 없는 심볼릭 링크: {}",
+                                "대상을 확인할 수 없는 symlink: {}",
                                 path.display()
                             ));
                         }

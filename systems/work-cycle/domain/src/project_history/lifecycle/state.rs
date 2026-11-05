@@ -802,7 +802,7 @@ impl ProjectHistoryLifecycleV1 {
     }
 
     fn project_id(&self) -> &str {
-        self.state.registered_project_id().expect("검증된 프로젝트")
+        self.state.registered_project_id().expect("validated project")
     }
 
     fn current_segment(&self) -> Result<&CycleSegmentStateV1, ProjectHistoryLifecycleError> {

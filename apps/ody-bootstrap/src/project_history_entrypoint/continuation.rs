@@ -93,8 +93,8 @@ impl RecoveryPlan {
     pub(crate) fn require_canonical_append_allowed(self) -> EntryResult<()> {
         if self.history_action == RecoveryHistoryAction::RejectBeforeWrite {
             return Err(format!(
-                "정식 기록 추가 전에 세션 간 복구가 거부됐습니다: {}",
-                self.rejection_reason.unwrap_or("지원하지 않는 복구 계획입니다")
+                "cross-session recovery rejected before canonical append: {}",
+                self.rejection_reason.unwrap_or("unsupported recovery plan")
             )
             .into());
         }
@@ -127,14 +127,14 @@ pub(crate) struct RecoveryPlanningInput<'a> {
 pub(crate) fn classify_recovery_plan(facts: &RecoveryPlanFacts<'_>) -> RecoveryPlan {
     if facts.canonical_cycle_id != facts.logical_cycle_id {
         return RecoveryPlan::reject_before_write(
-            "정식 다음 작업 계약이 다른 논리 싸이클에 속합니다",
+            "canonical next-operation contract belongs to a different logical cycle",
         );
     }
     if facts.latest_logical_cycle_id != Some(facts.logical_cycle_id)
         || facts.latest_segment_cycle_id != Some(facts.logical_cycle_id)
     {
         return RecoveryPlan::reject_before_write(
-            "프로젝트 이력의 현재 싸이클이 정식 복구 권한과 다릅니다",
+            "Project History current cycle differs from canonical recovery authority",
         );
     }
     match facts.lifecycle_phase {
@@ -144,7 +144,7 @@ pub(crate) fn classify_recovery_plan(facts: &RecoveryPlanFacts<'_>) -> RecoveryP
                 && facts.canonical_operation == Some(NextOperation::FinalClose)
             {
                 return RecoveryPlan::reject_before_write(
-                    "활성 프로젝트 이력은 정확한 FinalReport Ready FinalClose 계약을 연결할 수 없습니다",
+                    "active Project History cannot bind an exact FinalReport Ready FinalClose contract",
                 );
             }
             let supported_nonterminal = facts.canonical_stage.is_some()
@@ -158,14 +158,14 @@ pub(crate) fn classify_recovery_plan(facts: &RecoveryPlanFacts<'_>) -> RecoveryP
                 RecoveryPlan::bind_continuation()
             } else {
                 RecoveryPlan::reject_before_write(
-                    "활성 프로젝트 이력에 지원되는 미종료 정식 계약이 없습니다",
+                    "active Project History has no supported nonterminal canonical contract",
                 )
             }
         }
         LifecyclePhaseV1::Published => {
             if facts.latest_publication_cycle_id != Some(facts.logical_cycle_id) {
                 return RecoveryPlan::reject_before_write(
-                    "최신 Stage 9 게시본이 다른 논리 싸이클에 속합니다",
+                    "latest Stage 9 publication belongs to a different logical cycle",
                 );
             }
             if facts.canonical_stage == Some(CanonicalStage::FinalReport)
@@ -178,18 +178,18 @@ pub(crate) fn classify_recovery_plan(facts: &RecoveryPlanFacts<'_>) -> RecoveryP
                 )
             } else {
                 RecoveryPlan::reject_before_write(
-                    "게시된 프로젝트 이력에는 정확한 FinalReport Ready FinalClose 계약이 필요합니다",
+                    "published Project History requires exact FinalReport Ready FinalClose contract",
                 )
             }
         }
         LifecyclePhaseV1::Paused => RecoveryPlan::reject_before_write(
-            "일시 중단된 프로젝트 이력은 동작 없는 실행 인계를 받을 수 없습니다",
+            "paused Project History cannot accept an actionless runtime handoff",
         ),
         LifecyclePhaseV1::TerminalPrepared => RecoveryPlan::reject_before_write(
-            "종료 준비된 프로젝트 이력은 실행 복구를 받을 수 없습니다",
+            "terminal-prepared Project History cannot accept runtime recovery",
         ),
         LifecyclePhaseV1::TerminalBound => RecoveryPlan::reject_before_write(
-            "종료 연결된 프로젝트 이력은 실행 복구를 받을 수 없습니다",
+            "terminal-bound Project History cannot accept runtime recovery",
         ),
     }
 }
@@ -203,12 +203,12 @@ pub(crate) fn plan_cross_session_recovery(
     let history_path = resolve_history_path(input.bootstrap_root)?;
     let metadata = std::fs::symlink_metadata(&history_path)?;
     if !metadata.file_type().is_file() {
-        return Err("세션 간 복구에는 기존 일반 이력 파일 하나가 필요합니다".into());
+        return Err("cross-session recovery requires one existing regular history file".into());
     }
     let store = ProjectHistoryStoreFactory::new().open_read_only(&history_path)?;
     let projects = store.read_project_ids()?;
     let [project_id] = projects.as_slice() else {
-        return Err("세션 간 복구에는 저장된 프로젝트가 정확히 하나여야 합니다".into());
+        return Err("cross-session recovery requires exactly one stored project".into());
     };
     validate_current_cycle_authority(
         input.canonical_database,
@@ -272,14 +272,14 @@ pub(crate) fn apply_recovery_plan(
             });
             if !destination_matches_receipt || !preserves_planned_head {
                 return Err(
-                    "게시된 복구 인계가 계획된 정식 최신 상태와 다릅니다".into()
+                    "published recovery handoff differs from the planned canonical head".into()
                 );
             }
             Ok(FirstAdmissionCompositionDisposition::AlreadyPresent)
         }
         RecoveryHistoryAction::RejectBeforeWrite => {
             plan.require_canonical_append_allowed()?;
-            unreachable!("거부된 복구 계획은 구성 전에 실패해야 합니다")
+            unreachable!("rejected recovery plan must fail before composition")
         }
     }
 }
@@ -293,11 +293,11 @@ pub(crate) fn persist_detected_cross_session_continuation(
     let destination_session_id = runtime
         .runtime_session_ref()
         .value()
-        .ok_or("계속 진행에는 대상 세션 식별 정보가 필요합니다")?;
+        .ok_or("continuation requires known destination session identity")?;
     let destination_turn_id = runtime
         .runtime_turn_ref()
         .value()
-        .ok_or("계속 진행에는 대상 턴 식별 정보가 필요합니다")?;
+        .ok_or("continuation requires known destination turn identity")?;
     let destination_shape = (destination.role() == CanonicalRole::User
         && destination.kind() == CanonicalSourceKind::UserBoundary)
         || (destination.role() == CanonicalRole::User
@@ -307,7 +307,7 @@ pub(crate) fn persist_detected_cross_session_continuation(
         || destination.runtime().logical_agent_id().value() != Some("xavi-user")
         || input.destination_receipt.envelope_hash() != destination.envelope_hash()
     {
-        return Err("정식 계속 진행 대상이 정형 수신과 다릅니다".into());
+        return Err("canonical continuation destination differs from its typed receipt".into());
     }
 
     let canonical = CanonicalEvidenceStoreFactory::new().load_snapshot(input.canonical_database, input.logical_cycle_id)?;
@@ -320,7 +320,7 @@ pub(crate) fn persist_detected_cross_session_continuation(
                 && stored.order() == input.destination_receipt.order()
                 && stored.after_state() == input.destination_receipt.state()
         })
-        .ok_or("정식 계속 진행 대상의 정확한 재조회 결과가 다릅니다")?;
+        .ok_or("canonical continuation destination exact readback differs")?;
     let termination_destination = destination_index + 1 == records.len()
         && matches!(
             stored_destination.action(),
@@ -336,18 +336,18 @@ pub(crate) fn persist_detected_cross_session_continuation(
         .replay_before_source(input.destination_receipt.order(), destination.record_id())?;
     let destination_attempt = match state_before.view() {
         CycleStateView::Waiting { .. } if termination_destination => {
-            state_before.attempt().ok_or("정식 계속 진행에 정확한 이전 시도가 없습니다")?
+            state_before.attempt().ok_or("canonical continuation lacks an exact prefix attempt")?
         }
         CycleStateView::Waiting { reason, .. } => state_before
             .resume_wait(reason)?
             .attempt()
-            .ok_or("정식 계속 진행 대기가 대상 시도를 생성하지 않았습니다")?,
+            .ok_or("canonical continuation wait did not produce a destination attempt")?,
         _ => {
-            state_before.attempt().ok_or("정식 계속 진행에 정확한 이전 시도가 없습니다")?
+            state_before.attempt().ok_or("canonical continuation lacks an exact prefix attempt")?
         }
     };
     if destination_attempt.stage() != destination.stage() {
-        return Err("정식 계속 진행 단계가 정확한 이전 상태와 다릅니다".into());
+        return Err("canonical continuation stage differs from its exact prefix state".into());
     }
     let progress = StageAttemptV1::new(
         lifecycle_stage(destination_attempt.stage()),
@@ -362,44 +362,44 @@ pub(crate) fn persist_detected_cross_session_continuation(
     };
     if !formal_destination && !termination_destination {
         return Err(
-            "정식 계속 진행 대상은 정확한 정식 소유자도 정확한 사용자 종료도 아닙니다"
+            "canonical continuation destination is neither an exact formal owner nor exact user termination"
                 .into(),
         );
     }
     let predecessor = destination_index
         .checked_sub(1)
         .and_then(|index| records.get(index))
-        .ok_or("정식 계속 진행에 바로 이전 기록이 없습니다")?;
+        .ok_or("canonical continuation lacks an immediate predecessor")?;
     if formal_destination
         && !destination
             .related_source_record_ids()
             .first()
             .is_some_and(|related| related == predecessor.source().record_id())
     {
-        return Err("정식 계속 진행이 바로 이전 기록을 포함하지 않습니다".into());
+        return Err("canonical continuation does not include its immediate predecessor".into());
     }
     let source_owner_index = (0..destination_index)
         .rev()
         .find(|position| stored_source_is_formal_turn(records, *position))
-        .ok_or("정식 계속 진행에 정확한 이전 정식 소유자가 없습니다")?;
+        .ok_or("canonical continuation lacks its exact prior formal owner")?;
     let source_owner = &records[source_owner_index];
     if source_owner.source().record_id() != input.source_owner_record_id {
-        return Err("정식 계속 진행 원본이 최신의 정확한 정식 소유자가 아닙니다".into());
+        return Err("canonical continuation source is not the latest exact formal owner".into());
     }
     let source_turn_id = source_owner
         .source()
         .runtime()
         .runtime_turn_ref()
         .value()
-        .ok_or("계속 진행 원본 소유자에 실행 턴 식별 정보가 없습니다")?;
+        .ok_or("continuation source owner lacks runtime turn identity")?;
     let source_session_id = source_owner
         .source()
         .runtime()
         .runtime_session_ref()
         .value()
-        .ok_or("계속 진행 원본 소유자에 실행 세션 식별 정보가 없습니다")?;
+        .ok_or("continuation source owner lacks runtime session identity")?;
     if source_session_id == destination_session_id {
-        return Err("감지된 세션 간 계속 진행이 원래 세션을 재사용했습니다".into());
+        return Err("detected cross-session continuation reused the source session".into());
     }
 
     let source_tail_anchor =
@@ -414,12 +414,12 @@ pub(crate) fn persist_detected_cross_session_continuation(
     let history_path = resolve_history_path(input.bootstrap_root)?;
     let metadata = std::fs::symlink_metadata(&history_path)?;
     if !metadata.file_type().is_file() {
-        return Err("세션 간 계속 진행에는 기존 일반 이력 파일 하나가 필요합니다".into());
+        return Err("cross-session continuation requires one existing regular history file".into());
     }
     let store = ProjectHistoryStoreFactory::new().open_existing(&history_path)?;
     let projects = store.read_project_ids()?;
     let [project_id] = projects.as_slice() else {
-        return Err("세션 간 계속 진행에는 저장된 프로젝트가 정확히 하나여야 합니다".into());
+        return Err("cross-session continuation requires exactly one stored project".into());
     };
     validate_current_cycle_authority(
         input.canonical_database,
@@ -489,37 +489,37 @@ fn exact_continuation_reason(
         }
         CycleStateView::Active(_) => canonical_continuation_detail(
             "Active",
-            "위임되지 않은 정식 작업이 계속 활성 상태입니다",
+            "nondelegated canonical work remains active",
             prior,
         ),
         CycleStateView::ReportCloseOperations(_) => canonical_continuation_detail(
             "ReportCloseOperations",
-            "Stage 9 마감 작업이 계속 활성 상태입니다",
+            "Stage 9 close operations remain active",
             prior,
         ),
         CycleStateView::Waiting { reason, resume_at, .. } => canonical_continuation_detail(
             &format!("Waiting({})", wait_reason_name(reason)?),
             &format!(
-                "Stage {} 재개까지 정식 진행을 보존합니다",
+                "canonical progress is preserved until Stage {} resumes",
                 stage_number(resume_at)
             ),
             prior,
         ),
         CycleStateView::Blocked(_) => canonical_continuation_detail(
             "Blocked",
-            "정확한 비성공 판단이 아직 해결되지 않았습니다",
+            "the exact non-success judgment remains unresolved",
             prior,
         ),
         CycleStateView::InterruptHandoffPending(_) => canonical_continuation_detail(
             "InterruptHandoffPending",
-            "중단 인계 작업이 아직 완료되지 않았습니다",
+            "interruption handoff work remains incomplete",
             prior,
         ),
         _ => {
-            return Err("계속 진행 대상에 지원되는 미종료 이전 상태가 없습니다".into());
+            return Err("continuation destination has no supported nonterminal prefix state".into());
         }
     };
-    Ok(format!("세션 간 복구에서 {stage_attempt} 보존: {detail}"))
+    Ok(format!("cross-session recovery preserved {stage_attempt}: {detail}"))
 }
 
 fn delegated_continuation_detail(
@@ -536,13 +536,13 @@ fn delegated_continuation_detail(
         ),
         DurableDelegatedLifecycleView::AwaitingInjection(_) => canonical_continuation_detail(
             "AwaitingInjection",
-            "위임 전달 예약이 없습니다",
+            "no delegated dispatch reservation exists",
             prior,
         ),
         DurableDelegatedLifecycleView::DispatchReserved(reservation) => delegated_boundary_detail(
             records,
             "DispatchReserved",
-            "선택된 Pre 이전에 위임 전달이 예약됐습니다",
+            "delegated dispatch is reserved before selected Pre",
             reservation.injection().dispatch_id(),
             reservation.injection_record_id(),
             reservation.injection_record_id(),
@@ -550,7 +550,7 @@ fn delegated_continuation_detail(
         DurableDelegatedLifecycleView::DispatchPreObserved(observed) => delegated_boundary_detail(
             records,
             "DispatchPreObserved",
-            "선택된 Pre가 저장됐으나 Post가 없습니다",
+            "selected Pre is durable and Post is missing",
             observed.reservation().injection().dispatch_id(),
             observed.reservation().injection_record_id(),
             observed.pre_record_id(),
@@ -559,7 +559,7 @@ fn delegated_continuation_detail(
             delegated_boundary_detail(
                 records,
                 "RuntimeStartedAwaitingPost",
-                "실행 Start가 저장됐으나 Post가 없습니다",
+                "runtime Start is durable and Post is missing",
                 started.observed_dispatch().reservation().injection().dispatch_id(),
                 started.observed_dispatch().reservation().injection_record_id(),
                 started.start_record_id(),
@@ -569,7 +569,7 @@ fn delegated_continuation_detail(
             delegated_boundary_detail(
                 records,
                 "EarlyStopReceivedAwaitingPost",
-                "실행 Stop이 저장됐으나 Post가 없습니다",
+                "runtime Stop is durable and Post is missing",
                 stopped.observed_dispatch().reservation().injection().dispatch_id(),
                 stopped.observed_dispatch().reservation().injection_record_id(),
                 stopped.stop_record_id(),
@@ -578,7 +578,7 @@ fn delegated_continuation_detail(
         DurableDelegatedLifecycleView::DispatchPostObserved(pending) => delegated_boundary_detail(
             records,
             "DispatchPostObserved",
-            "선택된 Pre/Post가 저장됐으나 실행 연결이 없습니다",
+            "selected Pre/Post are durable and runtime binding is missing",
             pending.reservation().injection().dispatch_id(),
             pending.reservation().injection_record_id(),
             pending.post_record_id(),
@@ -586,7 +586,7 @@ fn delegated_continuation_detail(
         DurableDelegatedLifecycleView::RuntimeBound(bound) => delegated_boundary_detail(
             records,
             "RuntimeBound",
-            "실행 연결이 저장됐으나 위임 반환이 없습니다",
+            "runtime binding is durable and delegated return is missing",
             bound.reservation().injection().dispatch_id(),
             bound.reservation().injection_record_id(),
             bound.binding_record_id(),
@@ -595,7 +595,9 @@ fn delegated_continuation_detail(
             let bound = result.bound();
             let return_source = exact_stored_source(records, result.return_record_id())?;
             format!(
-                "phase=ResultReceivedUnjudged; cause=위임 반환은 저장됐으나 오케스트라 판단이 없습니다; dispatch_id={}; injection_record_id={}; binding_record_id={}; return_record_id={}; return_source_ref={}",
+                "phase=ResultReceivedUnjudged; cause=delegated return is durable and orchestra \
+                 judgment is missing; dispatch_id={}; injection_record_id={}; \
+                 binding_record_id={}; return_record_id={}; return_source_ref={}",
                 bound.reservation().injection().dispatch_id(),
                 bound.reservation().injection_record_id(),
                 bound.binding_record_id(),
@@ -643,9 +645,9 @@ fn exact_stored_source<'a>(
     let mut matching = records.iter().filter(|record| record.source().record_id() == record_id);
     let source = matching
         .next()
-        .ok_or("정확한 정식 이전 기록에 계속 진행 단계 경계가 없습니다")?;
+        .ok_or("continuation phase boundary is absent from its exact canonical prefix")?;
     if matching.next().is_some() {
-        return Err("정식 이전 기록의 계속 진행 단계 경계가 모호합니다".into());
+        return Err("continuation phase boundary is ambiguous in its canonical prefix".into());
     }
     Ok(source.source())
 }
@@ -664,7 +666,10 @@ fn exact_continuation_authority(
         format!("destination_user_termination_record_id={}", destination.record_id())
     };
     format!(
-        "정식 계속 진행 권한: source_formal_owner_record_id={}; {destination_owner}; root_logical_agent_id={root_logical_agent_id}; destination_runtime_session_id={destination_session_id}; destination_runtime_turn_id={destination_turn_id}",
+        "canonical continuation authority: source_formal_owner_record_id={}; {destination_owner}; \
+         root_logical_agent_id={root_logical_agent_id}; \
+         destination_runtime_session_id={destination_session_id}; \
+         destination_runtime_turn_id={destination_turn_id}",
         source_owner.record_id(),
     )
 }
@@ -698,7 +703,7 @@ fn exact_replay_description_pair(
         return Ok((exact_reason.to_owned(), exact_authority.to_owned()));
     };
     if candidates.next().is_some() {
-        return Err("세션 간 계속 진행에 대상 경계가 여러 개 있습니다".into());
+        return Err("cross-session continuation has multiple destination boundaries".into());
     }
     if !existing_continuation_identity_matches(
         existing,
@@ -711,7 +716,7 @@ fn exact_replay_description_pair(
         destination_anchor,
         progress,
     ) {
-        return Err("세션 간 계속 진행의 기존 정형 경계가 다릅니다".into());
+        return Err("cross-session continuation existing typed boundary differs".into());
     }
     if existing.reason() == exact_reason && existing.authority() == exact_authority {
         return Ok((exact_reason.to_owned(), exact_authority.to_owned()));
@@ -726,7 +731,7 @@ fn exact_replay_description_pair(
             LEGACY_CONTINUATION_AUTHORITY.to_owned(),
         ));
     }
-    Err("세션 간 계속 진행의 기존 설명이 다릅니다".into())
+    Err("cross-session continuation existing description differs".into())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -757,7 +762,7 @@ fn wait_reason_name(reason: WaitReason) -> EntryResult<&'static str> {
     match reason {
         WaitReason::UserApproval => Ok("UserApproval"),
         WaitReason::UserClarification => Ok("UserClarification"),
-        _ => Err("지원하지 않는 계속 진행 대기 사유입니다".into()),
+        _ => Err("continuation wait reason is unsupported".into()),
     }
 }
 

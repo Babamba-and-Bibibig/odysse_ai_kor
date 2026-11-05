@@ -16,6 +16,8 @@ use crate::canonical_evidence::Sha256Digest;
 mod non_success_terminal;
 mod failure_termination;
 pub use failure_termination::FailureTerminationEvidenceV1;
+mod operational_failure;
+pub use operational_failure::{FailureTerminationEvidence, FailureTerminationEvidenceV2, FailureAdmissionFact, FailureExecutionState, FailureDocumentOutcome};
 mod publication_outcome;
 mod user_termination;
 
@@ -611,7 +613,7 @@ impl ReportCloseEvidence {
             let position = ReportArtifactKind::ENCODING_ORDER
                 .iter()
                 .position(|kind| *kind == artifact.kind)
-                .expect("모든 보고 산출물 종류는 정해진 집합에 속합니다");
+                .expect("every report artifact kind belongs to the closed set");
             if previous_artifact_position.is_some_and(|previous| position <= previous) {
                 return Err(CloseEvidenceError::NonCanonicalArtifactOrder);
             }
@@ -1306,7 +1308,7 @@ impl FinalReportEvidence {
                 &mut output,
                 self.frozen_user_response
                     .as_deref()
-                    .expect("XFC3 검증은 확정된 응답을 연결해야 합니다"),
+                    .expect("XFC3 validation must bind its frozen response"),
             );
         }
         output
@@ -1790,7 +1792,7 @@ fn decode_report_access(
 }
 fn put_u32(output: &mut Vec<u8>, value: usize) {
     output.extend_from_slice(
-        &u32::try_from(value).expect("마감 본문 집합 길이는 u32 범위여야 합니다").to_be_bytes(),
+        &u32::try_from(value).expect("close payload collection length must fit u32").to_be_bytes(),
     );
 }
 

@@ -142,7 +142,11 @@ pub(crate) fn require_report_execution_environment() -> CliResult<()> {
     };
     probe().map_err(|error| {
         format!(
-            "실행 전에 FinalClose 보고서 서버 환경을 사용할 수 없습니다: {error}. FinalClose와 서버 작업 모두 시작되지 않았습니다. 도구 샌드박스가 루프백 접근을 제한하면 exec_command에 sandbox_permissions=require_escalated와 justification을 지정하고 현재 작업으로 새 도구 호출을 제출하세요. 저장된 접근 결과를 바꾸려고 이미 완료된 FinalClose를 재실행하지 마세요."
+            "FinalClose 보고서 서버 실행 환경을 실행 전에 사용할 수 없습니다: {error}. \
+             어떤 FinalClose 또는 서버 작업도 시작되지 않았습니다. 도구 샌드박스가 \
+             루프백 접근을 제한하면 사유와 함께 sandbox_permissions=require_escalated를 요청하세요. \
+             exec_command에 이를 지정하고 현재 작업으로 새 도구 호출을 제출하세요. \
+             저장된 접근 결과를 바꾸려고 이미 완료된 FinalClose를 재실행하지 마세요."
         )
         .into()
     })

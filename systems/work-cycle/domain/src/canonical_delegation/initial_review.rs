@@ -37,9 +37,9 @@ impl InitialDispatchReview {
     /// # Errors
     /// Rejects blank or NUL-containing identifiers and review text.
     pub fn validate(&self) -> Result<(), DelegationError> {
-        validate_text("최초 검토 지시", &self.injection_id)?;
-        validate_text("최초 검토 요약", &self.summary)?;
-        validate_text("최초 검토 근거", &self.rationale)
+        validate_text("initial review instruction", &self.injection_id)?;
+        validate_text("initial review summary", &self.summary)?;
+        validate_text("initial review rationale", &self.rationale)
     }
 
     /// Encodes a new review without changing historical instruction or control bytes.

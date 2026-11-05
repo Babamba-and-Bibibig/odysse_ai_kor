@@ -169,7 +169,7 @@ impl ReportInputIdentity {
                 validate_text("legacy_derivation_basis", basis)?;
                 if start_order > end_order {
                     return Err(ProjectReportValidationError::InvalidHierarchy(
-                        "기존 형식 범위의 시작이 끝보다 뒤입니다",
+                        "legacy range starts after it ends",
                     ));
                 }
                 Ok(())

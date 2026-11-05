@@ -59,7 +59,7 @@ pub(super) fn current_in_phase(args: &[String], reads: &mut HookReadPhase) -> En
             let snapshot = context.snapshot();
             return for_cycle(&RootContext {
                 bootstrap_root: path_text(root.as_path(), "BootstrapRoot")?,
-                project_root: context.project_root().ok_or("알림에 ProjectRoot가 없습니다")?,
+                project_root: context.project_root().ok_or("notice lacks ProjectRoot")?,
                 cycle_id: context.cycle_id(), logical_id: context.root_logical_agent_id(),
             }, snapshot.records(), snapshot.state());
         }

@@ -77,7 +77,7 @@ impl From<ProjectHistoryError> for ProjectHistoryLifecycleError {
 
 impl fmt::Display for ProjectHistoryLifecycleError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "프로젝트 이력 수명주기 오류: {self:?}")
+        write!(formatter, "project-history lifecycle error: {self:?}")
     }
 }
 

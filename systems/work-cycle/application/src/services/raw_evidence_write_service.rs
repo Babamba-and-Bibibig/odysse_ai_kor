@@ -29,7 +29,7 @@ impl<W: RawEvidenceWriter> RawEvidenceWriteService<W> {
             ("received_at", &input.received_at),
         ] {
             if value.trim().is_empty() {
-                return Err(format!("{name}은 비어 있을 수 없습니다").into());
+                return Err(format!("{name} must not be empty").into());
             }
         }
         self.writer.append(input)

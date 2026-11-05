@@ -26,7 +26,7 @@ fn project_with_historical_actions(
     };
     let selected = crate::services::delegated_lifecycle_service::initial_review::select_injection(
         &records.iter().filter(|r| r.before_state() == CycleStateFingerprint::of(state)).collect::<Vec<_>>(),
-    ).map_err(|_| RecoveryError("복구 지시 계보가 올바르지 않습니다"))?;
+    ).map_err(|_| RecoveryError("recovery instruction lineage is invalid"))?;
     let Some(selected) = selected else { return Ok(None) };
     let injection_id = selected.source().record_id();
     let mut contract = DelegationRecoveryContract {
@@ -137,9 +137,9 @@ pub(in crate::services::delegation_recovery_service) fn validate_event(
     let injected = validate_owner(records, source, data)?;
     if injected.attempt()
         != ody_domain::canonical_delegation::DelegatedAttempt::from_active(state)
-            .map_err(|_| RecoveryError("활성 복구 시도가 없습니다"))?
+            .map_err(|_| RecoveryError("missing active recovery attempt"))?
     {
-        return Err(RecoveryError("복구 이벤트가 다른 시도에 속합니다"));
+        return Err(RecoveryError("recovery event belongs to another attempt"));
     }
     let history = controls(records)?;
     if matches!(data.event(), DelegationRecoveryEvent::Failure { .. }) {
@@ -148,38 +148,38 @@ pub(in crate::services::delegation_recovery_service) fn validate_event(
     }
     let failure = record(records, data.first_failure_id())?;
     let failure_data =
-        decode(failure)?.ok_or(RecoveryError("첫 실패가 복구 제어가 아닙니다"))?;
+        decode(failure)?.ok_or(RecoveryError("first failure is not a recovery control"))?;
     if failure_data.first_failure_id() != failure.source().record_id()
         || failure_data.injection_id() != data.injection_id()
         || !matches!(failure_data.event(), DelegationRecoveryEvent::Failure { .. })
     {
-        return Err(RecoveryError("복구가 원래 실패 계보를 잃었습니다"));
+        return Err(RecoveryError("recovery lost its original failure lineage"));
     }
-    let contract = project(records, state)?.ok_or(RecoveryError("복구가 활성 상태가 아닙니다"))?;
+    let contract = project(records, state)?.ok_or(RecoveryError("recovery is not active"))?;
     if contract.first_failure_id.as_deref() != Some(data.first_failure_id()) {
-        return Err(RecoveryError("이 시도에서 다른 복구를 선택했습니다"));
+        return Err(RecoveryError("different recovery selected by this attempt"));
     }
     let same_chain = history
         .iter()
         .filter(|(_, d)| d.first_failure_id() == data.first_failure_id())
         .collect::<Vec<_>>();
     if same_chain.iter().any(|(_, d)| d.event().name() == data.event().name()) {
-        return Err(RecoveryError("복구 관측이 이미 있습니다. 정확한 재생만 허용합니다"));
+        return Err(RecoveryError("recovery observation already exists; exact replay only"));
     }
     match data.event() {
         DelegationRecoveryEvent::Reserve { return_id, judgment_id, correlation, .. } => {
             if !contract.actions.contains(&"reserve-cleanup") {
-                return Err(RecoveryError("정리를 예약할 수 없습니다"));
+                return Err(RecoveryError("cleanup cannot be reserved"));
             }
             callbacks::target(records, return_id, judgment_id, &injected)?;
             if history.iter().any(|(_, d)| matches!(d.event(), DelegationRecoveryEvent::Reserve { correlation: previous, .. } if previous == correlation)) {
-                return Err(RecoveryError("정리 상관관계가 새 관계가 아닙니다"));
+                return Err(RecoveryError("cleanup correlation is not fresh"));
             }
         }
         DelegationRecoveryEvent::Pre { reservation_id, .. } => {
             if contract.cleanup.as_ref().map(|c| c.reservation_id.as_str()) != Some(reservation_id)
             {
-                return Err(RecoveryError("정리 Pre가 사용됐거나 예약되지 않았습니다"));
+                return Err(RecoveryError("cleanup Pre was consumed or is not reserved"));
             }
             callbacks::validate_callback(records, source, data)?;
         }
@@ -191,29 +191,29 @@ pub(in crate::services::delegation_recovery_service) fn validate_event(
                 .iter()
                 .any(|(_, d)| matches!(d.event(), DelegationRecoveryEvent::Pre { .. }))
             {
-                return Err(RecoveryError("정리 콜백에 현재 사용된 예약이 없습니다"));
+                return Err(RecoveryError("cleanup callback has no live consumed reservation"));
             }
             callbacks::validate_callback(records, source, data)?;
         }
         DelegationRecoveryEvent::Completion { reservation_id, post_id, stop_id, .. } => {
             if !contract.actions.contains(&"confirm-completion") {
-                return Err(RecoveryError("두 정리 콜백 모두 필요합니다"));
+                return Err(RecoveryError("both cleanup callbacks are required"));
             }
             for (id, name) in [(post_id, "post"), (stop_id, "stop")] {
                 let selected = record(records, id)?;
                 let selected = decode(selected)?
-                    .ok_or(RecoveryError("완료가 정리 콜백이 아닌 콜백을 참조합니다"))?;
+                    .ok_or(RecoveryError("completion references a non-cleanup callback"))?;
                 if selected.first_failure_id() != data.first_failure_id()
                     || selected.event().name() != name
                     || callbacks::reservation_id(selected.event()) != Some(reservation_id)
                 {
-                    return Err(RecoveryError("네이티브 완료가 이 정리와 연결되지 않았습니다"));
+                    return Err(RecoveryError("native completion is not linked to this cleanup"));
                 }
             }
         }
         DelegationRecoveryEvent::Halt { .. } => {
             if !contract.actions.contains(&"halt") {
-                return Err(RecoveryError("복구가 이미 중지되거나 소진됐습니다"));
+                return Err(RecoveryError("recovery is already halted or exhausted"));
             }
         }
         DelegationRecoveryEvent::Failure { .. } => unreachable!(),
@@ -237,12 +237,12 @@ fn validate_failure(
     }) || has_success(records, data.injection_id())
     {
         return Err(RecoveryError(
-            "생성에 이미 실패 또는 성공했을 수 있는 하위 담당 근거가 있습니다",
+            "spawn already has failure or possible successful child evidence",
         ));
     }
     let pre = record(records, pre_id)?;
     let Some(PersistedCycleAction::DelegatedDispatch(action)) = pre.action() else {
-        return Err(RecoveryError("생성 거부에는 실제 선택된 Pre가 필요합니다"));
+        return Err(RecoveryError("generation rejection requires the actual selected Pre"));
     };
     if action.boundary().phase() != DelegatedDispatchPhase::PreToolUse
         || action.boundary().correlation().tool_use_id() != call_id
@@ -250,18 +250,18 @@ fn validate_failure(
         || pre.source().related_source_record_ids().first().map(String::as_str) != Some(data.injection_id())
         || pre.before_state() != CycleStateFingerprint::of(state)
     {
-        return Err(RecoveryError("생성 오류가 선택된 호출 또는 시도와 다릅니다"));
+        return Err(RecoveryError("generation error differs from its selected call or attempt"));
     }
     if let Some(first_failure_id) =
         inherited_failure(records, &injection(records, data.injection_id())?.1)?
     {
         if data.first_failure_id() != first_failure_id {
             return Err(RecoveryError(
-                "재생성 실패는 소진된 원래 복구를 보존해야 합니다",
+                "regeneration failure must retain the exhausted original recovery",
             ));
         }
     } else if data.first_failure_id() != source.record_id() {
-        return Err(RecoveryError("최초 생성 실패는 자신을 식별해야 합니다"));
+        return Err(RecoveryError("initial generation failure must identify itself"));
     }
     Ok(())
 }
@@ -278,7 +278,7 @@ fn inherited_failure(
         crate::services::delegated_lifecycle_service::incomplete_injection_for_formal_retry(
             records, previous,
         )
-        .map_err(|_| RecoveryError("대체된 복구 계보가 올바르지 않습니다"))?
+        .map_err(|_| RecoveryError("invalid superseded recovery lineage"))?
     else {
         return Ok(None);
     };
@@ -293,6 +293,6 @@ fn inherited_failure(
     let position = records
         .iter()
         .position(|row| row.source().record_id() == previous.source().record_id())
-        .ok_or(RecoveryError("대체 판단이 없습니다"))?;
+        .ok_or(RecoveryError("missing supersession judgment"))?;
     inherited_failure(&records[..position], &original)
 }

@@ -171,7 +171,7 @@ impl SegmentCompletedResultV1 {
                 >= pair[1].accepted_judgment().record_order()
         }) {
             return Err(ProjectReportValidationError::InvalidHierarchy(
-                "구간 완료는 엄격한 정식 판단 순서를 보존해야 합니다",
+                "segment completions must preserve strict canonical judgment order",
             ));
         }
         Ok(Self::Available(completed))
@@ -521,9 +521,9 @@ impl CycleSegmentReport {
         disclosures: Vec<EvidenceDisclosure>,
     ) -> Result<Self, ProjectReportValidationError> {
         let unavailable_reason = if input_identity.is_legacy() {
-            "기존 형식 범위에 정확한 정식 구간 결과가 없습니다"
+            "legacy range has no exact first-class segment result"
         } else {
-            "이 호환 생성자가 구간 결과를 생성하지 않았습니다"
+            "segment result was not projected by this compatibility constructor"
         };
         Self::new_with_segment_result(
             logical_cycle_id,
@@ -577,12 +577,12 @@ impl CycleSegmentReport {
         let any_observed = sequences.into_iter().any(SequenceEvidence::is_observed);
         if (first_class && !all_observed) || (!first_class && any_observed) {
             return Err(ProjectReportValidationError::InvalidHierarchy(
-                "정식 구간에는 관측된 순번이 필요하며 기존 형식 범위에는 금지됩니다",
+                "first-class segments require observed sequences and legacy ranges forbid them",
             ));
         }
         if entry_anchor.cycle_order() > cutoff.cycle_order() {
             return Err(ProjectReportValidationError::InvalidHierarchy(
-                "구간 진입 기준점이 종료 기준점보다 뒤입니다",
+                "segment entry anchor follows its cutoff",
             ));
         }
 
@@ -594,22 +594,22 @@ impl CycleSegmentReport {
                 || cutoff.cycle_order() != end_order.get()
             {
                 return Err(ProjectReportValidationError::InvalidHierarchy(
-                    "기존 형식 식별 정보와 기준점은 정확한 정식 범위와 일치해야 합니다",
+                    "legacy identity and anchors must match its exact canonical range",
                 ));
             }
             if !matches!(&entrance, SegmentEntrance::UnsequencedLegacy) {
                 return Err(ProjectReportValidationError::InvalidHierarchy(
-                    "기존 형식 범위에는 순번 없는 진입이 필요합니다",
+                    "legacy ranges require an unsequenced entrance",
                 ));
             }
             if matches!(&exit, SegmentExit::ContinuesTo { .. }) {
                 return Err(ProjectReportValidationError::InvalidHierarchy(
-                    "기존 형식 범위는 정식 후속 구간을 주장할 수 없습니다",
+                    "legacy ranges cannot claim a first-class successor",
                 ));
             }
             if !segment_result.is_fully_unavailable() {
                 return Err(ProjectReportValidationError::InvalidHierarchy(
-                    "기존 형식 범위에는 미제공 구간 결과가 필요합니다",
+                    "legacy ranges require an unavailable segment result",
                 ));
             }
         }
@@ -617,12 +617,12 @@ impl CycleSegmentReport {
         if first_class {
             if matches!(&entrance, SegmentEntrance::UnsequencedLegacy) {
                 return Err(ProjectReportValidationError::InvalidHierarchy(
-                    "정식 구간은 순번 없는 기존 형식 진입을 사용할 수 없습니다",
+                    "first-class segments cannot use an unsequenced legacy entrance",
                 ));
             }
             let Some(segment_sequence) = cycle_segment_sequence.value() else {
                 return Err(ProjectReportValidationError::InvalidHierarchy(
-                    "정식 구간 순번을 사용할 수 없습니다",
+                    "first-class segment sequence is unavailable",
                 ));
             };
             let entrance_matches = matches!(
@@ -631,7 +631,7 @@ impl CycleSegmentReport {
             );
             if !entrance_matches {
                 return Err(ProjectReportValidationError::InvalidHierarchy(
-                    "정식 진입이 싸이클 구간 순번과 다릅니다",
+                    "first-class entrance differs from cycle-segment sequence",
                 ));
             }
             let entry_origin_matches = match (&entrance, segment_result.entry().origin()) {
@@ -645,7 +645,7 @@ impl CycleSegmentReport {
             };
             if !entry_origin_matches {
                 return Err(ProjectReportValidationError::InvalidHierarchy(
-                    "구간 진입 출처가 정식 진입과 다릅니다",
+                    "segment entry origin differs from its first-class entrance",
                 ));
             }
             match (&exit, segment_result.successor().segment_id()) {
@@ -660,7 +660,7 @@ impl CycleSegmentReport {
                 ) => {}
                 _ => {
                     return Err(ProjectReportValidationError::InvalidHierarchy(
-                        "구간 후속 결과가 정식 종료와 다릅니다",
+                        "segment successor result differs from its first-class exit",
                     ));
                 }
             }

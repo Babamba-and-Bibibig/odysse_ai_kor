@@ -132,7 +132,7 @@ pub fn validate_source(
             || source.role() != CanonicalRole::Orchestra
             || source.payload_hash() != data.source_payload_hash
         {
-            return Err(invalid("후속 Post가 정확한 원문과 다릅니다"));
+            return Err(invalid("followup Post differs from its exact source"));
         }
         return Ok(());
     }
@@ -152,7 +152,7 @@ pub fn validate_source(
         || source.payload_hash() != data.source_payload_hash
     {
         return Err(invalid(
-            "후속 원문이 정확한 담당·단계·원본 조회 상태와 다릅니다",
+            "followup source differs from its exact actor, stage or raw projection",
         ));
     }
     Ok(())
@@ -177,12 +177,12 @@ impl FollowupReviewInput {
     /// Rejects malformed JSON or blank review/instruction values.
     pub fn decode(bytes: &[u8]) -> DelegatedLifecycleResult<Self> {
         let value: Self =
-            serde_json::from_slice(bytes).map_err(|_| invalid("후속 검토 JSON이 올바르지 않습니다"))?;
+            serde_json::from_slice(bytes).map_err(|_| invalid("invalid followup review JSON"))?;
         if [&value.summary, &value.rationale, &value.instruction]
             .iter()
             .any(|s| s.trim().is_empty() || s.contains('\0'))
         {
-            return Err(invalid("후속 검토·근거·지시는 비어 있을 수 없습니다"));
+            return Err(invalid("followup review, rationale and instruction must be nonblank"));
         }
         Ok(value)
     }
@@ -206,12 +206,12 @@ impl DelegatedLifecycleService {
             .position(|r| r.source().record_id() == source.record_id())
             .unwrap_or(records.len());
         if end as u64 != expected_order {
-            return Err(invalid("후속 상태 순번이 오래됐습니다"));
+            return Err(invalid("stale followup snapshot order"));
         }
         if let Some(stored) = records.get(end)
             && (stored.source() != &source || decode(stored)?.as_ref() != Some(&data))
         {
-            return Err(invalid("후속 재생이 저장된 원문 또는 조회 상태를 변경했습니다"));
+            return Err(invalid("followup replay changed the stored source or projection"));
         }
         let prior = &records[..end];
         let mut validated = validate_records(prior)?;
@@ -245,7 +245,7 @@ pub fn validate_record(
     record: &StoredCanonicalSource,
     prior: &[StoredCanonicalSource],
 ) -> DelegatedLifecycleResult<()> {
-    let data = decode(record)?.ok_or_else(|| invalid("후속 제어가 필요합니다"))?;
+    let data = decode(record)?.ok_or_else(|| invalid("expected followup control"))?;
     let mut validated = validate_records(prior)?;
     let validated = std::rc::Rc::make_mut(&mut validated);
     collect_source(
@@ -349,7 +349,7 @@ fn collect_source(
         .position(|r| r.bound().reservation().injection_record_id() == data.injection_id);
     let bound = if matches!(data.event, Event::Review { .. }) {
         results
-            .get(index.ok_or_else(|| invalid("후속 검토에 최종 반환이 없습니다"))?)
+            .get(index.ok_or_else(|| invalid("followup review has no final return"))?)
             .unwrap()
             .bound()
             .clone()
@@ -361,7 +361,7 @@ fn collect_source(
                 c.bound().reservation().injection_record_id() == data.injection_id
                     && c.predecessor_record_id() == data.predecessor_record_id
             })
-            .ok_or_else(|| invalid("후속 경계에 검토된 예약이 없습니다"))?
+            .ok_or_else(|| invalid("followup boundary has no reviewed reservation"))?
             .bound()
             .clone()
     };
@@ -371,12 +371,12 @@ fn collect_source(
         || data.attempt_sequence != injection.attempt().sequence()
         || (!matches!(data.event, Event::Post { .. }) && !injection.attempt().matches_state(state))
     {
-        return Err(invalid("후속 작업이 다른 Stage·시도·배정을 도입할 수 없습니다"));
+        return Err(invalid("followup cannot introduce another Stage, attempt or assignment"));
     }
     if let Event::Review { summary, rationale, instruction } = &data.event {
-        let current = &results[index.expect("검토에는 최종 반환이 필요합니다")];
+        let current = &results[index.expect("review requires a final")];
         if current.return_record_id() != data.predecessor_record_id {
-            return Err(invalid("후속 검토는 최신 결과를 사용해야 합니다"));
+            return Err(invalid("followup review must consume the latest result"));
         }
         let outstanding = chains.iter().position(|c| {
             c.bound().reservation().injection_record_id() == data.injection_id && !c.complete()
@@ -384,7 +384,7 @@ fn collect_source(
         if outstanding.is_some_and(|i| chains[i].pre.is_some() || chains[i].owner_is_current(prior))
         {
             return Err(invalid(
-                "후속 검토는 현재 예약 또는 사용된 예약을 교체할 수 없습니다",
+                "followup review cannot replace a current or consumed reservation",
             ));
         }
         validate_judgment_source(source, current, false, prior)?;
@@ -393,7 +393,7 @@ fn collect_source(
             || input.rationale != *rationale
             || input.instruction != *instruction
         {
-            return Err(invalid("후속 조회 상태가 명시적 검토 제출과 다릅니다"));
+            return Err(invalid("followup projection differs from the explicit review submission"));
         }
         if let Some(i) = outstanding {
             chains[i].superseded_by = Some(source.record_id().to_owned());
@@ -430,12 +430,12 @@ fn collect_source(
             c.bound().reservation().injection_record_id() == data.injection_id
                 && c.predecessor_record_id() == data.predecessor_record_id
         })
-        .ok_or_else(|| invalid("후속 경계에 검토된 예약이 없습니다"))?;
+        .ok_or_else(|| invalid("followup boundary has no reviewed reservation"))?;
     if !late_interrupted_return
         && ((chain.superseded_by.is_some() && !matches!(data.event, Event::Post { .. }))
             || (chain.complete() && !matches!(data.event, Event::Post { .. })))
     {
-        return Err(invalid("후속 경계가 완료되거나 무관한 예약을 재사용합니다"));
+        return Err(invalid("followup boundary reuses a completed or unrelated reservation"));
     }
     match &data.event {
         Event::Review { .. } => unreachable!(),
@@ -458,14 +458,14 @@ fn collect_source(
                 })
             {
                 return Err(invalid(
-                    "후속 Pre의 예약이 사용됐거나 대상이 잘못됐거나 소유자가 오래됐습니다",
+                    "followup Pre has a consumed reservation, wrong target or stale owner",
                 ));
             }
             chain.pre = Some((source.clone(), call_id.clone()));
         }
         Event::Post { pre_id, call_id, failed } => {
             let Some((pre, expected_call)) = &chain.pre else {
-                return Err(invalid("후속 Post에 Pre가 없습니다"));
+                return Err(invalid("followup Post lacks its Pre"));
             };
             if chain.post.is_some()
                 || pre.record_id() != pre_id
@@ -473,19 +473,19 @@ fn collect_source(
                 || source.related_source_record_ids() != [pre_id.clone()]
                 || source.runtime() != pre.runtime()
             {
-                return Err(invalid("후속 Post가 정확한 호출과 다릅니다"));
+                return Err(invalid("followup Post does not match its exact call"));
             }
             chain.post = Some((source.clone(), *failed));
         }
         Event::Returned { pre_id } => {
             let Some((pre, _)) = &chain.pre else {
-                return Err(invalid("후속 반환에 실제 Pre가 없습니다"));
+                return Err(invalid("followup return lacks its actual Pre"));
             };
             let runtime = source.runtime();
             let turn = runtime
                 .runtime_turn_ref()
                 .value()
-                .ok_or_else(|| invalid("후속 반환에 하위 담당 턴이 없습니다"))?;
+                .ok_or_else(|| invalid("followup return lacks a child turn"))?;
             if chain.returned.is_some()
                 || turn == chain.predecessor_turn_id()
                 || pre.record_id() != pre_id
@@ -505,7 +505,7 @@ fn collect_source(
                 })
             {
                 return Err(invalid(
-                    "후속 반환의 턴이 재사용됐거나 배정·담당 계보가 잘못됐습니다",
+                    "followup return has a reused turn or wrong assignment/worker lineage",
                 ));
             }
             let received = bound.receive_followup(
@@ -530,7 +530,7 @@ fn collect_source(
         }
     }
     if matches!(data.event, Event::Returned { .. }) {
-        let received = chain.returned.as_ref().expect("수신된 반환").clone();
+        let received = chain.returned.as_ref().expect("received return").clone();
         if let Some(index) = index {
             results[index] = received;
         } else {
@@ -589,7 +589,7 @@ pub fn for_call(
     });
     let result = matches.next();
     if matches.next().is_some() {
-        return Err(invalid("후속 호출 소유권이 모호합니다"));
+        return Err(invalid("followup call has ambiguous ownership"));
     }
     Ok(result.cloned())
 }
@@ -657,7 +657,7 @@ pub fn select_result<'a>(
         .filter(|r| is_return(r) && !superseded.contains(r.source().record_id()));
     let selected = current.next();
     if current.next().is_some() {
-        return Err(invalid("배정에 모호한 최종 반환이 있습니다"));
+        return Err(invalid("assignment has ambiguous final returns"));
     }
     Ok(selected)
 }
@@ -731,7 +731,7 @@ pub fn completed_return<'a>(
         return Ok(None);
     };
     let body = CompletedReturnSource::decode(proof.source().payload())
-        .map_err(|_| invalid("완료된 후속 원문이 올바르지 않습니다"))?;
+        .map_err(|_| invalid("invalid completed followup source"))?;
     let (source, evidence) = super::return_ingestion::followup_return_source(
         proof.source(),
         &pending,
@@ -786,7 +786,7 @@ pub fn current_completed_return(
             && let Some(completed) = completed_return(records, record.source().record_id())?
         {
             if selected.is_some() {
-                return Err(invalid("후속 완료 증명이 모호합니다"));
+                return Err(invalid("ambiguous followup completion proofs"));
             }
             selected = Some(completed);
         }

@@ -55,12 +55,12 @@ pub(super) enum Action {
 impl Submission {
     pub(super) fn decode(raw: &[u8]) -> RecoveryResult<Self> {
         let value: Self = serde_json::from_slice(raw)
-            .map_err(|_| RecoveryError("위임 복구 제출이 올바르지 않습니다"))?;
+            .map_err(|_| RecoveryError("invalid delegation recovery submission"))?;
         if value.schema != SCHEMA
             || value.first_failure_id.trim().is_empty()
             || value.injection_id.trim().is_empty()
         {
-            return Err(RecoveryError("위임 복구 스키마 또는 식별 정보가 올바르지 않습니다"));
+            return Err(RecoveryError("invalid delegation recovery schema or identity"));
         }
         Ok(value)
     }
@@ -82,7 +82,7 @@ impl Submission {
                     || Sha256Digest::of_payload(error.as_bytes()).to_string() != *error_sha256
                 {
                     return Err(RecoveryError(
-                        "생성 오류 바이트가 선언된 해시 또는 길이와 다릅니다",
+                        "spawn error bytes differ from their declared digest or length",
                     ));
                 }
                 DelegationRecoveryEvent::Failure {
@@ -115,7 +115,7 @@ impl Submission {
                 DelegationRecoveryEvent::Halt { rationale: rationale.clone() }
             }
             Action::Retry { .. } => {
-                return Err(RecoveryError("재시도에는 전용 판단 조건이 필요합니다"));
+                return Err(RecoveryError("retry requires the dedicated judgment gate"));
             }
         };
         DelegationRecoveryEvidence::new(
@@ -124,7 +124,7 @@ impl Submission {
             Sha256Digest::of_payload(raw),
             event,
         )
-        .map_err(|_| RecoveryError("위임 복구 조회 상태가 올바르지 않습니다"))
+        .map_err(|_| RecoveryError("invalid delegation recovery projection"))
     }
 }
 

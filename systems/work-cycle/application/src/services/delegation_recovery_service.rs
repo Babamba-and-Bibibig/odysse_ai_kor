@@ -100,11 +100,11 @@ pub fn project_recovery_status(
 /// Rejects legacy caller text, another stage, or an invalid correction-source/allowed-bases envelope.
 pub fn preserved_stage7_work_input(injected: &CompleteDelegatedInjection) -> RecoveryResult<&str> {
     if !injected.declares_stage7_work_input_v1() && !injected.stage_work_input().starts_with("XAVI_STAGE7_WORK_INPUT_V2\n") {
-        return Err(RecoveryError("Stage 7 생성 재시도에 원래의 엄격한 작업 입력이 없습니다"));
+        return Err(RecoveryError("Stage 7 generation retry lacks its original strict work input"));
     }
     super::stage_report_evidence_decoder::decode_stage7_work_input(injected.stage_work_input())
         .map_err(|_| {
-            RecoveryError("Stage 7 생성 재시도의 정정 권한 근거 형식이 잘못되었습니다")
+            RecoveryError("Stage 7 generation retry has malformed correction authority")
         })?;
     Ok(injected.stage_work_input())
 }
@@ -175,7 +175,7 @@ impl DelegationRecoveryService {
             && records.iter().any(|row| row.source().record_id() == source.record_id())
         {
             return Err(
-                RecoveryError("정리 Pre가 이미 사용됐습니다. 다시 실행하지 마세요").into()
+                RecoveryError("cleanup Pre was already consumed; do not execute again").into()
             );
         }
         let prefix = mutation_prefix(&records, expected_order, &source)?;
@@ -204,12 +204,12 @@ fn mutation_prefix<'a>(
         .position(|row| row.source().record_id() == source.record_id())
         .unwrap_or(records.len());
     if end as u64 != order {
-        return Err(RecoveryError("복구 상태 순번이 오래됐습니다"));
+        return Err(RecoveryError("stale recovery snapshot order"));
     }
     if let Some(stored) = records.get(end)
         && stored.source() != source
     {
-        return Err(RecoveryError("복구 재생이 정확한 원문을 변경했습니다"));
+        return Err(RecoveryError("recovery replay changed its exact source"));
     }
     Ok(&records[..end])
 }
@@ -223,14 +223,14 @@ pub(super) fn decode(
         {
             DelegationRecoveryEvidence::decode(action.projection_payload())
                 .map(Some)
-                .map_err(|_| RecoveryError("위임 복구 제어 형식이 잘못됐습니다"))
+                .map_err(|_| RecoveryError("malformed delegation recovery control"))
         }
         _ => Ok(None),
     }
 }
 
 pub(super) fn retry_kind(state: CycleState) -> RecoveryResult<JudgmentKind> {
-    let stage = state.attempt().ok_or(RecoveryError("위임 시도가 없습니다"))?.stage();
+    let stage = state.attempt().ok_or(RecoveryError("missing delegated attempt"))?.stage();
     match stage {
         CanonicalStage::ImplementationPlanning => Ok(JudgmentKind::RetryPlanning),
         CanonicalStage::Implementation => Ok(JudgmentKind::RetryCodegen),
@@ -238,7 +238,7 @@ pub(super) fn retry_kind(state: CycleState) -> RecoveryResult<JudgmentKind> {
         CanonicalStage::Correction => Ok(JudgmentKind::RetryCorrection),
         CanonicalStage::Verification => Ok(JudgmentKind::RetryTest),
         CanonicalStage::ReportClose => Ok(JudgmentKind::RetryReport),
-        _ => Err(RecoveryError("복구에는 위임된 Stage 4부터 9까지가 필요합니다")),
+        _ => Err(RecoveryError("recovery requires delegated Stage 4 through 9")),
     }
 }
 
@@ -257,9 +257,9 @@ pub(super) fn injection<'a>(
     if row.source().kind() != ody_domain::canonical_evidence::CanonicalSourceKind::InjectionBundle
         || row.action().is_some()
     {
-        return Err(RecoveryError("실패한 주입 참조가 다른 원문 종류를 지정합니다"));
+        return Err(RecoveryError("failed injection reference names another source kind"));
     }
     let injection = CompleteDelegatedInjection::decode(row.source().payload())
-        .map_err(|_| RecoveryError("엄격한 실패 주입이 없습니다"))?;
+        .map_err(|_| RecoveryError("missing strict failed injection"))?;
     Ok((row, injection))
 }

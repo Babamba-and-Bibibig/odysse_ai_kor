@@ -106,7 +106,7 @@ pub fn submission_metadata(
         Action::Retry { .. } => "retry",
     };
     if action != name {
-        return Err(RecoveryError("CLI 동작이 원본 복구 제출과 다릅니다"));
+        return Err(RecoveryError("CLI action differs from raw recovery submission"));
     }
     if let Action::Retry { completion_id, .. } = input.action {
         Ok((

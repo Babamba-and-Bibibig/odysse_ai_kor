@@ -28,14 +28,14 @@ use crate::services::canonical_evidence_service::{
 };
 use crate::services::control_boundary_service::current_formal_root_record_is_exact;
 
-pub(crate) const EXACT_USER_TERMINATION_MARKER_VALUE: &str = "작업_종료)";
-const FORMAL_CYCLE_START_MARKER: &str = "작업_시작)";
+pub(crate) const EXACT_USER_TERMINATION_MARKER_VALUE: &str = "1작업싸이클 종료)";
+const FORMAL_CYCLE_START_MARKER: &str = "1작업싸이클 시작)";
 
 /// The exact marker may have surrounding prose, but conflicting control markers
 /// must remain invalid at both ingress and durable replay.
 pub(crate) fn is_user_termination_prompt(prompt: &str) -> bool {
     prompt.contains(EXACT_USER_TERMINATION_MARKER_VALUE)
-        && ![FORMAL_CYCLE_START_MARKER, "작업_계속)", "작업_복구)"]
+        && ![FORMAL_CYCLE_START_MARKER, "1작업싸이클 계속)", "1작업싸이클 복구)"]
             .iter()
             .any(|marker| prompt.contains(marker))
 }
@@ -969,7 +969,7 @@ fn validate_intervening_control_rows(
             | PersistedControlKind::PreCompact
             | PersistedControlKind::PostCompact
             | PersistedControlKind::PostJudgmentRecovery => {}
-            PersistedControlKind::DelegatedRestriction | PersistedControlKind::VerificationInputReview | PersistedControlKind::VerificationExecution | PersistedControlKind::CodeChangeEvidence
+            PersistedControlKind::OperationalFailureReview | PersistedControlKind::DelegatedRestriction | PersistedControlKind::VerificationInputReview | PersistedControlKind::VerificationExecution | PersistedControlKind::CodeChangeEvidence
             | PersistedControlKind::CycleAuthority | PersistedControlKind::Interruption => {
                 return Err(CloseStreamValidationError::InvalidInterveningControl);
             }

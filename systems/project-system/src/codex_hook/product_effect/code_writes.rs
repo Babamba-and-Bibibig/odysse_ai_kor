@@ -20,7 +20,7 @@ pub fn explicit_code_write_paths(
     let Some(tool) = input.tool_activity() else { return Ok(paths) };
     let cwd = input.working_directory().unwrap_or(bootstrap_root);
     if tool.tool_name == "apply_patch" {
-        for (_, path) in patch_targets(tool.input).ok_or("모든 패치 대상을 식별할 수 없습니다")? {
+        for (_, path) in patch_targets(tool.input).ok_or("cannot identify all patch targets")? {
             add(&mut paths, project_root, cwd, path)?;
         }
     } else if let Some(bash) = input.bash_pre_tool() {
@@ -38,7 +38,7 @@ pub fn explicit_code_write_paths(
             .get("file_path")
             .or_else(|| tool.input.get("path"))
             .and_then(serde_json::Value::as_str)
-            .ok_or("파일 쓰기에는 명시적 경로가 필요합니다")?;
+            .ok_or("file write requires an explicit path")?;
         add(&mut paths, project_root, cwd, path)?;
     }
     Ok(paths)
@@ -51,15 +51,15 @@ fn add(paths: &mut BTreeSet<String>, root: &Path, cwd: &Path, text: &str) -> Res
         // authorize that operation using a different plain file's first bytes.
         if std::fs::symlink_metadata(cwd.join(text)).is_ok_and(|meta| meta.file_type().is_symlink())
         {
-            return Err(format!("코드 근거에는 심볼릭 링크 {text}가 아닌 일반 파일 대상이 필요합니다"));
+            return Err(format!("code evidence requires a plain file target, not symlink {text}"));
         }
         if path.is_dir() || relative.as_os_str().is_empty() {
             return Err(format!(
-                "코드 근거에는 디렉터리 {}가 아닌 개별 파일 대상이 필요합니다",
+                "code evidence requires individual file targets, not directory {}",
                 path.display()
             ));
         }
-        paths.insert(relative.to_str().ok_or("코드 경로가 UTF-8이 아닙니다")?.to_owned());
+        paths.insert(relative.to_str().ok_or("code path is not UTF-8")?.to_owned());
     }
     Ok(())
 }
@@ -67,7 +67,7 @@ fn add(paths: &mut BTreeSet<String>, root: &Path, cwd: &Path, text: &str) -> Res
 fn literal(word: &Word) -> Result<&str, String> {
     if !word.literal || !word.quoted && word.value.contains(['*', '?', '[', '~']) {
         return Err(
-            "동적 쓰기 대상을 최초 before에 연결할 수 없습니다; 명시적 파일 경로를 사용하세요"
+            "cannot bind a dynamic write target to its first before; use explicit file paths"
                 .into(),
         );
     }
@@ -102,7 +102,7 @@ fn write_cwd<'a>(cwd: &'a Option<ShellDirectory>, target: &str) -> Result<&'a Pa
     if Path::new(target).is_absolute() {
         return Ok(Path::new("/"));
     }
-    cwd.as_deref().ok_or_else(|| "이 상대 쓰기 대상의 작업 디렉터리를 확인할 수 없습니다".into())
+    cwd.as_deref().ok_or_else(|| "cannot resolve the cwd of this relative write target".into())
 }
 
 fn command_targets(
@@ -118,7 +118,7 @@ fn command_targets(
             args.push(word);
             continue;
         }
-        let target = tokens.next().ok_or("리디렉션에 대상이 없습니다")?;
+        let target = tokens.next().ok_or("redirect lacks a target")?;
         if !word.value.contains('>') {
             continue;
         }
@@ -184,7 +184,7 @@ fn command_targets(
                 _ => "",
             };
             if !value[1..].chars().all(|flag| allowed.contains(flag)) {
-                return Err("코드 근거에는 명시적 파일 동작을 사용하세요; 지원하지 않는 파일 명령 옵션입니다".into());
+                return Err("use explicit file operations for code evidence; unsupported file-command option".into());
             }
             continue;
         }
@@ -201,16 +201,16 @@ fn command_targets(
             let source_path = resolve(write_cwd(cwd, source)?, source)?;
             if source_path.is_dir() {
                 return Err(
-                    "디렉터리를 이동/복사하기 전에 개별 파일을 캡처하고 편집하세요".into()
+                    "capture and edit individual files before moving/copying directories".into()
                 );
             }
             let target = if destination.is_dir() {
                 Path::new(target)
-                    .join(Path::new(source).file_name().ok_or("원본에 파일명이 없습니다")?)
+                    .join(Path::new(source).file_name().ok_or("source lacks a file name")?)
             } else {
                 PathBuf::from(target)
             };
-            let target = target.to_str().ok_or("대상 경로가 UTF-8이 아닙니다")?;
+            let target = target.to_str().ok_or("destination is not UTF-8")?;
             add(paths, root, write_cwd(cwd, target)?, target)?;
             if name == "mv" {
                 add(paths, root, write_cwd(cwd, source)?, source)?;

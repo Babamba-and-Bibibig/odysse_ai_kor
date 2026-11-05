@@ -65,7 +65,7 @@ pub fn identify(
                 continue;
             }
             if bound.runtime_agent_type().zip(observed.agent_type).is_some_and(|(a, b)| a != b) {
-                return Err(invalid("반환이 알려진 담당 유형을 변경했습니다"));
+                return Err(invalid("return changed the known worker type"));
             }
         } else {
             if pending
@@ -89,7 +89,7 @@ pub fn identify(
                     || b.child_runtime_turn_id() != observed.child_turn
                     || observed.agent_type.is_some_and(|t| t != b.runtime_agent_type())
                 {
-                    return Err(invalid("반환이 원래 Start 식별 정보와 다릅니다"));
+                    return Err(invalid("return differs from the original Start identity"));
                 }
             }
             if let Some(stop) = stream
@@ -102,7 +102,7 @@ pub fn identify(
                     || b.child_runtime_turn_id() != observed.child_turn
                     || observed.agent_type.is_some_and(|t| t != b.runtime_agent_type())
                 {
-                    return Err(invalid("반환이 원래 조기 Stop 식별 정보와 다릅니다"));
+                    return Err(invalid("return differs from the original early Stop identity"));
                 }
             }
         }
@@ -129,7 +129,7 @@ pub fn identify(
                 })
                 .collect::<Vec<_>>();
             let [pending_followup] = candidates.as_slice() else {
-                return Err(invalid("반환 턴에 유일한 원래 후속 Pre가 없습니다"));
+                return Err(invalid("return turn has no unique original followup Pre"));
             };
             Some((*pending_followup).clone())
         } else {
@@ -164,7 +164,7 @@ pub fn identify(
     match targets.len() {
         0 => Ok(None),
         1 => Ok(targets.pop()),
-        _ => Err(invalid("반환이 여러 원래 위임 배정과 일치합니다")),
+        _ => Err(invalid("return matches multiple original delegated assignments")),
     }
 }
 
@@ -198,19 +198,19 @@ impl DelegatedLifecycleService {
         let stored = records
             .iter()
             .find(|r| r.source().record_id() == proof_id)
-            .ok_or_else(|| invalid("실행 완료 증명이 없습니다"))?;
+            .ok_or_else(|| invalid("execution completion proof is missing"))?;
         let data = crate::services::runtime_recovery_service::decode(stored)
             .map_err(|e| invalid(e.0))?
-            .ok_or_else(|| invalid("실행 증명의 동작이 다릅니다"))?;
+            .ok_or_else(|| invalid("execution proof has another action"))?;
         let RuntimeRecoveryEvent::ExecutionEndProof(proof) = data.event else {
-            return Err(invalid("식별 정보 완료에는 실제 실행 종료 증명이 필요합니다"));
+            return Err(invalid("identity completion requires actual execution end proof"));
         };
         let stream = validate_records(&records)?;
         let pending = stream
             .pending_dispatches
             .iter()
             .find(|p| p.pre_record_id() == proof.pre_id && p.post_record_id() == proof.post_id)
-            .ok_or_else(|| invalid("완료된 실행에 원래 연관 Post가 없습니다"))?;
+            .ok_or_else(|| invalid("completed execution has no original correlated Post"))?;
         let injection = pending.reservation().injection();
         if proof.followup_pre_id.is_some()
             || stream.bindings.iter().any(|b| b.pending_dispatch() == pending)
@@ -224,20 +224,20 @@ impl DelegatedLifecycleService {
         let id = format!("{proof_id}-binding");
         let agent_type = established_agent_type(&records, &proof.pre_id)
             .map_or(Ok(ProvenanceRef::Unavailable), |v| {
-                ProvenanceRef::known("원래 제공자 유형", v)
+                ProvenanceRef::known("original provider type", v)
             })
             .map_err(DelegationError::from)?;
         let bound = pending.bind_recovered_runtime(
             &id,
             &RuntimeIdentityCandidate {
                 runtime_session_id: ProvenanceRef::known(
-                    "원래 상위 담당",
+                    "original parent",
                     &proof.parent_session_id,
                 )
                 .map_err(DelegationError::from)?,
-                child_runtime_turn_id: ProvenanceRef::known("원래 턴", &proof.child_turn_id)
+                child_runtime_turn_id: ProvenanceRef::known("original turn", &proof.child_turn_id)
                     .map_err(DelegationError::from)?,
-                runtime_agent_id: ProvenanceRef::known("원래 UUID", &proof.child_session_id)
+                runtime_agent_id: ProvenanceRef::known("original UUID", &proof.child_session_id)
                     .map_err(DelegationError::from)?,
                 runtime_agent_type: agent_type,
             },
@@ -271,25 +271,25 @@ impl DelegatedLifecycleService {
         let mut records = self.evidence.read_cycle(cycle)?;
         let state = self.evidence.replay_cycle(cycle)?;
         let RuntimeRecoveryEvent::ReturnProof(proposed_proof) = &proposed_data.event else {
-            return Err(invalid("완료된 반환에는 루트 판단이 아닌 원문 증명이 필요합니다"));
+            return Err(invalid("completed return requires source proof, not a root judgment"));
         };
         let semantic = proposed_proof.semantic_hash();
         let proof_id = format!("{cycle}-runtime-return-proof-{semantic}");
         if proposed_source.record_id() != proof_id {
             return Err(invalid(
-                "반환 증명 식별 정보가 원래 실행과 최종 반환에서 유도되지 않았습니다",
+                "return proof identity is not derived from original execution and final",
             ));
         }
         let (source, data) =
             if let Some(stored) = records.iter().find(|r| r.source().record_id() == proof_id) {
                 let data = recovery::decode(stored)
                     .map_err(|e| invalid(e.0))?
-                    .ok_or_else(|| invalid("반환 증명 재생의 동작이 다릅니다"))?;
+                    .ok_or_else(|| invalid("return proof replay has another action"))?;
                 let RuntimeRecoveryEvent::ReturnProof(first) = &data.event else {
-                    return Err(invalid("반환 증명 재생의 이벤트가 다릅니다"));
+                    return Err(invalid("return proof replay has another event"));
                 };
                 if first.semantic_hash() != semantic {
-                    return Err(invalid("반환 증명 재생이 원래 실행 또는 최종 반환을 변경했습니다"));
+                    return Err(invalid("return proof replay changed original execution or final"));
                 }
                 (stored.source().clone(), data)
             } else {
@@ -307,7 +307,7 @@ impl DelegatedLifecycleService {
             };
         let RuntimeRecoveryEvent::ReturnProof(proof) = &data.event else { unreachable!() };
         let body = CompletedReturnSource::decode(source.payload())
-            .map_err(|_| invalid("반환 증명 본문을 재생할 수 없습니다"))?;
+            .map_err(|_| invalid("return proof body cannot replay"))?;
         let target = identify(
             &records,
             &ReturnObservation {
@@ -318,7 +318,7 @@ impl DelegatedLifecycleService {
                 final_payload: &body.final_payload,
             },
         )?
-        .ok_or_else(|| invalid("완료된 반환이 원래 전달 권한을 잃었습니다"))?;
+        .ok_or_else(|| invalid("completed return lost original dispatch authority"))?;
         if let Some(stored) = records.iter().find(|r| {
             (r.source().kind() == CanonicalSourceKind::AgentReturn || followup::is_return(r))
                 && r.source().runtime().runtime_agent_id().value()
@@ -327,7 +327,7 @@ impl DelegatedLifecycleService {
                     == Some(proof.child_turn_id.as_str())
         }) {
             if stored.source().payload() != body.final_payload {
-                return Err(invalid("완료된 최종 반환이 이미 수신한 턴과 다릅니다"));
+                return Err(invalid("completed final differs from the already received turn"));
             }
             return Ok(CompletedReturnOutcome::Received(stored.source().record_id().to_owned()));
         }
@@ -347,23 +347,23 @@ impl DelegatedLifecycleService {
                 bound
             } else {
                 let pending = target.pending.ok_or_else(|| {
-                    invalid("완료된 반환에 여전히 원래 선택된 Post가 없습니다")
+                    invalid("completed return still lacks original selected Post")
                 })?;
                 let binding_id = format!("{cycle}-runtime-return-binding-{semantic}");
                 let bound = pending.bind_recovered_runtime(
                     &binding_id,
                     &RuntimeIdentityCandidate {
                         runtime_session_id: ProvenanceRef::known(
-                            "상위 세션",
+                            "parent session",
                             &proof.parent_session_id,
                         )
                         .map_err(DelegationError::from)?,
                         child_runtime_turn_id: ProvenanceRef::known(
-                            "하위 담당 턴",
+                            "child turn",
                             &proof.child_turn_id,
                         )
                         .map_err(DelegationError::from)?,
-                        runtime_agent_id: ProvenanceRef::known("하위 담당 UUID", &proof.child_agent_id)
+                        runtime_agent_id: ProvenanceRef::known("child UUID", &proof.child_agent_id)
                             .map_err(DelegationError::from)?,
                         runtime_agent_type: proof.agent_type.clone(),
                     },
@@ -431,7 +431,7 @@ pub(super) fn followup_return_source(
     use ody_domain::canonical_delegation::followup::{
         DelegatedFollowupEvent, DelegatedFollowupEvidenceV1,
     };
-    let pre = pending.pre().ok_or_else(|| invalid("완료된 후속 작업에 실제 Pre가 없습니다"))?;
+    let pre = pending.pre().ok_or_else(|| invalid("completed followup has no actual Pre"))?;
     let reservation = pending.bound().reservation();
     let returned = source_with(
         source,

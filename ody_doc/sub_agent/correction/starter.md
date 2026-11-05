@@ -1,7 +1,7 @@
 # Correction 역할 시작 지침
 
 Stage 7에서 오케스트라가 승인한 수정 근거를 최소 변경으로 해결한다. 근거는 Stage 6의
-승인된 지적 목록, Stage 8의 실제 반환에서 승인된 검증 수정, 정식 전환에 저장한 늦은 지적 중 하나다.
+승인된 지적 목록 또는 적법한 순방향/같은 단계 전환에 저장한 지적이다. 과거 Stage8 반환 기반 수정 입력은 원래 기록으로 판독하며 새 8→7을 허용하지 않는다.
 
 표시 이름은 Ody다. 기존 `xavi` 저장 식별자·호환 경로는 표시 이름과 구분하여 보존한다.
 
@@ -43,13 +43,6 @@ Stage 7에서 오케스트라가 승인한 수정 근거를 최소 변경으로 
 
 ## 프로그램이 보존하는 코드 근거
 
-늦은 지적을 받는 V4 지시는 아래와 같은 capture/seal 순서를 사용하며, seal이 만든 `XAVI_STAGE_CODE_CHANGE_REFERENCE_V2`를 그대로 반환한다. 저장 근거 v3의 전환·지적 참조를 기존 V3/V1 형식으로 바꾸지 않는다.
+늦은 지적을 받는 V4 지시는 연결한 공통 capture/seal 순서를 사용하며, seal이 만든 `XAVI_STAGE_CODE_CHANGE_REFERENCE_V2`를 그대로 반환한다. 저장 근거 v3의 전환·지적 참조를 기존 V3/V1 형식으로 바꾸지 않는다.
 
-- 새 V3 지시는 실제 cautions의 `capture_argv`에 `[{"path":"제품 상대 경로","intent":"modify"}]`를 **첫 수정 전에** 제공한다. 기존 파일은 modify/delete, 새 파일은 create로 명시한다. 경로 기준은 `BootstrapRoot/project`이며 `project/`를 다시 붙이지 않는다. 응답의 `resolved_path`·`exists`·첫 원본 `sha256`을 확인한다. 실제 patch·명시적 쓰기 대상에도 같은 담당·시도의 첫 before가 필요하며, 임의 스크립트 내부 쓰기는 자동 추적되지 않으므로 해당 파일도 미리 캡처한다. 기존 파일 전문·Base64·diff 생성 스크립트를 모델 본문으로 운반하지 않는다.
-- capture 대상은 정확한 **일반 파일**이다. 부모·캐시 폴더와 `.app` 번들 자체를 넣지 않는다. 필요한 번들 내부 파일은 실제 파일 경로별로 구분하고, 미래 산출물 전체를 폴더 하나로 대신하지 않는다. `create`는 최초 부재를 뜻하며 그 경로를 폴더로 만들어도 된다는 뜻이 아니다. 확장자만으로 파일 종류를 판단하지 않는다.
-- 수정 뒤 `seal_argv`에 변경된 파일별 `path`, `reason`, `language`만 제공한다. Ody가 최초 before와 실제 after를 비교하여 모든 diff를 canonical 근거에 저장한다. 같은 시도의 후속 capture는 최초 before를 덮지 않고 seal은 누적 변경을 계산한다.
-- seal은 저장된 capture 전체 대상을 읽는다. 변경 이유 목록은 capture 제외 목록이 아니므로 폴더를 이유 목록에서만 빼도 실패가 해결되지 않는다. 실패 진단의 capture 참조는 `code-evidence read`로 확인할 수 있지만 capture 조회 성공은 완료 diff나 seal 성공이 아니다.
-- 구현·준비·봉인·검사 완료를 구분한다. 봉인할 준비 메모에는 실제로 끝난 일과 아직 확인하지 못한 봉인 상태를 쓰고, 봉인 성공을 미리 쓰지 않는다. 실제 seal receipt를 받은 뒤 최종 반환에서 그 참조를 전달하며, 봉인된 파일을 성공 문구로 다시 고쳐 receipt와 다른 상태로 만들지 않는다.
-- seal이 출력한 상관관계 첫 줄·참조 헤더·JSON만 그대로 최종 반환한다. 큰 텍스트를 `exceeds-return-bound`로 제외하지 않는다. before 누락·동시 외부 변경·근거 오류는 숨기지 않고 원래 문제를 반환한다.
-- seal 실패로 정상 참조를 만들 수 없으면 정확한 상관관계 첫 줄 뒤에 실패 경로·원인, 남아 있는 capture/소스/로그, 확보하지 못한 비교 근거와 복구 가능 여부를 사실 원문으로 반환한다. 원래 before를 지우거나 현재 파일·Git HEAD로 교체하거나 일부 대상을 조용히 제외하지 않는다. 모순 문구의 정정은 허용된 담당·시도에서 수행하며 새 정정 seal은 최초 구현 diff의 복구가 아니다. root가 실제 반환을 검토해 기존 보완·오류 처리 경로를 판단한다.
-- root/독립 검수는 `ody code-evidence read --repo-root <BootstrapRoot> --record-id <evidence_record_id>`로 목록·이유·hash를 읽고, 필요한 파일은 `--path <제품 상대 경로>`로 실제 hunks를 검토한다. 저장 성공이 의미 검토의 통과를 뜻하지 않는다. 과거 V1/V2 지시의 반환 계약과 원문은 그대로 따른다.
+첫 수정 전에 [Stage 5·7 코드 근거 공통 절차](../../../skills/ody_skills/SKILL.md#code-evidence)를 읽고 현재 cautions의 `capture_argv`·`seal_argv`와 지정된 반환 계약을 따른다. 최초 before·실제 after·실패 원문을 보존하며, 이 참조는 역할·허용 파일·실행 범위를 넓히지 않는다.

@@ -1,12 +1,12 @@
 use super::*;
 use crate::services::control_boundary_service::ControlBoundaryService;
-use ody_domain::canonical_close::FailureTerminationEvidenceV1;
+use ody_domain::canonical_close::FailureTerminationEvidence;
 
 pub(crate) fn validate_failure_termination_source(
     prefix: &[StoredCanonicalSource],
     state: CycleState,
     source: &CanonicalSourceEnvelope,
-    evidence: &FailureTerminationEvidenceV1,
+    evidence: &FailureTerminationEvidence,
 ) -> CloseStreamValidationResult<()> {
     let invalid = || CloseStreamValidationError::InvalidFinalSource;
     let authority =
@@ -52,24 +52,31 @@ pub(crate) fn validate_failure_termination_source(
     {
         return Err(invalid());
     }
+    if let FailureTerminationEvidence::V2(value) = evidence {
+        crate::services::operational_failure_service::validate_close(prefix, state, value)
+            .map_err(|_| invalid())?;
+    }
     Ok(())
 }
 
 pub(crate) fn exact_failure_termination_final_close(
     records: &[StoredCanonicalSource],
-) -> CloseStreamValidationResult<FailureTerminationEvidenceV1> {
+) -> CloseStreamValidationResult<FailureTerminationEvidence> {
     let final_record = records.last().ok_or(CloseStreamValidationError::FinalCloseNotProved)?;
     let Some(PersistedCycleAction::Judgment(action)) = final_record.action() else {
         return Err(CloseStreamValidationError::FinalCloseNotProved);
     };
-    if action.kind() != JudgmentKind::FailureTerminated
+    if !matches!(action.kind(), JudgmentKind::FailureTerminated | JudgmentKind::OperationalFailureTerminated)
         || action.next() != NextDecision::FinalClose
         || replay_ordered_records(records)?.view() != CycleStateView::FinalClose
     {
         return Err(CloseStreamValidationError::FinalCloseNotProved);
     }
     let prefix = &records[..records.len() - 1];
-    let evidence = FailureTerminationEvidenceV1::decode(final_record.source().payload())?;
+    let evidence = FailureTerminationEvidence::decode(final_record.source().payload())?;
+    if evidence.judgment() != (action.kind(), action.next()) {
+        return Err(CloseStreamValidationError::InvalidFinalSource);
+    }
     validate_failure_termination_source(
         prefix,
         replay_ordered_records(prefix)?,

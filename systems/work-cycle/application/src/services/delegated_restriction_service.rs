@@ -46,7 +46,7 @@ impl SourceRef {
         rows.iter()
             .find(|r| r.order().get() == self.order && r.source().record_id() == self.record_id)
             .filter(|r| r.source().envelope_hash().to_string() == self.envelope_sha256)
-            .ok_or_else(|| "권한 철회 원문이 변경되었거나 없습니다".into())
+            .ok_or_else(|| "withdrawal source changed or is absent".into())
     }
 }
 
@@ -85,7 +85,7 @@ fn scopes(names: &[String]) -> Result<BTreeSet<RestrictedEffect>> {
         .collect::<Result<BTreeSet<_>>>()?;
     require(
         !values.is_empty() && values.len() == names.len(),
-        "권한 철회에는 중복되지 않는 명시적 효과가 필요합니다",
+        "withdrawal needs distinct explicit effects",
     )?;
     Ok(values)
 }
@@ -96,22 +96,22 @@ pub fn is_record(row: &StoredCanonicalSource) -> bool {
 }
 
 fn decode(row: &StoredCanonicalSource) -> Result<Restriction> {
-    require(is_record(row), "위임 작업 제한이 아닙니다")?;
+    require(is_record(row), "not a delegated restriction")?;
     let data: Restriction =
         serde_json::from_slice(row.source().payload()).map_err(|e| e.to_string())?;
-    require(data.schema == SCHEMA, "알 수 없는 위임 작업 제한 스키마입니다")?;
+    require(data.schema == SCHEMA, "unknown delegated restriction schema")?;
     scopes(&data.effects)?;
     Ok(data)
 }
 
 fn author(rows: &[StoredCanonicalSource]) -> Result<RuntimeProvenance> {
-    let root = latest_root(rows).ok_or("권한 철회에는 현재 정식 루트가 필요합니다")?;
+    let root = latest_root(rows).ok_or("withdrawal requires the current formal root")?;
     let authority = exact_recovery_authority(rows).map_err(|e| e.to_string())?;
     require(
         root.source().runtime().runtime_session_ref().value()
             == Some(authority.runtime_session_id())
             && root.source().runtime().runtime_turn_ref().value().is_some(),
-        "권한 철회 루트의 식별 정보가 불완전합니다",
+        "withdrawal root identity is incomplete",
     )?;
     Ok(RuntimeProvenance::new(
         root.source().runtime().runtime_session_ref().clone(),
@@ -134,7 +134,7 @@ fn owner<'a>(
             r.source().kind() == CanonicalSourceKind::InjectionBundle
                 && r.source().payload() == bytes
         })
-        .ok_or_else(|| "권한 철회 대상 지시가 없습니다".into())
+        .ok_or_else(|| "withdrawal instruction absent".into())
 }
 
 fn related(data: &Restriction) -> Vec<String> {
@@ -151,17 +151,17 @@ fn validate(
     view: &DurableDelegatedLifecycleView,
 ) -> Result<()> {
     let data = decode(row)?;
-    let injection = view.injection().ok_or("권한 철회에 현재 작업이 없습니다")?;
+    let injection = view.injection().ok_or("withdrawal lacks a current assignment")?;
     require(
         !matches!(
             view,
             DurableDelegatedLifecycleView::ResultReceivedUnjudged(_)
                 | DurableDelegatedLifecycleView::EarlyStopReceivedAwaitingPost(_)
         ),
-        "담당이 이미 반환했습니다. 실제 결과를 확인하세요",
+        "worker already returned; inspect its actual result",
     )?;
     let original = data.injection.resolve(prior)?;
-    let root = latest_root(prior).ok_or("권한 철회 루트가 없습니다")?;
+    let root = latest_root(prior).ok_or("withdrawal root absent")?;
     let input = data.user_input.resolve(prior)?;
     let source = row.source();
     require(
@@ -177,7 +177,7 @@ fn validate(
             && row.before_state() == injection.state_fingerprint()
             && row.after_state() == row.before_state()
             && prior.last().is_some_and(|head| head.after_state() == row.before_state()),
-        "권한 철회가 현재 루트·배정 또는 상태를 변경했습니다",
+        "withdrawal changed current root, assignment or state",
     )?;
     require(
         input.source().kind() == CanonicalSourceKind::UserBoundary
@@ -186,15 +186,15 @@ fn validate(
             && input.order() <= root.order()
             && input.source().runtime().runtime_session_ref()
                 == root.source().runtime().runtime_session_ref(),
-        "권한 철회는 현재 사용자 세션에서 나중에 제출된 실제 입력을 참조해야 합니다",
+        "withdrawal must reference an actual subsequent input from the current user session",
     )?;
-    require(!data.reason.trim().is_empty(), "권한 철회 사유가 없습니다")?;
+    require(!data.reason.trim().is_empty(), "withdrawal reason is absent")?;
     let id = format!("delegated-restriction-{}", source.payload_hash());
     require(
         source.record_id() == id
             && source.source_ref() == format!("root-withdrawal:{id}")
             && source.related_source_record_ids() == related(&data),
-        "권한 철회 식별 정보 또는 관련 근거가 변경되었습니다",
+        "withdrawal identity or related evidence changed",
     )
 }
 
@@ -220,21 +220,21 @@ pub fn append(
     scopes(&request.effects)?;
     let view =
         DelegatedLifecycleService::project_snapshot(rows, state).map_err(|e| e.to_string())?;
-    let injection = view.injection().ok_or("현재 담당 지시가 없습니다")?;
+    let injection = view.injection().ok_or("no current worker instruction")?;
     let original = owner(rows, injection)?;
     require(
         original.source().record_id() == injection_id,
-        "제한이 다른 배정을 선택했습니다",
+        "restriction selected a different assignment",
     )?;
-    let root = latest_root(rows).ok_or("현재 루트가 없습니다")?;
+    let root = latest_root(rows).ok_or("current root absent")?;
     require(
         root.source().record_id() == expected_root_id,
-        "권한 철회 호출자의 루트가 교체되었습니다",
+        "withdrawal caller's root was superseded",
     )?;
     let input = rows
         .iter()
         .find(|r| r.source().record_id() == request.user_input_record_id)
-        .ok_or("권한 철회 사용자 입력이 없습니다")?;
+        .ok_or("withdrawal user input absent")?;
     let data = Restriction {
         schema: SCHEMA.into(),
         injection: SourceRef::of(original),
@@ -252,7 +252,7 @@ pub fn append(
         ody_domain::canonical_evidence::Sha256Digest::of_payload(&payload)
     );
     if let Some(old) = rows.iter().find(|r| r.source().record_id() == id) {
-        require(old.source().payload() == payload, "제한 재생이 원래 바이트를 변경했습니다")?;
+        require(old.source().payload() == payload, "restriction replay changed original bytes")?;
         return Ok(id);
     }
     let source = CanonicalSourceEnvelope::new(
@@ -271,9 +271,9 @@ pub fn append(
     )
     .map_err(|e| e.to_string())?;
     let projection = super::code_change_evidence::projection(source.payload());
-    let order = rows.last().ok_or("제한의 선행 기록이 없습니다")?.order().get();
+    let order = rows.last().ok_or("restriction prefix absent")?.order().get();
     let candidate = StoredCanonicalSource::new(
-        NonZeroU64::new(order.checked_add(1).ok_or("순번 오버플로")?).unwrap(),
+        NonZeroU64::new(order.checked_add(1).ok_or("order overflow")?).unwrap(),
         source.clone(),
         CycleStateFingerprint::of(state),
         CycleStateFingerprint::of(state),
@@ -348,7 +348,7 @@ impl ActiveRestrictions {
     pub fn deny_program_start(&self) -> Result<()> {
         require(
             self.effects.is_empty(),
-            "사용자가 이 프로그램이 수행할 수 있는 효과의 권한을 철회했습니다. 기존 예약·결과를 보존하고 delegation restriction을 확인하세요",
+            "user withdrew effects this program may perform; preserve the existing reservation/results and inspect delegation restriction",
         )
     }
 }
@@ -356,7 +356,7 @@ impl ActiveRestrictions {
 /// Notification carries a reference; its text cannot grant execution authority.
 pub fn notice_message(record_id: &str) -> String {
     format!(
-        "Ody 사용자 권한 철회가 기록되었습니다: {record_id}. 원래 배정의 delegation restriction을 읽으세요. 권한이 철회된 효과를 시작하지 마세요. 시작된 호출과 실제 결과를 보존하세요. 이 알림은 새 작업도, 취소 증명도 아닙니다."
+        "Ody user withdrawal recorded: {record_id}. Read delegation restriction for your original assignment. Do not start withdrawn effects. Preserve started calls and actual results; this notice is not a new task or proof of cancellation."
     )
 }
 
@@ -368,11 +368,11 @@ pub fn describe(
 ) -> Result<Value> {
     let view =
         DelegatedLifecycleService::project_snapshot(rows, state).map_err(|e| e.to_string())?;
-    let injection = view.injection().ok_or("현재 담당 지시가 없습니다")?;
+    let injection = view.injection().ok_or("no current worker instruction")?;
     let original = owner(rows, injection)?;
     require(
         original.source().record_id() == injection_id,
-        "제한 조회가 다른 배정을 선택했습니다",
+        "restriction query selected another assignment",
     )?;
     let active = active(rows, injection)?;
     let inputs = rows
@@ -396,5 +396,5 @@ pub fn describe(
         "root_record_id":latest_root(rows).map(|r|r.source().record_id()),
         "restriction_record_ids":active.record_ids,"effects":active.effects.iter().map(|v|v.name()).collect::<Vec<_>>(),
         "notify_current_worker":notice,"interrupt_current_worker":interrupt,"execution_authorized":false,
-        "instruction":"루트는 input-json {user_input_record_id,effects:[execution|permission-request|gui-interaction|product-write],interrupt:false,reason}으로 실제 사용자의 명시적 권한 철회만 기록합니다. 해석하기 전에 실제 사용자 입력을 읽으세요. 범위는 현재 권한을 축소하기만 하며 자동 만료되거나 다시 부여되지 않습니다. GUI/권한이 철회되었고 프로그램의 부수 효과를 알 수 없다면 새 실행을 보류해야 합니다. 읽기 전용 작업·허용된 수정·기존 결과는 원래 권한을 유지합니다. 알림/중단 응답은 전달·프로세스 취소·실행 종료 또는 최종 반환의 증명이 아닙니다."}))
+        "instruction":"Root records only an explicit actual user withdrawal with input-json {user_input_record_id,effects:[execution|permission-request|gui-interaction|product-write],interrupt:false,reason}. Read the actual user input before interpreting it. Scopes only reduce current authorization; no automatic expiry or regrant. Unknown program side effects require holding new execution when GUI/permission is withdrawn. Read-only work, permitted edits and existing results retain their original authority. A notice/interrupt response is not delivery, process cancellation, execution end or final return proof."}))
 }

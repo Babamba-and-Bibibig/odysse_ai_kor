@@ -114,7 +114,7 @@ impl ProjectCycleCatalogReader {
     ) -> CycleCatalogReadResult<(CycleOperationalTokenSelection, Option<segments::SegmentTokenSelection>)> {
         let draft = self.read_exact_draft(logical_cycle_id)?;
         self.require_draft_project_root_authority(&draft, project_root)?;
-        let head = draft.snapshot.records().last().ok_or_else(|| integrity("빈 토큰 싸이클"))?;
+        let head = draft.snapshot.records().last().ok_or_else(|| integrity("empty token cycle"))?;
         let selection = project_cycle_selection(logical_cycle_id, hierarchy::exact_anchor(&draft, head.order())?, draft.snapshot.records())?;
         let range = segment.map(|(lifecycle, segment)| self.project_segment_operational_token_selection(
             &draft, lifecycle, segment, selection.selected_scope())).transpose()?;
@@ -134,7 +134,7 @@ impl ProjectCycleCatalogReader {
             .snapshot
             .records()
             .last()
-            .ok_or_else(|| integrity("지정된 게시본 싸이클에 정식 최신 상태가 없습니다"))?;
+            .ok_or_else(|| integrity("named publication cycle has no canonical head"))?;
         let observation_cutoff = hierarchy::exact_anchor(&draft, head.order())?;
         project_named_selection(
             publication.publication_id(),
@@ -161,7 +161,7 @@ fn validate_named_publication(
         .collect::<Vec<_>>();
     let [report_record] = report_records.as_slice() else {
         return Err(integrity(
-            "지정된 게시본 싸이클에는 정식 ReportClose가 정확히 하나여야 합니다",
+            "named publication cycle must contain exactly one canonical ReportClose",
         ));
     };
     let source = report_record.source();
@@ -174,14 +174,14 @@ fn validate_named_publication(
             != *publication.report_close_anchor()
     {
         return Err(integrity(
-            "지정된 게시본이 정식 ReportClose 식별 정보와 다릅니다",
+            "named publication differs from its canonical ReportClose identity",
         ));
     }
     let report = ReportCloseEvidence::decode(source.payload())
-        .map_err(|error| integrity(format!("지정된 게시본 ReportClose를 해독할 수 없습니다: {error}")))?;
+        .map_err(|error| integrity(format!("named publication ReportClose cannot decode: {error}")))?;
     let binding = report
         .publication()
-        .ok_or_else(|| integrity("지정된 게시본 ReportClose에 게시본 연결이 없습니다"))?;
+        .ok_or_else(|| integrity("named publication ReportClose lacks a publication binding"))?;
     if report.cycle_id() != publication.triggering_cycle_id()
         || report.outcome() != ReportCloseOutcome::Prepared
         || binding.publication_id() != publication.publication_id()
@@ -190,7 +190,7 @@ fn validate_named_publication(
         || binding.asset_version() != publication.artifact_set().asset_version()
     {
         return Err(integrity(
-            "지정된 게시본이 정식 ReportClose 연결과 다릅니다",
+            "named publication differs from its canonical ReportClose binding",
         ));
     }
     Ok(())
@@ -209,13 +209,13 @@ fn project_named_selection(
         || logical_cycle_id.contains('\0')
         || report_close_anchor.cycle_order() > observation_cutoff.cycle_order()
     {
-        return Err(integrity("지정된 작업 토큰 게시본 문맥이 올바르지 않습니다"));
+        return Err(integrity("named operational-token publication context is invalid"));
     }
     let cutoff_index = exact_context_record_index(records, &observation_cutoff, "observation")?;
     let report_index = exact_context_record_index(records, &report_close_anchor, "ReportClose")?;
     if report_index > cutoff_index {
         return Err(integrity(
-            "지정된 ReportClose가 작업 토큰 관측 기준점 뒤에 나타납니다",
+            "named ReportClose appears after the operational-token observation cutoff",
         ));
     }
     let selection = project_cycle_selection(logical_cycle_id, observation_cutoff.clone(), records)?;
@@ -237,7 +237,7 @@ fn project_cycle_selection(
         .any(|record| record.source().cycle_id() != logical_cycle_id)
     {
         return Err(integrity(
-            "지정된 작업 토큰 이전 기록에 다른 논리 싸이클이 있습니다",
+            "named operational-token prefix contains another logical cycle",
         ));
     }
 
@@ -264,7 +264,7 @@ fn project_cycle_selection(
                     )
                     .map_err(|reason| {
                         integrity(format!(
-                            "정식 루트 토큰 연결이 올바르지 않습니다: {}",
+                            "canonical root token binding is invalid: {}",
                             reason.code()
                         ))
                     })?,
@@ -304,7 +304,7 @@ fn project_cycle_selection(
         )
         .map_err(|reason| {
             integrity(format!(
-                "정식 하위 담당 토큰 연결이 올바르지 않습니다: {}",
+                "canonical child token binding is invalid: {}",
                 reason.code()
             ))
         })?;
@@ -318,7 +318,7 @@ fn project_cycle_selection(
     }
     for execution in followup::observed(prefix).map_err(|e| integrity(e.to_string()))? {
         let Some(result) = execution.returned() else { continue };
-        let pre = execution.pre().ok_or_else(|| integrity("후속 반환에 실제 호출이 없습니다"))?;
+        let pre = execution.pre().ok_or_else(|| integrity("followup return lacks its actual call"))?;
         let bound = result.bound();
         let reservation = bound.reservation();
         let injection = reservation.injection();
@@ -329,7 +329,7 @@ fn project_cycle_selection(
         let binding = OperationalSelectedTokenBinding::new(
             target, OperationalSelectedTokenPartition::Role(injection.target_role()),
             pre.runtime().runtime_turn_ref().value().map(str::to_owned),
-        ).map_err(|reason| integrity(format!("후속 토큰 연결이 올바르지 않습니다: {}", reason.code())))?;
+        ).map_err(|reason| integrity(format!("followup token binding is invalid: {}", reason.code())))?;
         reconcile_child_binding(&mut child_authorities, &mut bindings, binding, (
             reservation.injection_record_id().to_owned(), reservation.injection_hash(),
             pre.record_id().to_owned(),
@@ -337,7 +337,7 @@ fn project_cycle_selection(
     }
     if orchestra_logical_agents.len() != 1 {
         return Err(integrity(
-            "지정된 작업 토큰 이전 기록은 Orchestra 루트를 정확히 하나 식별해야 합니다",
+            "named operational-token prefix must identify exactly one Orchestra root",
         ));
     }
     let selected_scope = OperationalSelectedTokenScope::new(
@@ -347,7 +347,7 @@ fn project_cycle_selection(
     )
     .map_err(|reason| {
         integrity(format!(
-            "지정된 작업 토큰 범위가 올바르지 않습니다: {}",
+            "named operational-token scope is invalid: {}",
             reason.code()
         ))
     })?;
@@ -366,7 +366,7 @@ fn reconcile_child_binding(
     {
         if existing != &binding || existing_authority != &authority {
             return Err(integrity(
-                "하나의 정식 하위 실행 대상에 충돌하는 하위 권한이 있습니다",
+                "one canonical child runtime target has conflicting child authorities",
             ));
         }
         return Ok(());
@@ -413,7 +413,7 @@ fn exact_context_record_index(
     label: &'static str,
 ) -> CycleCatalogReadResult<usize> {
     let index = usize::try_from(anchor.cycle_order().saturating_sub(1))
-        .map_err(|_| integrity(format!("지정된 {label} 순번이 usize 범위를 초과합니다")))?;
+        .map_err(|_| integrity(format!("named {label} order exceeds usize")))?;
     records
         .get(index)
         .filter(|record| {
@@ -422,7 +422,7 @@ fn exact_context_record_index(
                 && record.source().envelope_hash() == anchor.envelope_hash()
                 && record.after_state().digest() == anchor.after_state_hash()
         })
-        .ok_or_else(|| integrity(format!("지정된 {label} 기준점이 없습니다")))?;
+        .ok_or_else(|| integrity(format!("named {label} anchor is absent")))?;
     Ok(index)
 }
 
@@ -439,7 +439,7 @@ fn exact_named_root<'a>(
         runtime.runtime_session_ref().value(),
         runtime.runtime_turn_ref().value(),
     ) else {
-        return Err(integrity("정식 루트 토큰 근거가 불완전합니다"));
+        return Err(integrity("canonical root token provenance is incomplete"));
     };
     let valid = match source.role() {
         CanonicalRole::User => {
@@ -456,7 +456,7 @@ fn exact_named_root<'a>(
         _ => false,
     };
     if !valid || !matches!(runtime.parent_logical_agent_id(), ProvenanceRef::NotApplicable) {
-        return Err(integrity("정식 루트 토큰 근거 권한이 올바르지 않습니다"));
+        return Err(integrity("canonical root token provenance authority is invalid"));
     }
     Ok(Some((runtime_session_id, runtime_turn_id)))
 }
@@ -468,20 +468,20 @@ fn reconstruct_stored_binding(
     let binding = &records[binding_position];
     let [injection_id, post_id] = binding.source().related_source_record_ids() else {
         return Err(integrity(
-            "실행 연결은 주입과 Post를 직접 참조해야 합니다",
+            "runtime binding must directly reference injection and Post",
         ));
     };
     let (injection_position, injection_record) = exact_prior_record(records, binding_position, injection_id)?;
     let (post_position, post_record) = exact_prior_record(records, binding_position, post_id)?;
     let [pre_id] = post_record.source().related_source_record_ids() else {
-        return Err(integrity("선택된 Post는 Pre 하나를 직접 참조해야 합니다"));
+        return Err(integrity("selected Post must directly reference one Pre"));
     };
     let (pre_position, pre_record) = exact_prior_record(records, post_position, pre_id)?;
     if !(injection_position < pre_position
         && pre_position < post_position
         && post_position < binding_position)
     {
-        return Err(integrity("주입·Pre·Post·연결 순서가 올바르지 않습니다"));
+        return Err(integrity("injection, Pre, Post, and binding order is invalid"));
     }
     if records[..binding_position].iter().any(|candidate| {
         matches!(
@@ -491,20 +491,20 @@ fn reconstruct_stored_binding(
             == [injection_id.to_owned(), pre_id.to_owned()]
     }) {
         return Err(integrity(
-            "저장된 연결이 이전 실행 Start 연결과 중복됩니다",
+            "stored binding duplicates an earlier runtime Start binding",
         ));
     }
     let (injection, observed) = reconstruct_pre(injection_record, pre_record, &records[..pre_position])?;
     let post_boundary = dispatch_boundary(post_record, DelegatedDispatchPhase::PostToolUse)?;
     let pending = observed
         .correlate_post_tool_use(post_record.source().record_id(), post_boundary)
-        .map_err(|error| integrity(format!("선택된 Post를 연관시킬 수 없습니다: {error}")))?;
+        .map_err(|error| integrity(format!("selected Post cannot correlate: {error}")))?;
     let bound = RuntimeBoundDispatch::decode(&pending, binding.source().payload())
-        .map_err(|error| integrity(format!("실행 연결을 해독할 수 없습니다: {error}")))?;
+        .map_err(|error| integrity(format!("runtime binding cannot decode: {error}")))?;
     validate_post_source(post_record, &bound)?;
     validate_binding_source(binding, &bound)?;
     ody_application::services::runtime_recovery_service::validate_binding(&bound, &records[..binding_position])
-        .map_err(|error| integrity(format!("복구된 토큰 연결에 정확한 원래 증명이 없습니다: {error}")))?;
+        .map_err(|error| integrity(format!("recovered token binding lacks exact original proof: {error}")))?;
     validate_common_lineage(&injection, injection_record, pre_record, post_record)?;
     Ok(bound)
 }
@@ -515,10 +515,10 @@ fn reconstruct_early_start_binding(
 ) -> CycleCatalogReadResult<RuntimeBoundDispatch> {
     let start = &records[start_position];
     let Some(PersistedCycleAction::DelegatedRuntimeStart(action)) = start.action() else {
-        return Err(integrity("실행 Start에 정형 동작이 없습니다"));
+        return Err(integrity("runtime Start lacks its typed action"));
     };
     let [injection_id, pre_id] = start.source().related_source_record_ids() else {
-        return Err(integrity("실행 Start는 주입과 Pre를 직접 참조해야 합니다"));
+        return Err(integrity("runtime Start must directly reference injection and Pre"));
     };
     let (injection_position, injection_record) = exact_prior_record(records, start_position, injection_id)?;
     let (pre_position, pre_record) = exact_prior_record(records, start_position, pre_id)?;
@@ -536,14 +536,14 @@ fn reconstruct_early_start_binding(
         .collect::<Vec<_>>();
     let [(post_position, post_record)] = posts.as_slice() else {
         return Err(integrity(
-            "실행 Start에는 나중에 연관된 Post가 정확히 하나여야 합니다",
+            "runtime Start must have exactly one later correlated Post",
         ));
     };
     if !(injection_position < pre_position
         && pre_position < start_position
         && start_position < *post_position)
     {
-        return Err(integrity("조기 실행 Start 순서가 올바르지 않습니다"));
+        return Err(integrity("early runtime Start ordering is invalid"));
     }
     if records.iter().any(|candidate| {
         candidate.source().kind() == CanonicalSourceKind::RuntimeIdentityBinding
@@ -551,18 +551,18 @@ fn reconstruct_early_start_binding(
                 == [injection_id.to_owned(), post_record.source().record_id().to_owned()]
     }) {
         return Err(integrity(
-            "조기 실행 Start에 저장된 연결이 중복됐습니다",
+            "early runtime Start has a duplicate stored binding",
         ));
     }
     let (injection, observed) = reconstruct_pre(injection_record, pre_record, &records[..pre_position])?;
     let started = observed
         .observe_runtime_start(start.source().record_id(), action.boundary().clone())
-        .map_err(|error| integrity(format!("실행 Start를 연관시킬 수 없습니다: {error}")))?;
+        .map_err(|error| integrity(format!("runtime Start cannot correlate: {error}")))?;
     validate_runtime_start_source(start, &started)?;
     let post_boundary = dispatch_boundary(post_record, DelegatedDispatchPhase::PostToolUse)?;
     let bound = started
         .correlate_post_tool_use(post_record.source().record_id(), post_boundary)
-        .map_err(|error| integrity(format!("조기 Start의 Post를 연관시킬 수 없습니다: {error}")))?;
+        .map_err(|error| integrity(format!("early Start Post cannot correlate: {error}")))?;
     validate_post_source(post_record, &bound)?;
     validate_common_lineage(&injection, injection_record, pre_record, post_record)?;
     Ok(bound)
@@ -576,17 +576,17 @@ fn reconstruct_pre(
     ody_application::services::delegated_lifecycle_service::initial_review::validate_pre_authority(pre_record.source(), prior, true)
         .map_err(|error| integrity(error.to_string()))?;
     let injection = CompleteDelegatedInjection::decode(injection_record.source().payload())
-        .map_err(|error| integrity(format!("위임 주입을 해독할 수 없습니다: {error}")))?;
+        .map_err(|error| integrity(format!("delegated injection cannot decode: {error}")))?;
     validate_injection_source(injection_record, &injection)?;
     let reservation = DispatchReservation::new(
         injection.clone(),
         injection_record.source().record_id(),
     )
-    .map_err(|error| integrity(format!("위임 예약이 올바르지 않습니다: {error}")))?;
+    .map_err(|error| integrity(format!("delegated reservation is invalid: {error}")))?;
     let pre_boundary = dispatch_boundary(pre_record, DelegatedDispatchPhase::PreToolUse)?;
     let observed = reservation
         .observe_pre_tool_use(pre_record.source().record_id(), pre_boundary)
-        .map_err(|error| integrity(format!("선택된 Pre를 연관시킬 수 없습니다: {error}")))?;
+        .map_err(|error| integrity(format!("selected Pre cannot correlate: {error}")))?;
     validate_pre_source(pre_record, &observed)?;
     Ok((injection, observed))
 }
@@ -596,10 +596,10 @@ fn dispatch_boundary(
     expected: DelegatedDispatchPhase,
 ) -> CycleCatalogReadResult<ody_domain::canonical_delegation::DelegatedDispatchBoundary> {
     let Some(PersistedCycleAction::DelegatedDispatch(action)) = record.action() else {
-        return Err(integrity("선택된 전달 기록에 정형 동작이 없습니다"));
+        return Err(integrity("selected dispatch record lacks its typed action"));
     };
     if action.boundary().phase() != expected {
-        return Err(integrity("선택된 전달 단계가 계보 위치와 다릅니다"));
+        return Err(integrity("selected dispatch phase differs from its lineage position"));
     }
     Ok(action.boundary().clone())
 }
@@ -616,7 +616,7 @@ fn exact_prior_record<'a>(
         .collect::<Vec<_>>();
     let [(position, record)] = matches.as_slice() else {
         return Err(integrity(
-            "정식 하위 담당 계보 참조가 없거나 중복됐습니다",
+            "canonical child lineage reference is missing or duplicated",
         ));
     };
     Ok((*position, *record))
@@ -641,7 +641,7 @@ fn validate_common_lineage(
             != [pre_record.source().record_id().to_owned()]
     {
         return Err(integrity(
-            "위임 주입·Pre·Post 계보가 정식 식별 정보와 다릅니다",
+            "delegated injection, Pre, and Post lineage differs from canonical identity",
         ));
     }
     Ok(())
@@ -668,7 +668,7 @@ fn validate_injection_source(
         || !matches!(runtime.parent_logical_agent_id(), ProvenanceRef::NotApplicable)
     {
         return Err(integrity(
-            "위임 주입 원문 식별 정보 또는 권한이 올바르지 않습니다",
+            "delegated injection source identity or authority is invalid",
         ));
     }
     Ok(())
@@ -699,7 +699,7 @@ fn validate_pre_source(
         || source.related_source_record_ids().first().map(String::as_str)
             != Some(observed.reservation().injection_record_id())
     {
-        return Err(integrity("선택된 Pre 원문 식별 정보 또는 계보가 올바르지 않습니다"));
+        return Err(integrity("selected Pre source identity or lineage is invalid"));
     }
     Ok(())
 }
@@ -728,7 +728,7 @@ fn validate_post_source(
         || !matches!(runtime.parent_logical_agent_id(), ProvenanceRef::NotApplicable)
         || source.related_source_record_ids() != [pending.pre_record_id().to_owned()]
     {
-        return Err(integrity("선택된 Post 원문 식별 정보 또는 계보가 올바르지 않습니다"));
+        return Err(integrity("selected Post source identity or lineage is invalid"));
     }
     Ok(())
 }
@@ -758,7 +758,7 @@ fn validate_binding_source(
                 bound.pending_dispatch().post_record_id().to_owned(),
             ]
     {
-        return Err(integrity("실행 연결 원문 식별 정보 또는 계보가 올바르지 않습니다"));
+        return Err(integrity("runtime binding source identity or lineage is invalid"));
     }
     Ok(())
 }
@@ -790,7 +790,7 @@ fn validate_runtime_start_source(
                 observed.pre_record_id().to_owned(),
             ]
     {
-        return Err(integrity("실행 Start 원문 식별 정보 또는 계보가 올바르지 않습니다"));
+        return Err(integrity("runtime Start source identity or lineage is invalid"));
     }
     Ok(())
 }
@@ -800,5 +800,5 @@ fn scope_error(error: OperationalTokenUsageError) -> CycleCatalogReadError {
         OperationalTokenUsageError::ArithmeticOverflow => "arithmetic-overflow",
         _ => "invalid-usage",
     };
-    integrity(format!("정식 토큰 귀속 범위가 올바르지 않습니다: {code}"))
+    integrity(format!("canonical token attribution scope is invalid: {code}"))
 }

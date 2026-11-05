@@ -40,7 +40,7 @@ pub(crate) fn gate_upgrade_pending(root: &Path) -> ProjectCodexHooksResult<bool>
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(unavailable(error)),
         Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => Ok(true),
-        Ok(_) => Err(artifact_drift("관문 전환 저널이 일반 파일 하나가 아닙니다")),
+        Ok(_) => Err(artifact_drift("gate upgrade journal is not one plain file")),
     }
 }
 
@@ -50,7 +50,7 @@ fn load_upgrade(root: &Path) -> ProjectCodexHooksResult<Option<GateUpgrade>> {
     }
     let data = read_plain_file(&state_directory(root).join(JOURNAL), MAX_JOURNAL_BYTES)?;
     let upgrade = serde_json::from_slice(&data)
-        .map_err(|error| invalid_state(format!("관문 전환 저널이 올바르지 않습니다: {error}")))?;
+        .map_err(|error| invalid_state(format!("invalid gate upgrade journal: {error}")))?;
     Ok(Some(upgrade))
 }
 
@@ -64,7 +64,7 @@ fn validate_upgrade(
     validate_receipt(root, &upgrade.after)?;
     let source_hash = digest(source);
     if upgrade.before.format_version != 1 || upgrade.before.installation_id != installation_id {
-        return Err(invalid_state("관문 전환은 기존 설치 신원을 보존해야 합니다"));
+        return Err(invalid_state("gate upgrade must preserve the legacy installation identity"));
     }
     let (original, created) = original_hook_snapshot(root, &upgrade.before)?;
     let candidate = plan_payload_activation(
@@ -82,7 +82,7 @@ fn validate_upgrade(
         || upgrade.installed_after.as_bytes() != candidate.installed
         || digest(upgrade.installed_before.as_bytes()) != upgrade.before.installed_hooks_sha256
     {
-        return Err(artifact_drift("관문 전환 후보 또는 보존된 연결이 변경되었습니다"));
+        return Err(artifact_drift("gate upgrade candidate or preserved association drifted"));
     }
     let previous = upgrade.previous_hooks();
     let required = if upgrade.before.disabled_by_codex_thread_sha256.is_some() {
@@ -91,24 +91,24 @@ fn validate_upgrade(
         Some(upgrade.before.installed_hooks_sha256.as_str())
     };
     if previous.digest().as_deref() != required {
-        return Err(configuration_drift("관문 전환의 원래 설정이 다릅니다"));
+        return Err(configuration_drift("gate upgrade original configuration differs"));
     }
-    let actual = load_receipt(root)?.ok_or_else(|| invalid_state("관문 전환 영수증이 없습니다"))?;
+    let actual = load_receipt(root)?.ok_or_else(|| invalid_state("gate upgrade receipt is missing"))?;
     if actual != upgrade.before && actual != upgrade.after {
-        return Err(configuration_drift("관문 전환 중 영수증이 변경되었습니다"));
+        return Err(configuration_drift("receipt changed during gate upgrade"));
     }
     if artifact_relation(root, &upgrade.before)? != ArtifactRelation::Exact
         || artifact_relation(root, &upgrade.after)? != ArtifactRelation::Exact
     {
-        return Err(artifact_drift("관문 전환 실행파일 바이트가 변경되었습니다"));
+        return Err(artifact_drift("gate upgrade executable bytes drifted"));
     }
     let saved = read_plain_file(&state_directory(root).join(INSTALLED_HOOKS_FILE_NAME), MAX_CONFIG_BYTES)?;
     if saved != upgrade.installed_before.as_bytes() && saved != upgrade.installed_after.as_bytes() {
-        return Err(artifact_drift("관문 전환 중 저장된 훅 정의가 변경되었습니다"));
+        return Err(artifact_drift("saved hook definitions changed during gate upgrade"));
     }
     let hooks = hook_snapshot(root)?;
     if hooks != previous && hooks != upgrade.next_hooks() {
-        return Err(configuration_drift("관문 전환 중 사용자 훅 설정이 변경되었습니다"));
+        return Err(configuration_drift("user hook configuration changed during gate upgrade"));
     }
     Ok(candidate)
 }
@@ -141,7 +141,7 @@ fn finish_upgrade(
         || read_plain_file(&state.join(INSTALLED_HOOKS_FILE_NAME), MAX_CONFIG_BYTES)?
             != upgrade.installed_after.as_bytes()
     {
-        return Err(artifact_drift("관문 전환 후 다시 읽은 값이 다릅니다"));
+        return Err(artifact_drift("gate upgrade readback differs"));
     }
     fs::remove_file(state.join(JOURNAL)).map_err(unavailable)?;
     sync_directory(&state)?;
@@ -154,10 +154,10 @@ pub(crate) fn resume_gate_upgrade(
     installation_id: &str,
     candidate_sha256: &str,
 ) -> ProjectCodexHooksResult<InstallationReceipt> {
-    let upgrade = load_upgrade(root)?.ok_or_else(|| invalid_state("관문 전환 저널이 없습니다"))?;
+    let upgrade = load_upgrade(root)?.ok_or_else(|| invalid_state("gate upgrade journal is missing"))?;
     let candidate = validate_upgrade(root, &upgrade, source, installation_id)?;
     if candidate.candidate_sha256 != candidate_sha256 {
-        return Err(configuration_drift("관문 전환이 고정된 setup-plan과 다릅니다"));
+        return Err(configuration_drift("gate upgrade differs from the frozen setup-plan"));
     }
     finish_upgrade(root, &upgrade, |_| Ok(()))
 }
@@ -184,7 +184,7 @@ fn stage_gate_upgrade(
     if before.format_version != 1 || &expected != candidate
         || candidate.stable_gate_sha256 != digest(source)
     {
-        return Err(configuration_drift("관문 전환에는 정확히 현재의 setup 후보가 필요합니다"));
+        return Err(configuration_drift("gate upgrade requires the exact current setup candidate"));
     }
     let relation = if before.disabled_by_codex_thread_sha256.is_some() {
         ConfigurationRelation::Original
@@ -192,14 +192,14 @@ fn stage_gate_upgrade(
     if configuration_relation(root, before)? != relation
         || artifact_relation(root, before)? != ArtifactRelation::Exact
     {
-        return Err(configuration_drift("관문 전환에는 신뢰할 수 있는 기존 설치가 필요합니다"));
+        return Err(configuration_drift("gate upgrade requires a trusted existing installation"));
     }
     for relative in [&candidate.executable_relative_path, &candidate.stable_gate_relative_path] {
         let path = root.join(relative);
         match artifact_at(&path, &candidate.executable_sha256)? {
             ArtifactRelation::Missing => write_new_private_file(&path, source, 0o700)?,
             ArtifactRelation::Exact => {},
-            ArtifactRelation::Drifted => return Err(artifact_drift("관문 전환 후보 실행파일이 변경되었습니다")),
+            ArtifactRelation::Drifted => return Err(artifact_drift("gate upgrade candidate executable drifted")),
         }
     }
     sync_directory(&state_directory(root).join(BIN_DIRECTORY_NAME))?;
@@ -223,12 +223,12 @@ fn stage_gate_upgrade(
     };
     let data = serde_json::to_vec(&upgrade).map_err(|error| invalid_state(error.to_string()))?;
     if data.len() as u64 > MAX_JOURNAL_BYTES {
-        return Err(invalid_state("관문 전환 저널이 정해진 크기 한도를 초과합니다"));
+        return Err(invalid_state("gate upgrade journal exceeds its bounded size"));
     }
     write_new_private_file(&state_directory(root).join(JOURNAL), &data, 0o600)?;
     sync_directory(&state_directory(root))
 }
 
 fn json_text(bytes: Vec<u8>) -> ProjectCodexHooksResult<String> {
-    String::from_utf8(bytes).map_err(|_| invalid_state("저장된 훅 JSON이 UTF-8이 아닙니다"))
+    String::from_utf8(bytes).map_err(|_| invalid_state("saved hook JSON is not UTF-8"))
 }

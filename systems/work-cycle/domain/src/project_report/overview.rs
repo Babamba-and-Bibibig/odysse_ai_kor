@@ -42,7 +42,7 @@ impl ProjectOverview {
         let project_id = state
             .registered_project_id()
             .ok_or(ProjectReportValidationError::InvalidHierarchy(
-                "프로젝트 이력에 등록된 프로젝트가 없습니다",
+                "Project History has no registered project",
             ))?
             .to_owned();
         validate_text("project_id", &project_id)?;
@@ -51,12 +51,12 @@ impl ProjectOverview {
         for snapshot in lifecycle.stage9_snapshots() {
             if snapshot.project_id() != project_id {
                 return Err(ProjectReportValidationError::InvalidHierarchy(
-                    "Stage 9 상태가 다른 프로젝트에 속합니다",
+                    "Stage 9 snapshot belongs to another project",
                 ));
             }
             if snapshots.insert(snapshot.triggering_cycle_id().to_owned(), snapshot).is_some() {
                 return Err(ProjectReportValidationError::DuplicateHierarchyIdentity(
-                    "개요 게시본 싸이클",
+                    "overview publication cycle",
                     snapshot.triggering_cycle_id().to_owned(),
                 ));
             }
@@ -65,7 +65,7 @@ impl ProjectOverview {
         let cycle_count = state.logical_cycles().len();
         if cycle_count == 0 {
             return Err(ProjectReportValidationError::InvalidHierarchy(
-                "프로젝트 이력에 논리 싸이클이 없습니다",
+                "Project History has no logical cycle",
             ));
         }
         let mut cycle_references = Vec::with_capacity(cycle_count);
@@ -79,13 +79,13 @@ impl ProjectOverview {
             )?;
             if !cycle_ids.insert(reference.logical_cycle_id().to_owned()) {
                 return Err(ProjectReportValidationError::DuplicateHierarchyIdentity(
-                    "개요 논리 싸이클",
+                    "overview logical cycle",
                     reference.logical_cycle_id().to_owned(),
                 ));
             }
             if !cycle_sequences.insert(reference.project_cycle_sequence().get()) {
                 return Err(ProjectReportValidationError::DuplicateHierarchySequence(
-                    "개요 논리 싸이클",
+                    "overview logical cycle",
                     reference.project_cycle_sequence().get(),
                 ));
             }
@@ -115,7 +115,7 @@ impl ProjectOverview {
         }
         if !snapshots.is_empty() {
             return Err(ProjectReportValidationError::InvalidHierarchy(
-                "Stage 9 상태가 등록되지 않은 논리 싸이클을 참조합니다",
+                "Stage 9 snapshot references an unregistered logical cycle",
             ));
         }
 
@@ -127,17 +127,17 @@ impl ProjectOverview {
             validate_text("runtime_session_id", session.runtime_session_id())?;
             let sequence = nonzero(
                 session.project_session_sequence(),
-                "프로젝트 이력에 0인 정식 세션 순번이 있습니다",
+                "Project History contains a zero formal-session sequence",
             )?;
             if !session_ids.insert(session.runtime_session_id().to_owned()) {
                 return Err(ProjectReportValidationError::DuplicateHierarchyIdentity(
-                    "개요 정식 세션",
+                    "overview formal session",
                     session.runtime_session_id().to_owned(),
                 ));
             }
             if !session_sequences.insert(sequence.get()) {
                 return Err(ProjectReportValidationError::DuplicateHierarchySequence(
-                    "개요 정식 세션",
+                    "overview formal session",
                     sequence.get(),
                 ));
             }
@@ -160,7 +160,7 @@ impl ProjectOverview {
                 for segment in &segments {
                     if !represented_segment_ids.insert(segment.segment_id().to_owned()) {
                         return Err(ProjectReportValidationError::DuplicateHierarchyIdentity(
-                            "개요 구간",
+                            "overview segment",
                             segment.segment_id().to_owned(),
                         ));
                     }
@@ -176,7 +176,7 @@ impl ProjectOverview {
         }
         if represented_segment_ids.len() != state.segments().len() {
             return Err(ProjectReportValidationError::InvalidHierarchy(
-                "프로젝트 이력 구간이 등록된 세션·싸이클에 속하지 않습니다",
+                "Project History segment does not belong to a registered session and cycle",
             ));
         }
         for cycle in &cycle_references {
@@ -187,7 +187,7 @@ impl ProjectOverview {
                     .any(|relationship| relationship.cycle() == cycle)
             }) {
                 return Err(ProjectReportValidationError::InvalidHierarchy(
-                    "프로젝트 이력 논리 싸이클에 세션 구간이 없습니다",
+                    "Project History logical cycle has no session segment",
                 ));
             }
         }
@@ -231,7 +231,7 @@ impl ProjectOverviewCycleReference {
             logical_cycle_id: logical_cycle_id.to_owned(),
             project_cycle_sequence: nonzero(
                 project_cycle_sequence,
-                "프로젝트 이력에 0인 논리 싸이클 순번이 있습니다",
+                "Project History contains a zero logical-cycle sequence",
             )?,
         })
     }
@@ -418,43 +418,43 @@ impl ProjectOverviewPublicationInspection {
     /// Reports that the publication identifier in Project History is not canonical.
     #[must_use]
     pub const fn unavailable_noncanonical_publication_id() -> Self {
-        Self::unavailable("게시본 식별자가 정식 값이 아닙니다")
+        Self::unavailable("publication identifier is not canonical")
     }
 
     /// Reports that the opened artifact receipt differs from the Stage 9 snapshot.
     #[must_use]
     pub const fn unavailable_receipt_mismatch() -> Self {
-        Self::unavailable("게시본 산출물 수신이 Stage 9 상태와 다릅니다")
+        Self::unavailable("publication artifact receipt differs from the Stage 9 snapshot")
     }
 
     /// Reports an invalid identifier or artifact expectation at the artifact-store boundary.
     #[must_use]
     pub const fn unavailable_invalid_expectation() -> Self {
-        Self::unavailable("게시본 식별자 또는 예상 산출물이 올바르지 않습니다")
+        Self::unavailable("publication identifier or artifact expectation is invalid")
     }
 
     /// Reports rejection of the publication artifact path boundary.
     #[must_use]
     pub const fn unavailable_unsafe_path() -> Self {
-        Self::unavailable("게시본 산출물 경로의 안전 경계 검증 실패")
+        Self::unavailable("publication artifact path failed safe-boundary validation")
     }
 
     /// Reports publication artifact bytes that differ from the Stage 9 snapshot.
     #[must_use]
     pub const fn unavailable_artifact_drift() -> Self {
-        Self::unavailable("게시본 산출물 바이트가 Stage 9 상태와 다릅니다")
+        Self::unavailable("publication artifact bytes differ from the Stage 9 snapshot")
     }
 
     /// Reports a publication artifact set that cannot be read.
     #[must_use]
     pub const fn unavailable_missing_or_unreadable() -> Self {
-        Self::unavailable("게시본 산출물 집합이 없거나 읽을 수 없습니다")
+        Self::unavailable("publication artifact set is missing or unreadable")
     }
 
     /// Reports an artifact verification protocol failure.
     #[must_use]
     pub const fn unavailable_verification_failure() -> Self {
-        Self::unavailable("게시본 산출물 검증 실패")
+        Self::unavailable("publication artifact verification failed")
     }
 
     const fn unavailable(reason: &'static str) -> Self {
@@ -530,11 +530,11 @@ impl ProjectOverviewSegmentRelationship {
             segment_id: segment.segment_id().to_owned(),
             session_work_sequence: nonzero(
                 segment.session_work_sequence(),
-                "프로젝트 이력에 0인 세션 작업 순번이 있습니다",
+                "Project History contains a zero session-work sequence",
             )?,
             cycle_segment_sequence: nonzero(
                 segment.cycle_segment_sequence(),
-                "프로젝트 이력에 0인 싸이클 구간 순번이 있습니다",
+                "Project History contains a zero cycle-segment sequence",
             )?,
             continued_from_segment_id: segment.continued_from_segment_id().map(str::to_owned),
         })

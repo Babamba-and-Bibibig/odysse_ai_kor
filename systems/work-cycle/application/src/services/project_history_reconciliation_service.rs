@@ -150,12 +150,12 @@ impl ProjectHistoryReconciliationService {
             .ok_or(ProjectHistoryLifecycleError::IllegalTransition)?;
         if current_source.logical_cycle_id() != input.source_logical_cycle_id {
             return Err(ProjectHistoryReconciliationError::ExistingBoundaryMismatch(
-                "세션 간 계속 진행 원본 논리 싸이클",
+                "cross-session continuation source logical cycle",
             ));
         }
         if current_source.runtime_session_id() != input.source_session_id {
             return Err(ProjectHistoryReconciliationError::ExistingBoundaryMismatch(
-                "세션 간 계속 진행 원본 세션",
+                "cross-session continuation source session",
             ));
         }
 
@@ -330,13 +330,13 @@ impl From<ProjectHistoryStoreError> for ProjectHistoryReconciliationError {
 impl fmt::Display for ProjectHistoryReconciliationError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Domain(error) => write!(formatter, "프로젝트 이력 수명주기 실패: {error}"),
-            Self::Store(error) => write!(formatter, "프로젝트 이력 저장소 실패: {error}"),
+            Self::Domain(error) => write!(formatter, "project-history lifecycle failed: {error}"),
+            Self::Store(error) => write!(formatter, "project-history store failed: {error}"),
             Self::ExistingBoundaryMismatch(boundary) => {
-                write!(formatter, "기존 {boundary}가 정확히 제공된 입력과 다릅니다")
+                write!(formatter, "existing {boundary} differs from exact supplied input")
             }
             Self::ExactReadbackMismatch => {
-                formatter.write_str("프로젝트 이력 정확한 재조회 불일치")
+                formatter.write_str("project-history exact readback mismatch")
             }
         }
     }

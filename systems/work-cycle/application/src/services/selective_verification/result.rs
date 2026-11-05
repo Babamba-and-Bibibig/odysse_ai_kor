@@ -65,27 +65,27 @@ pub fn assemble(
     require(
         owner.source().kind() == CanonicalSourceKind::InjectionBundle
             && records.iter().any(|record| record == owner),
-        "이 스냅샷에 지시가 없습니다",
+        "instruction is not in this snapshot",
     )?;
     let injection =
         CompleteDelegatedInjection::decode(owner.source().payload()).map_err(|e| e.to_string())?;
     require(
         injection.attempt().stage() == CanonicalStage::Verification
             && injection.declares_stage8_check_matrix_contract(),
-        "result에는 Stage 8 검사표 지시가 필요합니다",
+        "result requires a Stage 8 matrix instruction",
     )?;
     require(
         !managed::is_managed(injection.stage_work_input()),
-        "v2 결과는 제출한 관측이 아닌 실제 관리형 실행 영수증을 사용해야 합니다",
+        "v2 result must use actual managed execution receipts, not supplied observations",
     )?;
     let observed: Observations =
-        serde_json::from_str(input).map_err(|e| format!("잘못된 결과 입력: {e}"))?;
-    require(observed.schema == INPUT_SCHEMA, "결과 입력 스키마가 잘못됐습니다")?;
+        serde_json::from_str(input).map_err(|e| format!("invalid result input: {e}"))?;
+    require(observed.schema == INPUT_SCHEMA, "invalid result input schema")?;
     require(
         nonblank(&observed.scope) && nonblank(&observed.limitations),
-        "scope와 limitations는 비어 있지 않은 문자열이어야 합니다",
+        "scope and limitations must be nonblank strings",
     )?;
-    require(!observed.checks.is_empty(), "관측된 검사 목록은 비어 있으면 안 됩니다")?;
+    require(!observed.checks.is_empty(), "observed checks must not be empty")?;
     let mut ids = BTreeSet::new();
     for check in &observed.checks {
         require(
@@ -93,24 +93,24 @@ pub fn assemble(
                 && check.id.trim() == check.id
                 && !check.id.chars().any(char::is_control)
                 && ids.insert(&check.id),
-            "관측된 검사 ID가 중복됐거나 잘못됐습니다",
+            "duplicate or invalid observed check ID",
         )?;
         require(
             [&check.name, &check.method, &check.actual_result].into_iter().all(|s| nonblank(s)),
-            "관측된 검사마다 name, method와 actual_result 문자열이 필요합니다",
+            "each observed check needs name, method and actual_result strings",
         )?;
     }
     let work = plan(&injection)?;
     require(
         work.is_some() == observed.verification.is_some(),
-        "선택 v1에는 관측된 frozen_before/frozen_after/executed가 필요합니다; 자유형은 verification을 받지 않습니다",
+        "selective v1 requires observed frozen_before/frozen_after/executed; free-form does not accept verification",
     )?;
     let mut checks = Vec::new();
     for check in &observed.checks {
         let mut detail = json!({"id":check.id,"name":check.name,"method":check.method,"actual_result":check.actual_result});
         if let Some(work) = &work {
             let selected =
-                work.checks.iter().find(|c| c.id == check.id).ok_or("알 수 없는 필수 검사입니다")?;
+                work.checks.iter().find(|c| c.id == check.id).ok_or("unknown required check")?;
             detail["basis"] = match &selected.action {
                 Action::Adopt { source } => json!({"kind":"adopted","source":source}),
                 _ if matches!(check.state, State::Unrun) => json!({"kind":"unrun"}),
@@ -137,11 +137,11 @@ pub fn assemble(
             .iter()
             .filter(|path| *path == name || path.strip_prefix(&prefix) == Some(name.as_str()))
             .collect::<BTreeSet<_>>();
-        require(candidates.len() == 1, "산출물은 정확히 선언된 근거 파일 하나를 지정해야 합니다")?;
+        require(candidates.len() == 1, "artifact must name one exact declared evidence file")?;
         let path = (*candidates.first().unwrap()).clone();
-        require(paths.insert(path.clone()), "경로 해석 뒤 산출물이 중복됩니다")?;
+        require(paths.insert(path.clone()), "duplicate artifact after path resolution")?;
         let sha256 = digest(&path)?;
-        require(valid_digest(&sha256), "어댑터가 잘못된 산출물 해시를 반환했습니다")?;
+        require(valid_digest(&sha256), "adapter returned an invalid artifact digest")?;
         artifacts.push(json!({"path":path,"sha256":sha256}));
     }
     let mut details = json!({"schema":"xavi.stage8-report-evidence.v1", "scope":observed.scope,
@@ -173,7 +173,7 @@ pub fn assemble(
                 previous.source().payload(),
                 result.as_bytes(),
             ),
-            "형식 정정은 실제 FAIL 또는 잔여 UNRUN을 대체할 수 없습니다",
+            "format correction cannot replace an actual FAIL or remaining UNRUN",
         )?;
         if let Ok(matrix) = injection.decode_stage8_check_matrix_return(previous.source().payload())
             && let Ok(value) = serde_json::from_slice::<Value>(matrix.detailed_raw_evidence())
@@ -188,7 +188,7 @@ pub fn assemble(
                 {
                     require(
                         digest(path)? == expected,
-                        "이전에 반환한 산출물 바이트가 바뀌었습니다; 원래 근거를 보존하세요",
+                        "previously returned artifact bytes changed; preserve the original evidence",
                     )?;
                 }
             }

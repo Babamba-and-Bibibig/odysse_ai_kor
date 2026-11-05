@@ -40,7 +40,7 @@ impl HookReadPhase {
         let context =
             ProjectCodexHookManager::new(bootstrap)?.resolve_installed_context(installation)?;
         if context.cycle_id() != expected_cycle {
-            return Err("관측을 확인하는 동안 훅 싸이클 연결이 변경됐습니다".into());
+            return Err("hook cycle association changed while resolving its observation".into());
         }
         self.snapshot = Some((
             context.database_path().to_owned(),

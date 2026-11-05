@@ -147,7 +147,7 @@ impl StageCodeChangeHashV1 {
             || !value.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
         {
             return Err(ProjectReportValidationError::InvalidHierarchy(
-                "코드 변경 SHA-256은 소문자 16진수 64자리여야 합니다",
+                "a code-change SHA-256 must be 64 lower-case hexadecimal characters",
             ));
         }
         Ok(Self(value))
@@ -184,7 +184,7 @@ impl DevelopmentEvidencePathV1 {
             })
         {
             return Err(ProjectReportValidationError::InvalidHierarchy(
-                "개발 근거 경로는 정확히 정규화된 저장소 기준 상대 경로여야 합니다",
+                "a development-evidence path must be an exact normalized repository-relative path",
             ));
         }
         Ok(Self(value))
@@ -272,13 +272,13 @@ impl StageCodeChangeLineV1 {
         };
         if !valid_numbers {
             return Err(ProjectReportValidationError::InvalidHierarchy(
-                "코드 변경 줄 번호가 줄 종류와 다릅니다",
+                "code-change line numbers do not match the line kind",
             ));
         }
         let text = text.into();
         if text.chars().any(|character| matches!(character, '\0' | '\r' | '\n')) {
             return Err(ProjectReportValidationError::InvalidHierarchy(
-                "코드 변경 줄 내용에는 논리 줄이 정확히 하나여야 합니다",
+                "code-change line text must contain exactly one logical line",
             ));
         }
         Ok(Self { kind, old_line, new_line, text })
@@ -335,7 +335,7 @@ impl StageCodeChangeHunkV1 {
     ) -> Result<Self, ProjectReportValidationError> {
         if lines.is_empty() {
             return Err(ProjectReportValidationError::InvalidHierarchy(
-                "코드 변경 구간에는 줄이 하나 이상 필요합니다",
+                "a code-change hunk requires one or more lines",
             ));
         }
         let mut old_cursor = old_start;
@@ -346,12 +346,12 @@ impl StageCodeChangeHunkV1 {
             if let Some(old_line) = line.old_line() {
                 if old_line.get() != old_cursor {
                     return Err(ProjectReportValidationError::InvalidHierarchy(
-                        "코드 변경 구간의 이전 줄 번호가 연속되지 않습니다",
+                        "a code-change hunk has a discontinuous old line number",
                     ));
                 }
                 old_cursor = old_cursor.checked_add(1).ok_or(
                     ProjectReportValidationError::InvalidHierarchy(
-                        "코드 변경 구간 줄 번호 범위를 초과했습니다",
+                        "a code-change hunk line number overflowed",
                     ),
                 )?;
                 observed_old += 1;
@@ -359,12 +359,12 @@ impl StageCodeChangeHunkV1 {
             if let Some(new_line) = line.new_line() {
                 if new_line.get() != new_cursor {
                     return Err(ProjectReportValidationError::InvalidHierarchy(
-                        "코드 변경 구간의 이후 줄 번호가 연속되지 않습니다",
+                        "a code-change hunk has a discontinuous new line number",
                     ));
                 }
                 new_cursor = new_cursor.checked_add(1).ok_or(
                     ProjectReportValidationError::InvalidHierarchy(
-                        "코드 변경 구간 줄 번호 범위를 초과했습니다",
+                        "a code-change hunk line number overflowed",
                     ),
                 )?;
                 observed_new += 1;
@@ -372,7 +372,7 @@ impl StageCodeChangeHunkV1 {
         }
         if observed_old != old_count || observed_new != new_count {
             return Err(ProjectReportValidationError::InvalidHierarchy(
-                "코드 변경 구간 줄 개수가 선언된 범위와 다릅니다",
+                "a code-change hunk line count differs from its declared ranges",
             ));
         }
         Ok(Self { old_start, old_count, new_start, new_count, lines })
@@ -460,7 +460,7 @@ impl StageCodeChangeFileV1 {
         validate_text("code_change_reason", &reason)?;
         if hunks.is_empty() != diff_unavailable_reason.is_some() {
             return Err(ProjectReportValidationError::InvalidHierarchy(
-                "변경 파일에는 변경 구간 또는 명시적인 비교 미제공 사유가 필요합니다",
+                "a changed file requires either hunks or an explicit unavailable diff reason",
             ));
         }
         let valid_hashes = match change_kind {
@@ -476,7 +476,7 @@ impl StageCodeChangeFileV1 {
         };
         if !valid_hashes {
             return Err(ProjectReportValidationError::InvalidHierarchy(
-                "코드 변경 이전·이후 해시가 파일 변경 종류와 다릅니다",
+                "code-change before/after hashes do not match the file change kind",
             ));
         }
         Ok(Self {
@@ -668,14 +668,14 @@ impl StageCodeChangeSetV1 {
     ) -> Result<Self, ProjectReportValidationError> {
         if matches!(version, StageCodeChangeVersion::V3 | StageCodeChangeVersion::V4) {
             return Err(ProjectReportValidationError::InvalidHierarchy(
-                "참조 근거는 선언된 저장 변경 집합으로 해석되어야 합니다",
+                "reference evidence must resolve to its declared stored change set",
             ));
         }
         if version == StageCodeChangeVersion::V1
             && files.iter().any(|file| file.diff_unavailable_reason().is_some())
         {
             return Err(ProjectReportValidationError::InvalidHierarchy(
-                "V1 코드 변경에는 미제공 파일 비교가 포함될 수 없습니다",
+                "V1 code changes cannot contain unavailable file diffs",
             ));
         }
         if matches!(version, StageCodeChangeVersion::V2 | StageCodeChangeVersion::StoredV3)
@@ -683,7 +683,7 @@ impl StageCodeChangeSetV1 {
                 reason.code() == StageCodeChangeUnavailableReasonCodeV1::BinaryChange)
         {
             return Err(ProjectReportValidationError::InvalidHierarchy(
-                "바이너리 파일 때문에 집합 전체를 미제공으로 만들지 말고 해당 파일 항목을 유지해야 합니다",
+                "a binary file must retain its file entry instead of making the set unavailable",
             ));
         }
         let valid_shape = match outcome {
@@ -699,13 +699,13 @@ impl StageCodeChangeSetV1 {
         };
         if !valid_shape {
             return Err(ProjectReportValidationError::InvalidHierarchy(
-                "코드 변경 결과가 unavailable_reason 및 files와 다릅니다",
+                "code-change outcome does not match unavailable_reason and files",
             ));
         }
         let mut paths = BTreeSet::new();
         if files.iter().any(|file| !paths.insert(file.path().as_str().to_owned())) {
             return Err(ProjectReportValidationError::InvalidHierarchy(
-                "코드 변경 집합에 파일 경로가 중복됐습니다",
+                "a code-change set contains a duplicate file path",
             ));
         }
         if correction_bases
@@ -714,7 +714,7 @@ impl StageCodeChangeSetV1 {
             .any(|(index, basis)| correction_bases[..index].contains(basis))
         {
             return Err(ProjectReportValidationError::InvalidHierarchy(
-                "코드 변경 집합에 정정 근거가 중복됐습니다",
+                "a code-change set contains a duplicate correction basis",
             ));
         }
         let mut stage6_authority: Option<(NonZeroU64, &str)> = None;
@@ -736,7 +736,7 @@ impl StageCodeChangeSetV1 {
                             hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
                         || transition_authority.is_some_and(|old| old != key)
                     {
-                        return Err(ProjectReportValidationError::InvalidHierarchy("전환 지적 권한이 올바르지 않거나 서로 혼합되었습니다"));
+                        return Err(ProjectReportValidationError::InvalidHierarchy("invalid or mixed transition finding authority"));
                     }
                     transition_authority = Some(key);
                 }
@@ -751,7 +751,7 @@ impl StageCodeChangeSetV1 {
                             || record_id != review_return_record_id.as_str()
                         {
                             return Err(ProjectReportValidationError::InvalidHierarchy(
-                                "Stage 6 정정 근거에는 시도와 반환 하나가 필요합니다",
+                                "Stage 6 correction bases require one attempt and return",
                             ));
                         }
                     } else {
@@ -769,7 +769,7 @@ impl StageCodeChangeSetV1 {
                             || record_id != review_return_record_id.as_str()
                         {
                             return Err(ProjectReportValidationError::InvalidHierarchy(
-                                "Stage 6 정정 근거에는 시도와 반환 하나가 필요합니다",
+                                "Stage 6 correction bases require one attempt and return",
                             ));
                         }
                     } else {
@@ -783,21 +783,21 @@ impl StageCodeChangeSetV1 {
             }
         }
         if transition_authority.is_some() && (stage6_authority.is_some() || stage8_count > 0) {
-            return Err(ProjectReportValidationError::InvalidHierarchy("전환 지적을 기존 형식의 정정 근거와 혼합할 수 없습니다"));
+            return Err(ProjectReportValidationError::InvalidHierarchy("transition findings cannot be mixed with historical correction bases"));
         }
         if stage8_count > 0 && stage6_authority.is_some() {
             return Err(ProjectReportValidationError::InvalidHierarchy(
-                "코드 변경 집합에서 Stage 6과 Stage 8 권한을 혼합할 수 없습니다",
+                "a code-change set cannot mix Stage 6 and Stage 8 authority",
             ));
         }
         if stage8_count > 1 {
             return Err(ProjectReportValidationError::InvalidHierarchy(
-                "Stage 8 정정 권한에는 반환이 정확히 하나여야 합니다",
+                "Stage 8 correction authority requires exactly one return",
             ));
         }
         if stage6_finding && stage6_no_findings {
             return Err(ProjectReportValidationError::InvalidHierarchy(
-                "Stage 6의 지적 있음과 지적 없음 권한은 혼합할 수 없습니다",
+                "Stage 6 findings and no-findings authority cannot be mixed",
             ));
         }
         Ok(Self { version, outcome, unavailable_reason, correction_bases, files, source_reference })
@@ -896,7 +896,7 @@ impl StageReviewFindingLocationV1 {
             (Some(start), Some(end)) if start <= end => {}
             _ => {
                 return Err(ProjectReportValidationError::InvalidHierarchy(
-                    "검토 지적 위치는 파일 또는 순서 있는 닫힌 줄 범위 하나여야 합니다",
+                    "review finding location must be a file or one ordered closed line range",
                 ));
             }
         }
@@ -961,7 +961,7 @@ impl StageReviewFindingV1 {
             .any(|(index, location)| locations[..index].contains(location))
         {
             return Err(ProjectReportValidationError::InvalidHierarchy(
-                "검토 지적에 위치가 중복됐습니다",
+                "a review finding contains a duplicate location",
             ));
         }
         Ok(Self { finding_id, severity, locations, problem, impact, minimum_fix })
@@ -1054,7 +1054,7 @@ impl StageReviewFindingSetV1 {
         };
         if !valid_shape {
             return Err(ProjectReportValidationError::InvalidHierarchy(
-                "검토 지적 결과가 지적 개수와 다릅니다",
+                "review-finding outcome does not match findings cardinality",
             ));
         }
         let mut finding_ids = BTreeSet::new();
@@ -1063,7 +1063,7 @@ impl StageReviewFindingSetV1 {
             .any(|finding| !finding_ids.insert(finding.finding_id().to_owned()))
         {
             return Err(ProjectReportValidationError::InvalidHierarchy(
-                "검토 지적 집합에 지적 식별 정보가 중복됐습니다",
+                "a review-finding set contains a duplicate finding identity",
             ));
         }
         Ok(Self { outcome, findings, source_reference })
@@ -1342,7 +1342,7 @@ impl AttemptAuthorityV1 {
         validate_text("authority_owner_report_input_key", &owner_report_input_key)?;
         if lineage_report_input_keys.is_empty() {
             return Err(ProjectReportValidationError::InvalidHierarchy(
-                "시도 권한에는 비어 있지 않은 보고 입력 계보가 필요합니다",
+                "attempt authority requires nonempty report-input lineage",
             ));
         }
         let mut lineage = BTreeSet::new();
@@ -1350,13 +1350,13 @@ impl AttemptAuthorityV1 {
             validate_text("authority_lineage_report_input_key", key)?;
             if !lineage.insert(key.clone()) {
                 return Err(ProjectReportValidationError::InvalidHierarchy(
-                    "시도 권한에 보고 입력 계보가 중복됐습니다",
+                    "attempt authority contains duplicate report-input lineage",
                 ));
             }
         }
         if !lineage.contains(&owner_report_input_key) {
             return Err(ProjectReportValidationError::InvalidHierarchy(
-                "시도 권한 계보에 소유 보고 입력 키가 없습니다",
+                "attempt authority lineage does not contain its owner report-input key",
             ));
         }
         Ok(Self {
@@ -1479,14 +1479,14 @@ fn validate_wire_id(
         || value.chars().any(char::is_control)
     {
         return Err(ProjectReportValidationError::InvalidHierarchy(match field {
-            "finding_id" => "지적 식별자는 정확하고 비어 있지 않은 한 줄 전송 값이어야 합니다",
+            "finding_id" => "a finding ID must be an exact nonblank one-line wire value",
             "review_return_record_id" => {
-                "검토 반환 기록 식별자는 정확하고 비어 있지 않은 한 줄 전송 값이어야 합니다"
+                "a review return record ID must be an exact nonblank one-line wire value"
             }
             "verification_return_record_id" => {
-                "검증 반환 기록 식별자는 정확하고 비어 있지 않은 한 줄 전송 값이어야 합니다"
+                "a verification return record ID must be an exact nonblank one-line wire value"
             }
-            _ => "개발 근거 식별자는 정확하고 비어 있지 않은 한 줄 전송 값이어야 합니다",
+            _ => "a development-evidence ID must be an exact nonblank one-line wire value",
         }));
     }
     Ok(())

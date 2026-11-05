@@ -1201,7 +1201,7 @@ pub fn route_uncomposed_boundary(input: &CodexHookInput) -> Option<UncomposedBou
         ParsedHookEvent::UserPromptSubmit(_) => Some(UncomposedBoundaryOutcome::rejected(
             CapabilityLimitation::RootCompositionUnavailable,
             CodexHookResponse::Block {
-                reason: "Ody 루트 경계에 명시적 싸이클 구성이 없습니다".to_owned(),
+                reason: "Ody root boundary lacks explicit cycle composition".to_owned(),
             },
         )),
         ParsedHookEvent::PreToolUse(boundary)
@@ -1210,7 +1210,7 @@ pub fn route_uncomposed_boundary(input: &CodexHookInput) -> Option<UncomposedBou
             Some(UncomposedBoundaryOutcome::rejected(
                 CapabilityLimitation::DelegatedInjectionBindingUnavailable,
                 CodexHookResponse::DenyPreTool {
-                    reason: "Ody 위임 전달에 정확히 저장된 주입 연결이 없습니다"
+                    reason: "Ody delegated dispatch lacks an exact durable injection binding"
                         .to_owned(),
                 },
             ))
@@ -1229,7 +1229,7 @@ pub fn route_uncomposed_boundary(input: &CodexHookInput) -> Option<UncomposedBou
             Some(UncomposedBoundaryOutcome::rejected(
                 CapabilityLimitation::DelegatedRuntimeBindingUnavailable,
                 CodexHookResponse::Block {
-                    reason: "Ody 위임 반환에 정확히 저장된 실행 연결이 없습니다"
+                    reason: "Ody delegated return lacks an exact durable runtime binding"
                         .to_owned(),
                 },
             ))
@@ -1310,26 +1310,26 @@ pub fn route_permission(
     };
     if correlate_permission_request(request, pre_tools).is_err() {
         return Ok(CodexHookResponse::DenyPermission {
-            message: "Ody 권한 상관관계를 사용할 수 없습니다".to_owned(),
+            message: "Ody permission correlation is unavailable".to_owned(),
         });
     }
     if source.runtime().runtime_session_ref().value() != Some(boundary.session_id.as_str())
         || source.runtime().runtime_turn_ref().value() != Some(boundary.turn_id.as_str())
     {
         return Ok(CodexHookResponse::DenyPermission {
-            message: "Ody 권한 원문 상관관계를 사용할 수 없습니다".to_owned(),
+            message: "Ody permission source correlation is unavailable".to_owned(),
         });
     }
     let Ok(outcome) = control.begin_permission(source.cycle_id(), source, requested_scope, impact)
     else {
         return Ok(CodexHookResponse::DenyPermission {
-            message: "Ody 권한 또는 제어 조건을 사용할 수 없습니다".to_owned(),
+            message: "Ody permission authority or control gate is unavailable".to_owned(),
         });
     };
     Ok(match outcome {
         PermissionRequestOutcome::NotRequired => CodexHookResponse::AllowPermission,
         PermissionRequestOutcome::Waiting(_) => CodexHookResponse::DenyPermission {
-            message: "Ody 권한 경계가 정확한 사용자 결정을 기다립니다".to_owned(),
+            message: "Ody permission boundary is waiting for an exact user decision".to_owned(),
         },
     })
 }
@@ -1477,7 +1477,7 @@ pub fn route_stop_with_outcome(
         Err(error) => {
             return Ok(StopRouteOutcome {
                 response: CodexHookResponse::Block {
-                    reason: format!("Ody Stop 복구가 안전 차단됐습니다: {error:?}"),
+                    reason: format!("Ody Stop recovery failed closed: {error:?}"),
                 },
                 decision: None,
             });
@@ -1519,7 +1519,7 @@ pub fn route_stop_with_outcome(
         }
         Err(denied) => StopRouteOutcome {
             response: CodexHookResponse::Block {
-                reason: format!("저장된 작업싸이클 상태에 따라 Ody Stop이 거부됐습니다: {denied:?}"),
+                reason: format!("Ody Stop denied by durable work-cycle state: {denied:?}"),
             },
             decision: None,
         },
@@ -1963,7 +1963,7 @@ impl fmt::Display for HookAdmissionTokenError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::RandomnessUnavailable(detail) => {
-                write!(formatter, "운영체제 난수를 사용할 수 없습니다: {detail}")
+                write!(formatter, "operating-system randomness unavailable: {detail}")
             }
         }
     }
@@ -2605,7 +2605,7 @@ impl BashAdmissionStore {
         match file.try_lock_exclusive() {
             Ok(()) => Ok(CycleControlLock { _file: file }),
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                Err(BashAdmissionError::Unavailable("싸이클 제어 잠금이 사용 중입니다".to_owned()))
+                Err(BashAdmissionError::Unavailable("cycle control lock is busy".to_owned()))
             }
             Err(error) => Err(admission_io(error)),
         }
@@ -2667,7 +2667,7 @@ impl BashAdmissionStore {
         };
         let bytes = encode_stored_admission(&stored)?;
         if bytes.len() as u64 > MAX_BASH_ADMISSION_BYTES {
-            return Err(BashAdmissionError::InvalidRecord("기록이 지정된 크기 한도를 초과했습니다"));
+            return Err(BashAdmissionError::InvalidRecord("record exceeds bounded size"));
         }
         if bytes.windows(raw_token.len()).any(|window| window == raw_token.as_bytes()) {
             return Err(BashAdmissionError::PlaintextTokenWouldBePersisted);
@@ -2681,7 +2681,7 @@ impl BashAdmissionStore {
                 continue;
             }
             if plain_state_file_exists(&self.state_path(&admission_id, state))? {
-                return Err(BashAdmissionError::InvalidState("실행 승인이 더 이상 대기 중이 아닙니다"));
+                return Err(BashAdmissionError::InvalidState("admission is no longer pending"));
             }
         }
         let pending = self.state_path(&admission_id, BashAdmissionState::Pending);
@@ -2693,7 +2693,7 @@ impl BashAdmissionStore {
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
                 let existing = self
                     .load_state(&admission_id, BashAdmissionState::Pending)?
-                    .ok_or(BashAdmissionError::InvalidState("대기 중인 실행 승인이 사라졌습니다"))?;
+                    .ok_or(BashAdmissionError::InvalidState("pending admission disappeared"))?;
                 let existing_bytes = encode_stored_admission(&existing)?;
                 if existing_bytes != bytes {
                     return Err(BashAdmissionError::IntegrityMismatch);
@@ -2756,7 +2756,7 @@ impl BashAdmissionStore {
             {
                 (record, true)
             } else {
-                return Err(BashAdmissionError::InvalidState("대기 중인 실행 승인을 사용할 수 없습니다"));
+                return Err(BashAdmissionError::InvalidState("pending admission is unavailable"));
             };
         if Sha256Digest::of_payload(raw_token.as_bytes()).to_string() != record.token_sha256 {
             return Err(BashAdmissionError::TokenMismatch);
@@ -2800,7 +2800,7 @@ impl BashAdmissionStore {
         validate_lower_hex_64("admission_id", admission_id)?;
         let record = self
             .load_state(admission_id, BashAdmissionState::Executing)?
-            .ok_or(BashAdmissionError::InvalidState("실행 중인 승인을 사용할 수 없습니다"))?;
+            .ok_or(BashAdmissionError::InvalidState("executing admission is unavailable"))?;
         let state = if completion == record.admission.execution_kind {
             match completion {
                 BashAdmissionCompletion::FreshExecution => BashAdmissionState::Fresh,
@@ -2824,7 +2824,7 @@ impl BashAdmissionStore {
         validate_lower_hex_64("admission_id", admission_id)?;
         let record = self
             .load_state(admission_id, BashAdmissionState::Executing)?
-            .ok_or(BashAdmissionError::InvalidState("실행 중인 승인을 사용할 수 없습니다"))?;
+            .ok_or(BashAdmissionError::InvalidState("executing admission is unavailable"))?;
         let state = BashAdmissionState::PartialOrUnknown;
         self.transition(admission_id, BashAdmissionState::Executing, state)?;
         Ok(outcome_for_state(admission_id, record.admission, state))
@@ -2841,7 +2841,7 @@ impl BashAdmissionStore {
         validate_lower_hex_64("admission_id", admission_id)?;
         let record = self
             .load_state(admission_id, BashAdmissionState::Executing)?
-            .ok_or(BashAdmissionError::InvalidState("실행 중인 승인을 사용할 수 없습니다"))?;
+            .ok_or(BashAdmissionError::InvalidState("executing admission is unavailable"))?;
         let state = BashAdmissionState::ConfirmedNoEffect;
         self.transition(admission_id, BashAdmissionState::Executing, state)?;
         Ok(outcome_for_state(admission_id, record.admission, state))
@@ -2899,10 +2899,28 @@ impl BashAdmissionStore {
     /// # Errors
     /// Rejects an invalid excluded ID, unsafe entry, corrupt record, or unreadable store.
     pub fn unresolved_operations_at_heads_except(
+        &self, heads: &[(u64, Sha256Digest)], authenticated_pending_id: Option<&str>,
+    ) -> Result<Vec<(String, UnresolvedBashExecution)>, BashAdmissionError> {
+        use ody_domain::canonical_close::FailureExecutionState;
+        let mut summary = Vec::new();
+        for fact in self.unresolved_facts_at_heads_except(heads, authenticated_pending_id)? {
+            let state = match fact.state { FailureExecutionState::Pending => UnresolvedBashExecution::Pending,
+                FailureExecutionState::Executing => UnresolvedBashExecution::Executing,
+                FailureExecutionState::Unknown => UnresolvedBashExecution::PartialOrUnknown };
+            let item = (fact.operation, state);
+            if !summary.contains(&item) { summary.push(item); }
+        }
+        Ok(summary)
+    }
+
+    /// Reads original admission identity and state once for current decisions and frozen failure evidence.
+    /// # Errors
+    /// Rejects unsafe/corrupt files or an invalid excluded pending identity.
+    pub fn unresolved_facts_at_heads_except(
         &self,
         heads: &[(u64, Sha256Digest)],
         authenticated_pending_id: Option<&str>,
-    ) -> Result<Vec<(String, UnresolvedBashExecution)>, BashAdmissionError> {
+    ) -> Result<Vec<ody_domain::canonical_close::FailureAdmissionFact>, BashAdmissionError> {
         if let Some(id) = authenticated_pending_id {
             validate_lower_hex_64("admission_id", id)?;
         }
@@ -2931,8 +2949,16 @@ impl BashAdmissionStore {
             if heads.get(&record.admission.snapshot_head_order())
                 .is_some_and(|hash| hash == record.admission.snapshot_head_hash())
             {
-                let item = (record.admission.operation().to_owned(), state);
-                if !unresolved.contains(&item) { unresolved.push(item); }
+                use ody_domain::canonical_close::{FailureAdmissionFact, FailureExecutionState};
+                unresolved.push(FailureAdmissionFact {
+                    admission_id: id, operation: record.admission.operation().to_owned(),
+                    head_order: record.admission.snapshot_head_order(), head_hash: record.admission.snapshot_head_hash().to_owned(),
+                    session_id: record.admission.runtime_session_id().to_owned(), turn_id: record.admission.runtime_turn_id().to_owned(),
+                    tool_use_id: record.admission.tool_use_id().to_owned(),
+                    state: match state { UnresolvedBashExecution::Pending => FailureExecutionState::Pending,
+                        UnresolvedBashExecution::Executing => FailureExecutionState::Executing,
+                        UnresolvedBashExecution::PartialOrUnknown => FailureExecutionState::Unknown },
+                });
             }
         }
         Ok(unresolved)
@@ -3054,7 +3080,7 @@ impl BashAdmissionStore {
             }
             Ok(_) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Err(BashAdmissionError::InvalidState("실행 승인 저장소를 사용할 수 없습니다"));
+                return Err(BashAdmissionError::InvalidState("admission store is unavailable"));
             }
             Err(error) => return Err(admission_io(error)),
         }
@@ -3062,7 +3088,7 @@ impl BashAdmissionStore {
             .scan_records()?
             .into_iter()
             .find(|(candidate_id, _, _)| candidate_id == admission_id)
-            .ok_or(BashAdmissionError::InvalidState("실행 승인 식별자를 사용할 수 없습니다"))?;
+            .ok_or(BashAdmissionError::InvalidState("admission id is unavailable"))?;
         let token_sha256 = Sha256Digest::of_payload(raw_token.as_bytes()).to_string();
         if token_sha256 != record.token_sha256 {
             return Err(BashAdmissionError::TokenMismatch);
@@ -3082,7 +3108,7 @@ impl BashAdmissionStore {
         let mut expected_tool_input = record.admission.original_tool_input.clone();
         expected_tool_input
             .as_object_mut()
-            .ok_or(BashAdmissionError::InvalidRecord("원래 도구 입력이 객체가 아닙니다"))?
+            .ok_or(BashAdmissionError::InvalidRecord("original tool input is not an object"))?
             .insert("command".to_owned(), Value::String(expected_command));
         if &expected_tool_input != observation.tool_input() {
             return Err(BashAdmissionError::CorrelationMismatch);
@@ -3161,7 +3187,7 @@ impl BashAdmissionStore {
         let mut records = Vec::new();
         for entry in fs::read_dir(&self.admissions_directory).map_err(admission_io)? {
             if records.len() == MAX_BASH_ADMISSION_RECORDS {
-                return Err(BashAdmissionError::InvalidRecord("저장소 항목 한도를 초과했습니다"));
+                return Err(BashAdmissionError::InvalidRecord("store entry bound exceeded"));
             }
             let entry = entry.map_err(admission_io)?;
             let file_name = entry
@@ -3172,12 +3198,12 @@ impl BashAdmissionStore {
                 .ok_or(BashAdmissionError::UnexpectedStoreEntry)?;
             if records.iter().any(|(existing_id, _, _)| existing_id == &admission_id) {
                 return Err(BashAdmissionError::InvalidState(
-                    "하나의 실행 승인에 여러 저장 상태가 있습니다",
+                    "one admission has multiple durable states",
                 ));
             }
             let record = self
                 .load_state(&admission_id, state)?
-                .ok_or(BashAdmissionError::InvalidState("목록에 있던 실행 승인이 사라졌습니다"))?;
+                .ok_or(BashAdmissionError::InvalidState("listed admission disappeared"))?;
             records.push((admission_id, state, record));
         }
         records.sort_by(|left, right| left.0.cmp(&right.0));
@@ -3203,7 +3229,7 @@ impl BashAdmissionStore {
             }
             return Err(BashAdmissionError::InvalidState("PreEffectRejected"));
         } else {
-            return Err(BashAdmissionError::InvalidState("대기 중인 실행 승인을 사용할 수 없습니다"));
+            return Err(BashAdmissionError::InvalidState("pending admission is unavailable"));
         };
         if Sha256Digest::of_payload(raw_token.as_bytes()).to_string() != record.token_sha256 {
             return Err(BashAdmissionError::TokenMismatch);
@@ -3217,7 +3243,7 @@ impl BashAdmissionStore {
         }
         let elapsed = SystemTime::now().duration_since(UNIX_EPOCH).map_err(admission_io)?;
         u64::try_from(elapsed.as_millis())
-            .map_err(|_| BashAdmissionError::Unavailable("시스템 시간이 u64 범위를 초과했습니다".to_owned()))
+            .map_err(|_| BashAdmissionError::Unavailable("system time exceeds u64".to_owned()))
     }
 
     fn validate_bound_admission(
@@ -3277,11 +3303,11 @@ impl BashAdmissionStore {
         }
         verify_private_file(&metadata, &self.admissions_directory)?;
         if metadata.len() > MAX_BASH_ADMISSION_BYTES {
-            return Err(BashAdmissionError::InvalidRecord("기록이 지정된 크기 한도를 초과했습니다"));
+            return Err(BashAdmissionError::InvalidRecord("record exceeds bounded size"));
         }
         let bytes = fs::read(&path).map_err(admission_io)?;
         let record: StoredBashAdmission = serde_json::from_slice(&bytes)
-            .map_err(|_| BashAdmissionError::InvalidRecord("기록이 정확한 JSON이 아닙니다"))?;
+            .map_err(|_| BashAdmissionError::InvalidRecord("record is not exact JSON"))?;
         record.validate()?;
         self.validate_bound_admission(&record.admission)?;
         if encode_stored_admission(&record)? != bytes
@@ -3305,7 +3331,7 @@ impl BashAdmissionStore {
                 return Err(BashAdmissionError::UnsafeStoreEntry);
             }
             Ok(_) => {
-                return Err(BashAdmissionError::InvalidState("대상 상태가 이미 존재합니다"));
+                return Err(BashAdmissionError::InvalidState("destination state already exists"));
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(admission_io(error)),
@@ -3316,7 +3342,7 @@ impl BashAdmissionStore {
             }
             Ok(_) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Err(BashAdmissionError::InvalidState("원본 상태를 사용할 수 없습니다"));
+                return Err(BashAdmissionError::InvalidState("source state is unavailable"));
             }
             Err(error) => return Err(admission_io(error)),
         }
@@ -3355,7 +3381,7 @@ impl BashAdmissionIssueReservation {
                 }
                 verify_private_file(&metadata, cycle_directory)?;
                 return Err(BashAdmissionError::Unavailable(
-                    "동일한 Bash 실행 효과 권한이 이미 예약됐습니다".to_owned(),
+                    "the same Bash effect authority is already reserved".to_owned(),
                 ));
             }
             Err(error) => return Err(admission_io(error)),
@@ -3399,7 +3425,7 @@ struct StoredBashAdmission {
 impl StoredBashAdmission {
     fn validate(&self) -> Result<(), BashAdmissionError> {
         if self.format_version != BASH_ADMISSION_FORMAT_VERSION {
-            return Err(BashAdmissionError::InvalidRecord("지원하지 않는 형식 버전입니다"));
+            return Err(BashAdmissionError::InvalidRecord("unsupported format version"));
         }
         validate_lower_hex_64("token_sha256", &self.token_sha256)?;
         self.admission.validate()
@@ -3481,35 +3507,35 @@ pub enum BashAdmissionError {
 impl fmt::Display for BashAdmissionError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidField(field) => write!(formatter, "Bash 실행 승인 필드가 올바르지 않습니다: {field}"),
-            Self::InvalidPath(field) => write!(formatter, "정식 경로가 올바르지 않습니다: {field}"),
-            Self::WrongHookPhase => write!(formatter, "Bash 훅 단계가 잘못됐습니다"),
+            Self::InvalidField(field) => write!(formatter, "invalid Bash admission field: {field}"),
+            Self::InvalidPath(field) => write!(formatter, "invalid canonical path: {field}"),
+            Self::WrongHookPhase => write!(formatter, "wrong Bash hook phase"),
             Self::InvalidRecord(detail) => {
-                write!(formatter, "Bash 실행 승인 기록이 올바르지 않습니다: {detail}")
+                write!(formatter, "invalid Bash admission record: {detail}")
             }
-            Self::IntegrityMismatch => write!(formatter, "Bash 실행 승인 무결성이 일치하지 않습니다"),
-            Self::TokenMismatch => write!(formatter, "Bash 실행 승인 토큰이 일치하지 않습니다"),
+            Self::IntegrityMismatch => write!(formatter, "Bash admission integrity mismatch"),
+            Self::TokenMismatch => write!(formatter, "Bash admission token mismatch"),
             Self::InvalidState(detail) => {
-                write!(formatter, "Bash 실행 승인 상태가 올바르지 않습니다: {detail}")
+                write!(formatter, "invalid Bash admission state: {detail}")
             }
-            Self::UnsafeStoreEntry => write!(formatter, "Bash 실행 승인 저장소 항목이 안전하지 않습니다"),
+            Self::UnsafeStoreEntry => write!(formatter, "unsafe Bash admission store entry"),
             Self::UnexpectedStoreEntry => {
-                write!(formatter, "예상하지 않은 Bash 실행 승인 저장소 항목입니다")
+                write!(formatter, "unexpected Bash admission store entry")
             }
-            Self::AmbiguousCorrelation => write!(formatter, "Bash Post 상관관계가 모호합니다"),
-            Self::DuplicateCorrelation => write!(formatter, "Bash 실행 승인 상관관계가 중복됐습니다"),
+            Self::AmbiguousCorrelation => write!(formatter, "ambiguous Bash Post correlation"),
+            Self::DuplicateCorrelation => write!(formatter, "duplicate Bash admission correlation"),
             Self::EffectAuthorityConflict => {
-                write!(formatter, "Bash 실행 효과 권한이 이미 소유됐습니다")
+                write!(formatter, "Bash effect authority is already owned")
             }
             Self::CorrelationMismatch => {
-                write!(formatter, "Bash Post 상관관계 내용이 일치하지 않습니다")
+                write!(formatter, "Bash Post correlation content mismatch")
             }
-            Self::ProtectedArgvMismatch => write!(formatter, "보호된 Bash argv가 일치하지 않습니다"),
+            Self::ProtectedArgvMismatch => write!(formatter, "protected Bash argv mismatch"),
             Self::PlaintextTokenWouldBePersisted => {
-                write!(formatter, "원본 Bash 실행 승인 토큰이 저장되게 됩니다")
+                write!(formatter, "raw Bash admission token would be persisted")
             }
             Self::Unavailable(detail) => {
-                write!(formatter, "Bash 실행 승인 저장소를 사용할 수 없습니다: {detail}")
+                write!(formatter, "Bash admission store unavailable: {detail}")
             }
         }
     }
@@ -3549,7 +3575,7 @@ fn outcome_for_state(
             admission,
         },
         BashAdmissionState::Pending | BashAdmissionState::Executing => {
-            unreachable!("미종료 실행 승인 상태를 Post 결과로 반환할 수 없습니다")
+            unreachable!("nonterminal admission state cannot be returned as a Post outcome")
         }
     }
 }

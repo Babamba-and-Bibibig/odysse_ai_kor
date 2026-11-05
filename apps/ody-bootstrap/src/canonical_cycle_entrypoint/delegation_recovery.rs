@@ -21,11 +21,11 @@ pub(super) fn delegation_recovery(
             || stored.source().kind() != kind
             || stored.source().related_source_record_ids() != related
         {
-            return Err("복구 재생이 정확히 저장된 제출과 다릅니다".into());
+            return Err("recovery replay differs from the exact stored submission".into());
         }
         stored.source().clone()
     } else {
-        return Err("기존 위임 복구는 재생만 허용합니다. 고정 정리 및 재시도 제출은 폐기됐습니다".into());
+        return Err("legacy delegation recovery is replay-only; fixed cleanup and retry submissions are retired".into());
     };
     let store = ody_evidence_db::CanonicalEvidenceStoreFactory.open_existing(database)?;
     let receipt = DelegationRecoveryService::new(store).submit(state, order as u64, submission)?;

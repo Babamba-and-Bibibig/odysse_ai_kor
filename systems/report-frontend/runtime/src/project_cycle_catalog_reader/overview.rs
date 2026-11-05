@@ -53,15 +53,15 @@ impl ProjectHistoryOverviewReader {
         )?;
         let ody_root = require_plain_directory(
             &bootstrap_root.join(".xavi"),
-            "BootstrapRoot .xavi 디렉터리",
+            "BootstrapRoot .xavi directory",
             CycleCatalogReadErrorKind::Unavailable,
         )?;
-        require_direct_child(&bootstrap_root, &ody_root, "BootstrapRoot .xavi 디렉터리")?;
+        require_direct_child(&bootstrap_root, &ody_root, "BootstrapRoot .xavi directory")?;
         let history_path = require_plain_file(
             &ody_root.join("bootstrap_history.sqlite3"),
-            "프로젝트 이력 데이터베이스",
+            "project-history database",
         )?;
-        require_direct_child(&ody_root, &history_path, "프로젝트 이력 데이터베이스")?;
+        require_direct_child(&ody_root, &history_path, "project-history database")?;
         let report_store = ContentAddressedProjectReportStore::new(&bootstrap_root)
             .map_err(report_store_boundary_error)?;
         let cycles = ProjectCycleCatalogReader::open(&bootstrap_root)?;
@@ -82,21 +82,21 @@ impl ProjectHistoryOverviewReader {
         let project_ids = reader.read_project_ids().map_err(project_history_error)?;
         let [project_id] = project_ids.as_slice() else {
             return Err(integrity(format!(
-                "프로젝트 이력에는 프로젝트가 정확히 하나여야 합니다; 관측 개수 {}",
+                "Project History must contain exactly one project; observed {}",
                 project_ids.len()
             )));
         };
         let lifecycle = reader.read_lifecycle(project_id).map_err(project_history_error)?;
         if lifecycle.state().registered_project_id() != Some(project_id.as_str()) {
             return Err(integrity(
-                "프로젝트 이력의 재생된 수명주기가 등록된 프로젝트와 다릅니다",
+                "Project History replayed lifecycle does not match its registered project",
             ));
         }
         let current_cycle_id = lifecycle
             .state()
             .segments()
             .last()
-            .ok_or_else(|| integrity("프로젝트 이력에 현재 또는 최신 싸이클 구간이 없습니다"))?
+            .ok_or_else(|| integrity("Project History has no current or latest cycle segment"))?
             .logical_cycle_id();
         self.cycles.require_project_root_authority(current_cycle_id, &self.project_root)?;
         Ok(lifecycle)
@@ -174,23 +174,23 @@ fn project_history_error(error: ProjectHistoryStoreError) -> CycleCatalogReadErr
         | ProjectHistoryStoreErrorKind::IllegalTransition
         | ProjectHistoryStoreErrorKind::Integrity => CycleCatalogReadErrorKind::Integrity,
     };
-    CycleCatalogReadError::new(kind, format!("프로젝트 이력 읽기 실패: {error}"))
+    CycleCatalogReadError::new(kind, format!("Project History read failed: {error}"))
 }
 
 fn report_store_boundary_error(error: ProjectReportRuntimeError) -> CycleCatalogReadError {
     match error {
         ProjectReportRuntimeError::InvalidInput(_) | ProjectReportRuntimeError::UnsafePath(_) => {
-            rejected(format!("프로젝트 보고서 저장소 경계가 거부됐습니다: {error}"))
+            rejected(format!("project report store boundary was rejected: {error}"))
         }
         ProjectReportRuntimeError::Io(_) => {
-            unavailable(format!("프로젝트 보고서 저장소 경계를 사용할 수 없습니다: {error}"))
+            unavailable(format!("project report store boundary is unavailable: {error}"))
         }
         ProjectReportRuntimeError::Integrity(_) | ProjectReportRuntimeError::Protocol(_) => {
-            integrity(format!("프로젝트 보고서 저장소 경계가 일관되지 않습니다: {error}"))
+            integrity(format!("project report store boundary is inconsistent: {error}"))
         }
     }
 }
 
 fn overview_model_error(error: ProjectReportValidationError) -> CycleCatalogReadError {
-    integrity(format!("프로젝트 개요 소속이 올바르지 않습니다: {error}"))
+    integrity(format!("Project Overview membership is invalid: {error}"))
 }

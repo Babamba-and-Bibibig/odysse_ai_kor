@@ -47,7 +47,7 @@ impl ProjectReportDelivery {
     pub(crate) fn publication_id(&self) -> CliResult<&str> {
         self.published
             .publication_id()
-            .ok_or_else(|| "정식 Stage 9 수신에 내용 기반 식별 정보가 없습니다".into())
+            .ok_or_else(|| "formal Stage 9 receipt lacks a content-addressed identity".into())
     }
 
     /// Returns the complete ordered input snapshot hash.
@@ -71,7 +71,7 @@ pub(crate) fn run(command: &str, args: &[String]) -> CliResult<()> {
     match command {
         "supplement-code" => code_supplement::run(args),
         "project-build" => Err(
-            "무제한 project-build는 비활성화됐습니다. 정식 Stage 9만 게시본을 준비할 수 있습니다"
+            "unrestricted project-build is disabled; only formal Stage 9 may prepare a publication"
                 .into(),
         ),
         _ => server_lifecycle::run(command, args),
@@ -228,7 +228,7 @@ impl PrivateBrowserLauncher for ChromePrivateBrowserLauncher {
         private_browser_command(executable, url)
             .spawn()
             .map(|_| ())
-            .map_err(|error| format!("독립 Chrome/Chromium 실행 실패: {error}"))
+            .map_err(|error| format!("private Chrome/Chromium launch failed: {error}"))
     }
 }
 

@@ -149,24 +149,24 @@ impl SqliteRawEvidenceReader {
     fn connection(&self) -> RawEvidenceReadResult<MutexGuard<'_, Connection>> {
         self.connection
             .lock()
-            .map_err(|error| format!("SQLite 원본 근거 읽기 잠금이 손상됐습니다: {error}").into())
+            .map_err(|error| format!("SQLite raw evidence reader lock poisoned: {error}").into())
     }
 }
 
 pub(super) fn validate_storage_preflight(path: &Path) -> RawEvidenceReadResult<()> {
     let metadata = std::fs::symlink_metadata(path).map_err(|error| {
-        format!("{}의 원본 근거 데이터베이스를 사용할 수 없습니다: {error}", path.display())
+        format!("raw evidence database is unavailable at {}: {error}", path.display())
     })?;
     if metadata.file_type().is_symlink() {
         return Err(format!(
-            "원본 근거 데이터베이스 경로는 심볼릭 링크일 수 없습니다: {}",
+            "raw evidence database path must not be a symbolic link: {}",
             path.display()
         )
         .into());
     }
     if !metadata.is_file() {
         return Err(
-            format!("원본 근거 데이터베이스가 일반 파일이 아닙니다: {}", path.display()).into()
+            format!("raw evidence database is not a regular file: {}", path.display()).into()
         );
     }
 
@@ -175,10 +175,10 @@ pub(super) fn validate_storage_preflight(path: &Path) -> RawEvidenceReadResult<(
     let mut file = File::open(path)?;
     let mut header = [0_u8; SQLITE_HEADER_BYTES];
     file.read_exact(&mut header).map_err(|error| {
-        format!("{}에서 원본 근거 데이터베이스 헤더를 읽을 수 없습니다: {error}", path.display())
+        format!("raw evidence database header cannot be read at {}: {error}", path.display())
     })?;
     if &header[..SQLITE_HEADER_MAGIC.len()] != SQLITE_HEADER_MAGIC {
-        return Err("원본 근거 데이터베이스의 SQLite 헤더 표식이 올바르지 않습니다".into());
+        return Err("raw evidence database has invalid SQLite header magic".into());
     }
 
     let write_version = header[SQLITE_WRITE_VERSION_OFFSET];
@@ -186,11 +186,11 @@ pub(super) fn validate_storage_preflight(path: &Path) -> RawEvidenceReadResult<(
     match (write_version, read_version) {
         (SQLITE_ROLLBACK_JOURNAL_VERSION, SQLITE_ROLLBACK_JOURNAL_VERSION) => Ok(()),
         (SQLITE_WAL_VERSION, SQLITE_WAL_VERSION) => Err(
-            "WAL 모드의 원본 근거 데이터베이스는 지원하지 않습니다. 롤백 저널 모드가 필요합니다"
+            "WAL-mode raw evidence databases are unsupported; rollback-journal mode is required"
                 .into(),
         ),
         _ => Err(format!(
-            "지원하지 않는 SQLite 헤더 쓰기·읽기 버전: {write_version}/{read_version}"
+            "unsupported SQLite header write/read versions: {write_version}/{read_version}"
         )
         .into()),
     }
@@ -211,7 +211,7 @@ fn validate_sidecars(path: &Path, allow_rollback_journal: bool) -> RawEvidenceRe
                     && !metadata.file_type().is_symlink() => {}
             Ok(_) => {
                 return Err(format!(
-                    "원본 근거 데이터베이스의 보조 파일이 없어야 합니다: {}",
+                    "raw evidence database sidecar must be absent: {}",
                     sidecar.display()
                 )
                 .into());
@@ -219,7 +219,7 @@ fn validate_sidecars(path: &Path, allow_rollback_journal: bool) -> RawEvidenceRe
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => {
                 return Err(format!(
-                    "{}에서 원본 근거 데이터베이스 보조 파일을 검사할 수 없습니다: {error}",
+                    "raw evidence database sidecar cannot be inspected at {}: {error}",
                     sidecar.display()
                 )
                 .into());
@@ -331,10 +331,10 @@ pub(super) fn validate_schema(connection: &Connection) -> RawEvidenceReadResult<
         connection
             .query_row(REQUIRED_TABLE_EXISTS_SQL, params![REQUIRED_TABLE_NAME], |row| row.get(0))?;
     if !table_exists {
-        return Err(format!("필수 테이블 {REQUIRED_TABLE_NAME}이 없습니다").into());
+        return Err(format!("required table {REQUIRED_TABLE_NAME} is missing").into());
     }
     connection.prepare(REQUIRED_COLUMNS_PROBE_SQL).map_err(|error| -> RawEvidenceReadError {
-        format!("{REQUIRED_TABLE_NAME}에 필수 열이 없습니다: {error}").into()
+        format!("required columns are missing from {REQUIRED_TABLE_NAME}: {error}").into()
     })?;
     Ok(())
 }

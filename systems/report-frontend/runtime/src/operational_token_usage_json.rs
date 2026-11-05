@@ -64,7 +64,7 @@ fn observation_json(
             if selected.logical_cycle_id() != cycle_id
                 || canonicalize_roles(selected.roles().iter().map(|(role, _)| *role))? != roles
             {
-                return Err(OperationalTokenUsageJsonError::InvalidObservation("선택된 범위"));
+                return Err(OperationalTokenUsageJsonError::InvalidObservation("selected scope"));
             }
             Ok(json!({"cycle": {"availability": availability_json(selected.cycle())},
                 "orchestra": {"availability": availability_json(selected.orchestra())},
@@ -137,7 +137,7 @@ const fn role_wire_code(
         CanonicalRole::CycleReport => "cycle-report",
         CanonicalRole::User | CanonicalRole::Orchestra => {
             return Err(OperationalTokenUsageJsonError::InvalidObservation(
-                "선택된 결과에 위임되지 않는 역할이 있습니다",
+                "selected result contains a non-delegated role",
             ));
         }
     })
@@ -163,14 +163,14 @@ impl fmt::Display for OperationalTokenUsageJsonError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidInput(field) => {
-                write!(formatter, "작업 토큰 JSON {field}가 올바르지 않습니다")
+                write!(formatter, "invalid operational token JSON {field}")
             }
             Self::InvalidObservation(detail) => {
-                write!(formatter, "작업 토큰 관측이 올바르지 않습니다: {detail}")
+                write!(formatter, "invalid operational token observation: {detail}")
             }
-            Self::Encoding => formatter.write_str("작업 토큰 JSON 인코딩 실패"),
+            Self::Encoding => formatter.write_str("operational token JSON encoding failed"),
             Self::ResponseTooLarge { maximum_bytes } => {
-                write!(formatter, "작업 토큰 JSON이 {maximum_bytes}바이트 한도를 초과했습니다",)
+                write!(formatter, "operational token JSON exceeds the {maximum_bytes}-byte limit",)
             }
         }
     }

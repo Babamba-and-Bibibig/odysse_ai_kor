@@ -18,12 +18,12 @@ pub(super) fn review(args: &[String], input: Vec<u8>) -> CliResult<ProtectedMuta
     let (state, order, timestamp) = mutation_state(&records, record_id)?;
     let prior = &records[..order];
     if let Some(stored) = records.get(order) {
-        let data = lifecycle::decode(stored)?.ok_or("후속 검토 재생의 동작이 다릅니다")?;
+        let data = lifecycle::decode(stored)?.ok_or("followup review replay has another action")?;
         if stored.source().payload() != input
             || data.predecessor_record_id != result_id
             || !matches!(data.event, DelegatedFollowupEvent::Review { .. })
         {
-            return Err("후속 검토 재생이 원래 제출을 변경했습니다".into());
+            return Err("followup review replay changed the original submission".into());
         }
         let store = ody_evidence_db::CanonicalEvidenceStoreFactory.open_existing(database)?;
         let receipt = DelegatedLifecycleService::new(store).append_followup(
@@ -43,15 +43,15 @@ pub(super) fn review(args: &[String], input: Vec<u8>) -> CliResult<ProtectedMuta
             pending
                 .previous()
                 .cloned()
-                .ok_or("중단 후 계속하려면 새 Continue 검토가 필요합니다")?
+                .ok_or("interrupted continuation requires a new Continue review")?
         }
         _ => return Err(
-            "후속 검토에는 대기 중인 지시가 없는 상태의 최신 최종 반환이 필요합니다"
+            "followup review requires the latest final return with no current pending instruction"
                 .into(),
         ),
     };
     if result.return_record_id() != result_id {
-        return Err("후속 검토에서 오래된 반환을 선택했습니다".into());
+        return Err("followup review selected a stale return".into());
     }
     let authority = open_control(database)?.recovery_authority(cycle_id)?;
     let turn = durable_root_turn(prior, &authority)?;
@@ -70,7 +70,7 @@ pub(super) fn review(args: &[String], input: Vec<u8>) -> CliResult<ProtectedMuta
                         == Some(authority.runtime_session_id())
                     && r.source().runtime().runtime_turn_ref().value() == Some(turn)
             })
-            .ok_or("후속 검토에 채택된 정식 소유자가 없습니다")?
+            .ok_or("followup review lacks its adopted formal owner")?
             .1;
         related.push(owner.source().record_id().to_owned());
     }

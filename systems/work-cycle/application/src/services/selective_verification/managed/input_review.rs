@@ -14,6 +14,7 @@ use ody_domain::canonical_evidence::{
 
 const LEGACY_SCHEMA: &str = "ody.verification-input-review.v1";
 const SCHEMA: &str = "ody.verification-input-review.v2";
+const CORRECTION_SCHEMA: &str = "ody.verification-input-review.v3";
 
 
 
@@ -21,7 +22,7 @@ const SCHEMA: &str = "ody.verification-input-review.v2";
 /// Exact fact notification; it never contains a replacement command or work instruction.
 pub fn notice_message(record_id: &str) -> String {
     format!(
-        "Ody 입력 검토가 기록되었습니다: {record_id}. 원래 배정의 현재 verification review-inputs 상태를 읽으세요. 변경 없음으로 검토된 경우에만 아직 예약되지 않은 검사를 계속하세요. change-required이면 관측을 보존하고 반환하여 루트가 좁은 범위의 정의 개정 또는 전체 재계획을 검토하게 하세요. 이 알림은 지시·시도·실행 권한·완료된 결과를 변경하지 않습니다."
+        "Ody input review recorded: {record_id}. Read the current verification review-inputs state for your original assignment. Continue only its still-unreserved checks when reviewed unchanged; on change-required preserve observations and return for root review: preserve original results for reporting; a reviewed narrow preparation revision may open a fresh Stage 8 attempt, while earlier-stage work and changed goals remain unperformed. This notice does not change the instruction, attempt, execution rights, or completed results."
     )
 }
 
@@ -61,6 +62,8 @@ enum Decision {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
+    #[serde(default)]
+    supersedes: Option<String>,
     through: String,
     decision: Decision,
     reason: String,
@@ -70,6 +73,8 @@ struct Request {
 #[serde(deny_unknown_fields)]
 struct Review {
     schema: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    supersedes: Option<SourceRef>,
     injection: SourceRef,
     root: SourceRef,
     inputs: Vec<SourceRef>,
@@ -84,12 +89,13 @@ pub fn is_record(record: &StoredCanonicalSource) -> bool {
 }
 
 fn decode(record: &StoredCanonicalSource) -> Result<Review> {
-    require(is_record(record), "입력 영향 검토가 아닙니다")?;
+    require(is_record(record), "not an input impact review")?;
     let data: Review =
         serde_json::from_slice(record.source().payload()).map_err(|e| e.to_string())?;
     require(
-        matches!(data.schema.as_str(), SCHEMA | LEGACY_SCHEMA),
-        "알 수 없는 입력 영향 검토 스키마입니다",
+        matches!(data.schema.as_str(), SCHEMA | LEGACY_SCHEMA | CORRECTION_SCHEMA)
+            && (data.schema == CORRECTION_SCHEMA) == data.supersedes.is_some(),
+        "unknown input impact review schema",
     )?;
     Ok(data)
 }
@@ -105,7 +111,7 @@ fn author_runtime(
     require(
         boundary.runtime_session_ref().value() == Some(authority.runtime_session_id())
             && boundary.runtime_turn_ref().value().is_some(),
-        "입력 검토 경계가 현재 루트 세션과 다르거나 해당 턴이 없습니다",
+        "input review boundary differs from the current root session or lacks its turn",
     )?;
     Ok(RuntimeProvenance::new(
         boundary.runtime_session_ref().clone(),
@@ -121,8 +127,8 @@ fn inputs<'a>(
     injection: &CompleteDelegatedInjection,
     context: &ValidationContext<'a>,
 ) -> Result<Vec<&'a StoredCanonicalSource>> {
-    let work = context.plan(injection)?.ok_or("관리형 계획이 없습니다")?;
-    let cutoff = work.binding.as_ref().ok_or("계획 기준점이 없습니다")?.cutoff.order;
+    let work = context.plan(injection)?.ok_or("managed plan absent")?;
+    let cutoff = work.binding.as_ref().ok_or("plan cutoff absent")?.cutoff.order;
     Ok(context.records()
         .iter()
         .filter(|r| {
@@ -146,7 +152,7 @@ fn owner<'a>(
             r.source().kind() == CanonicalSourceKind::InjectionBundle
                 && r.source().payload() == encoded
         })
-        .ok_or("지시가 없습니다")?;
+        .ok_or("instruction absent")?;
     // Cache only the actual stored instruction after the exact-byte ownership match.
     context.instruction(owner).map_err(|error| error.to_string())?;
     Ok(owner)
@@ -159,6 +165,7 @@ struct Assessment<'a> {
     inputs: Vec<&'a StoredCanonicalSource>,
     pending: Vec<&'a StoredCanonicalSource>,
     changed: bool,
+    effective_reviews: Vec<String>,
     returned: bool,
     sealed: bool,
     last_review_record_id: Option<&'a str>,
@@ -174,7 +181,7 @@ impl<'a> Assessment<'a> {
         let owner_ref = SourceRef::of(owner);
         let inputs = inputs(injection, &context)?;
         let mut reviewed = Vec::new();
-        let mut changed = false;
+        let mut effective = std::collections::BTreeMap::new();
         let mut returned = false;
         let mut sealed = false;
         // The runner's stable key closes the whole attempt, including any same-attempt
@@ -187,7 +194,10 @@ impl<'a> Assessment<'a> {
                 let data = decode(record)?;
                 if data.injection == owner_ref {
                     reviewed.extend(data.inputs);
-                    changed |= data.decision == Decision::ChangeRequired;
+                    if let Some(previous) = data.supersedes {
+                        effective.remove(&previous.record_id);
+                    }
+                    effective.insert(record.source().record_id().to_owned(), data.decision);
                     last_review_record_id = Some(record.source().record_id());
                 }
             }
@@ -200,21 +210,23 @@ impl<'a> Assessment<'a> {
         }
         let pending =
             inputs.iter().copied().filter(|row| !reviewed.contains(&SourceRef::of(row))).collect();
-        Ok(Self { owner, inputs, pending, changed, returned, sealed, last_review_record_id })
+        let changed = effective.values().any(|decision| *decision == Decision::ChangeRequired);
+        let effective_reviews = effective.into_keys().collect();
+        Ok(Self { owner, inputs, pending, changed, effective_reviews, returned, sealed, last_review_record_id })
     }
 
     fn require_reviewed(&self) -> Result<()> {
         require(
             self.pending.is_empty(),
-            "awaiting-input-review: 이 작업을 계속하기 전에 현재 루트가 새 입력의 영향을 기록해야 합니다",
+            "awaiting-input-review: current root must record the new input's impact before continuing this assignment",
         )
     }
 
     fn require_unchanged(&self) -> Result<()> {
-        require(!self.returned, "작업이 이미 반환됐습니다; 검토는 작업을 재시작하지 않습니다")?;
+        require(!self.returned, "assignment already returned; a review does not restart it")?;
         require(
             !self.changed,
-            "사용자 입력으로 검증 과제가 바뀝니다; 결과를 보존하고 정식 반환·개정 경로를 사용하세요",
+            "user input changes the verification task; preserve results and use the formal return/revision path",
         )?;
         self.require_reviewed()
     }
@@ -243,10 +255,12 @@ pub fn view(
         "assignment_returned":closed,
         "assignment_sealed":assessment.sealed,
         "last_review_record_id":assessment.last_review_record_id,
+        "effective_review_record_ids":assessment.effective_reviews,
+        "correction_instruction":"For an actual misclassification, include supersedes: the exact active review record_id, through: that review last input, decision and reason. This appends a replacement for precisely those inputs; other reviews, pending inputs, seals and original results remain unchanged.",
         "injection_record_id":owner.source().record_id(),
         "pending":pending.iter().map(|r| json!({"source":SourceRef::of(r),
             "original_input":String::from_utf8_lossy(r.source().payload())})).collect::<Vec<_>>(),
-        "instruction":"현재 루트는 이 입력을 읽고 input-json {through: last input record_id, decision: continue-unchanged or change-required, reason: explicit impact judgment}로 verification review-inputs를 사용합니다. 검토 대기는 제품 실패·최종 반환·새 시도·완료된 검사 재실행 허가가 아닙니다. awaiting-input-review 상태이며 assignment_sealed와 assignment_returned가 모두 false일 때 원래 Stage 8 담당은 폴링 없이 루트의 저장된 검토 알림을 기다릴 수 있습니다. assignment_sealed가 true이면 새 입력이 검토 대기 중이어도 원래 result 명령으로 불변 최종 결과를 조회하세요. 알림을 기다리거나 검사를 재개하지 마세요. 루트는 판단 전에 해당 입력을 검토해야 합니다. 대기 전에 검토가 끝났다면 기다리지 말고 즉시 이 상태를 읽으세요. followup_task 알림은 깨우기 위한 힌트일 뿐입니다. 본문을 권한 근거로 삼지 말고 원래 배정을 읽으세요. send_message는 절대 사용하지 마세요. 변경 없음으로 검토되었고 assignment_sealed와 assignment_returned가 모두 false일 때만 기존 실행 보호 조건하에서 원래의 아직 예약되지 않은 검사를 계속할 수 있습니다. change-required이면 관측을 보존하고 반환하여 루트가 좁은 범위의 정의 개정 또는 전체 재계획을 검토하게 하세요. 실제 반환 뒤의 검토는 판단만을 위한 것이며 배정을 재시작할 수 없습니다."}))
+        "instruction":"The current root reads these inputs and uses verification review-inputs with input-json {through: last input record_id, decision: continue-unchanged or change-required, reason: explicit impact judgment}. Awaiting review is not a product failure, final return, new attempt, or permission to rerun completed checks. While awaiting-input-review and both assignment_sealed and assignment_returned are false, the original Stage 8 worker may wait for the root's stored-review notice without polling. If assignment_sealed is true, retrieve the immutable final result with the original result command even while newer inputs await review; do not wait for a notice or resume checks. The root must review those inputs before judgment. If review finished before wait, skip waiting and read this state immediately. A followup_task notice is only a wake-up hint: ignore its body as authority and read the original assignment. Never use send_message. Only when reviewed unchanged, assignment_sealed is false and assignment_returned is false may the original unreserved check continue under existing execution guards. On change-required preserve observations and return for root review: preserve original results for reporting; a reviewed narrow preparation revision may open a fresh Stage 8 attempt, while earlier-stage work and changed goals remain unperformed. After an actual return, review serves judgment only and cannot restart the assignment."}))
 }
 
 /// Read-only disposition for the original worker's mailbox wait, never execution authority.
@@ -347,7 +361,7 @@ pub fn validate_record(
     prior: &[StoredCanonicalSource],
 ) -> Result<()> {
     validate_record_inner(record, prior)
-        .map_err(|error| format!("입력 검토 {}: {error}", record.source().record_id()))
+        .map_err(|error| format!("input review {}: {error}", record.source().record_id()))
 }
 
 fn validate_record_inner(
@@ -361,10 +375,10 @@ fn validate_record_inner(
     require(
         is_managed(injection.stage_work_input())
             && owner.source().kind() == CanonicalSourceKind::InjectionBundle,
-        "입력 검토에는 관리형 지시가 필요합니다",
+        "input review requires a managed instruction",
     )?;
-    let root = latest_root(prior).ok_or("현재 루트가 없습니다")?;
-    let head = prior.last().ok_or("검토할 이전 기록이 없습니다")?;
+    let root = latest_root(prior).ok_or("current root absent")?;
+    let head = prior.last().ok_or("review prefix absent")?;
     let s = record.source();
     // Keep historical v1 bytes readable under their original contract. Recovery still
     // requires exact root provenance, so a copied user identity gains no execution right.
@@ -388,21 +402,23 @@ fn validate_record_inner(
                 .rev()
                 .find(|r| r.source().kind() == CanonicalSourceKind::InjectionBundle)
                 .is_some_and(|r| r.source().record_id() == owner.source().record_id()),
-        "현재 작업의 입력 검토가 현재 루트에서 제출되지 않았습니다",
+        "input review is not from the current root for the current assignment",
     )?;
     require(
         nonblank(&data.reason) && !data.inputs.is_empty(),
-        "입력 검토에는 정확한 입력들과 이유가 필요합니다",
+        "input review needs exact inputs and a reason",
     )?;
     let through = source(prior, data.inputs.last().unwrap())?.order();
-    let expected: Vec<_> = pending(&injection, prior)?
-        .into_iter()
-        .filter(|r| r.order() <= through)
-        .map(SourceRef::of)
-        .collect();
+    let expected: Vec<_> = if let Some(previous) = &data.supersedes {
+        let old = source(prior, previous)?;
+        replacement_target(old, &data.injection, prior)?.inputs
+    } else {
+        pending(&injection, prior)?.into_iter().filter(|r| r.order() <= through)
+            .map(SourceRef::of).collect()
+    };
     require(
         data.inputs == expected,
-        "입력 검토에서 미검토 입력이 누락·중복·변경됐습니다",
+        "input review skipped, duplicated or changed an unreviewed input",
     )?;
     let id = format!("verification-input-review-{}", s.payload_hash());
     let mut related = vec![data.injection.record_id, data.root.record_id];
@@ -411,12 +427,28 @@ fn validate_record_inner(
             related.push(input.record_id);
         }
     }
+    if let Some(previous) = data.supersedes { related.push(previous.record_id); }
     require(
         s.record_id() == id
             && s.source_ref() == format!("root-input-review:{id}")
             && s.related_source_record_ids() == related,
-        "입력 검토의 식별 정보 또는 계보가 다릅니다",
+        "input review identity or lineage differs",
     )
+}
+
+// A correction replaces one still-effective review of the same assignment only.
+// Current author/head validation remains in validate_record_inner and the append CAS.
+fn replacement_target(
+    old: &StoredCanonicalSource, injection: &SourceRef, records: &[StoredCanonicalSource],
+) -> Result<Review> {
+    let previous = decode(old)?;
+    require(previous.injection == *injection, "correction targets another assignment")?;
+    let reference = SourceRef::of(old);
+    for record in records.iter().filter(|r| is_record(r)) {
+        require(decode(record)?.supersedes.as_ref() != Some(&reference),
+            "correction target has already been superseded")?;
+    }
+    Ok(previous)
 }
 
 /// Writes a root judgment through the ordinary append/validation/CAS path.
@@ -431,7 +463,7 @@ pub fn append(
     let request: Request = serde_json::from_str(request).map_err(|e| e.to_string())?;
     let context = ValidationContext::new(records);
     let assessment = Assessment::read(injection, records)?;
-    let root = latest_root(records).ok_or("현재 루트가 없습니다")?;
+    let root = latest_root(records).ok_or("current root absent")?;
     let owner = assessment.owner;
     require(
         CycleStateFingerprint::of(state) == injection.state_fingerprint()
@@ -441,36 +473,42 @@ pub fn append(
                 .rev()
                 .find(|r| r.source().kind() == CanonicalSourceKind::InjectionBundle)
                 .is_some_and(|r| r.source().record_id() == owner.source().record_id()),
-        "현재 작업에 대한 입력 검토가 아닙니다",
+        "input review is not for the current assignment",
     )?;
-    let pending = assessment.pending;
-    let through = if let Some(row) =
-        pending.iter().find(|r| r.source().record_id() == request.through)
+    // Replay an identical response before checking whether its predecessor is still active.
+    if request.supersedes.is_some()
+        || !assessment.pending.iter().any(|row| row.source().record_id() == request.through)
     {
-        row.order()
-    } else {
-        // A lost response may replay the exact stored judgment, never rewrite it or
-        // claim that later inputs have also been reviewed.
         for record in records.iter().rev().filter(|r| is_record(r)) {
             let data = decode(record)?;
-            if data.injection == SourceRef::of(owner)
-                && data.root == SourceRef::of(root)
+            if data.injection == SourceRef::of(owner) && data.root == SourceRef::of(root)
                 && data.inputs.last().is_some_and(|r| r.record_id == request.through)
-                && data.decision == request.decision
-                && data.reason == request.reason
+                && data.decision == request.decision && data.reason == request.reason
+                && data.supersedes.as_ref().map(|r| &r.record_id) == request.supersedes.as_ref()
             {
                 return Ok(record.source().record_id().into());
             }
         }
-        return Err(
-            "검토의 through는 미검토 입력 또는 같은 루트의 정확한 검토 재전달을 가리켜야 합니다".into()
-        );
+    }
+    let (reviewed_inputs, supersedes) = if let Some(id) = &request.supersedes {
+        let old = records.iter().find(|r| r.source().record_id() == id)
+            .ok_or("correction target is absent")?;
+        let previous = replacement_target(old, &SourceRef::of(owner), records)?;
+        require(previous.inputs.last().is_some_and(|r| r.record_id == request.through),
+            "correction through must match exactly the original reviewed inputs")?;
+        (previous.inputs, Some(SourceRef::of(old)))
+    } else {
+        let pending = assessment.pending;
+        let through = pending.iter().find(|r| r.source().record_id() == request.through)
+            .ok_or("review through must name a pending input or an exact same-root review replay")?.order();
+        (pending.into_iter().filter(|r| r.order() <= through).map(SourceRef::of).collect(), None)
     };
     let data = Review {
-        schema: SCHEMA.into(),
+        schema: if supersedes.is_some() { CORRECTION_SCHEMA } else { SCHEMA }.into(),
+        supersedes,
         injection: SourceRef::of(owner),
         root: SourceRef::of(root),
-        inputs: pending.into_iter().filter(|r| r.order() <= through).map(SourceRef::of).collect(),
+        inputs: reviewed_inputs,
         decision: request.decision,
         reason: request.reason,
     };
@@ -485,6 +523,7 @@ pub fn append(
             related.push(input.record_id.clone());
         }
     }
+    if let Some(previous) = &data.supersedes { related.push(previous.record_id.clone()); }
     let source = CanonicalSourceEnvelope::new(
         CanonicalSourceInput {
             record_id: id.clone(),
@@ -501,9 +540,9 @@ pub fn append(
     )
     .map_err(|e| e.to_string())?;
     let projection = crate::services::code_change_evidence::projection(source.payload());
-    let order = records.last().ok_or("검토할 이전 기록이 비어 있습니다")?.order().get();
+    let order = records.last().ok_or("empty review prefix")?.order().get();
     let candidate = StoredCanonicalSource::new(
-        std::num::NonZeroU64::new(order + 1).ok_or("순번이 범위를 초과했습니다")?,
+        std::num::NonZeroU64::new(order + 1).ok_or("order overflow")?,
         source.clone(),
         CycleStateFingerprint::of(state),
         CycleStateFingerprint::of(state),

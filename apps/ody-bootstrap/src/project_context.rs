@@ -64,7 +64,7 @@ impl VerifiedProjectRoots {
 
 pub(crate) fn resolve_bootstrap_root(input: &str) -> ContextResult<VerifiedBootstrapRoot> {
     let executable = current_executable()
-        .map_err(|error| format!("현재 실행파일을 확인할 수 없습니다: {error}"))?;
+        .map_err(|error| format!("cannot resolve current executable: {error}"))?;
     resolve_bootstrap_root_for_executable(input, &executable)
 }
 
@@ -72,7 +72,7 @@ pub(crate) fn resolve_bootstrap_root(input: &str) -> ContextResult<VerifiedBoots
 /// executable, never by mutable source or documentation filenames.
 pub(crate) fn resolve_installed_bootstrap_root(input: &str) -> ContextResult<VerifiedBootstrapRoot> {
     let executable = current_executable()
-        .map_err(|error| format!("현재 실행파일을 확인할 수 없습니다: {error}"))?;
+        .map_err(|error| format!("cannot resolve current executable: {error}"))?;
     resolve_bootstrap_location(input, &executable)
 }
 
@@ -120,11 +120,11 @@ fn resolve_bootstrap_location(
     require_exact_git_top_level(&bootstrap_path, "BootstrapRoot")?;
 
     let ody_path = bootstrap_path.join(".xavi");
-    require_named_plain_directory(&ody_path, "BootstrapRoot .xavi 디렉터리")?;
+    require_named_plain_directory(&ody_path, "BootstrapRoot .xavi directory")?;
     let executable_path = fs::canonicalize(executable).map_err(|error| {
         format!("cannot resolve current executable path {}: {error}", executable.display())
     })?;
-    require_named_plain_file(&executable_path, "현재 실행파일")?;
+    require_named_plain_file(&executable_path, "current executable")?;
     let development_bin_root = bootstrap_path.join("target");
     let installed_bin_root = bootstrap_path.join(".xavi/codex-hooks/bin");
     if !is_strict_descendant(&executable_path, &development_bin_root)
@@ -212,7 +212,7 @@ fn resolve_restart_pointer(
     let expected_database = cycle_directory.join("canonical.sqlite3");
     let metadata = fs::symlink_metadata(&expected_database)?;
     if metadata.file_type().is_symlink() || !metadata.is_file() {
-        return Err("restart pointer 정식 데이터베이스 must be one plain file".into());
+        return Err("restart pointer canonical database must be one plain file".into());
     }
     let supplied_database = fs::canonicalize(supplied_database)?;
     let expected_database = fs::canonicalize(expected_database)?;
@@ -324,7 +324,7 @@ fn require_plain_directory(path: &Path) -> ContextResult<()> {
     let metadata = fs::symlink_metadata(path)?;
     if metadata.file_type().is_symlink() || !metadata.is_dir() {
         return Err(format!(
-            "프로젝트 싸이클 state 경로는 일반 디렉터리 하나여야 합니다: {}",
+            "project cycle state path must be one plain directory: {}",
             path.display()
         )
         .into());

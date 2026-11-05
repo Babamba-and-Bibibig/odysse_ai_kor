@@ -131,7 +131,7 @@ pub(super) fn close_failed_cycle(
             "Ody 오류 종료는 현재 정식 root Stop에서만 처리합니다.",
         ));
     }
-    let stop = input.stop().ok_or("실패 종료에는 실제 Stop이 필요합니다")?;
+    let stop = input.stop().ok_or("failure termination requires actual Stop")?;
     if snapshot.state().close_failed(reason).is_err() {
         return Ok(StopBoundaryOutcome::terminal_unresolved(
             "Ody 사용자 입력 대기·완료 상태는 오류로 자동 종료하지 않습니다.",
@@ -148,7 +148,7 @@ pub(super) fn close_failed_cycle(
         .map(|row| row.source().record_id().to_owned())
         .collect::<Vec<_>>();
     let attempt =
-        snapshot.state().attempt().ok_or("실패 종료에는 미완료 시도가 필요합니다")?;
+        snapshot.state().attempt().ok_or("failure termination requires an unfinished attempt")?;
     let summary = failure_summary(snapshot.state(), reason)?;
     let evidence = FailureTerminationEvidenceV1::new(
         snapshot.state(),
@@ -196,7 +196,7 @@ pub(super) fn close_failed_cycle(
 }
 
 pub(super) fn failure_summary(state: ody_domain::canonical_cycle::CycleState, reason: &str) -> EntryResult<String> {
-    let attempt = state.attempt().ok_or("실패 요약에는 미완료 시도가 필요합니다")?;
+    let attempt = state.attempt().ok_or("failure summary requires an unfinished attempt")?;
     Ok(format!("Ody 작업싸이클을 오류로 미완료 종료했습니다 (Stage {}). {reason}\n기존 작업 결과·실패·미완료 기록을 보존했습니다.", attempt.stage().number()))
 }
 
@@ -274,17 +274,21 @@ pub(super) fn route_stop_boundary_with_outcome(
     cycle_id: Option<&str>,
     root: Option<&RootContext<'_>>,
 ) -> EntryResult<StopBoundaryOutcome> {
-    let stop = input.stop().ok_or("Stop 경로에는 정확한 제공자 경계가 필요합니다")?;
+    let stop = input.stop().ok_or("Stop route requires its exact provider boundary")?;
     let control = open_control_read_only(database)?;
     let (context, authority) = match cycle_id {
         Some(cycle_id) => {
-            let authority = match control.recovery_authority(cycle_id) {
+            let snapshot = CanonicalEvidenceStoreFactory.load_snapshot(database, cycle_id)?;
+            if let Some(root) = root {
+                if let Some(outcome) = super::operational_failure::route(input, database, root, &snapshot)? { return Ok(outcome); }
+            }
+            let authority = match ControlBoundaryService::recovery_authority_from_snapshot(snapshot.records()) {
                 Ok(authority) => authority,
                 Err(error) => {
                     return Ok(StopBoundaryOutcome::new(
                         CodexHookResponse::Block {
                             reason: format!(
-                                "Ody Stop 복구 권한을 사용할 수 없습니다: {error:?}"
+                                "Ody Stop recovery authority is unavailable: {error:?}"
                             ),
                         },
                         None,
@@ -371,7 +375,7 @@ pub(super) fn route_stop_boundary_with_outcome(
                     Err(error) => {
                         return Ok(StopBoundaryOutcome::new(
                             CodexHookResponse::Block { reason: format!(
-                                "Ody Stop 실행 제약 확인 실패: {error}; 싸이클 상태는 변경하지 않았습니다. 조회 실패만으로 미완료 응답 종료를 허용하지 않습니다. 원래 실행 효과를 보존하고 정식 복구 경로를 확인하세요."
+                                "Ody Stop execution constraint inspection failed: {error}; cycle state was not changed. 조회 실패만으로 미완료 응답 종료를 허용하지 않습니다. 원래 실행 효과를 보존하고 정식 복구 경로를 확인하세요."
                             ) },
                             None,
                         ));
@@ -408,7 +412,7 @@ pub(super) fn route_stop_boundary_with_outcome(
                 && input.runtime_session_id() == authority.runtime_session_id()
                 && input.observed_runtime_agent_id().is_none()
                 && CloseLifecycleService::new(CanonicalEvidenceStoreFactory.open_read_only(database)?)
-                    .validate_exact_failure_termination_final_close(cycle_id).is_ok());
+                    .validate_exact_any_failure_termination_final_close(cycle_id).is_ok());
             if exact_failure_close {
                 if prepare_terminal_history(database, cycle_id, root)?
                     == TerminalCompositionDisposition::NotTerminal
@@ -417,7 +421,7 @@ pub(super) fn route_stop_boundary_with_outcome(
                         "Ody 오류 종료 이력 준비를 확인하지 못했습니다.",
                     ));
                 }
-                let root = root.ok_or("실패 종료에 root가 없습니다")?;
+                let root = root.ok_or("failure close lacks root")?;
                 if bind_terminal_history(input, database, root.cycle_id, root)?
                     == TerminalCompositionDisposition::NotTerminal
                 {
@@ -459,31 +463,31 @@ pub(super) fn route_stop_boundary_with_outcome(
             Ok(disposition) => disposition,
             Err(error) => {
                 return Ok(StopBoundaryOutcome::terminal_unresolved(format!(
-                    "Ody 종료 준비 실패: {error}; 싸이클 연결 해제는 확인되지 않았습니다"
+                    "Ody terminal preparation failed: {error}; cycle release was not confirmed"
                 )));
             }
         };
         if preparation == TerminalCompositionDisposition::NotTerminal {
             return Ok(StopBoundaryOutcome::terminal_unresolved(
-                "Ody 최종 Stop에 정확한 프로젝트 이력 종료 준비가 없습니다",
+                "Ody final Stop lacks an exact project-history terminal preparation",
             ));
         }
         if let (Some(cycle_id), Some(root)) = (cycle_id, root)
             && let Err(error) = exact_user_termination_terminal_prepared(database, cycle_id, root)
         {
             return Ok(StopBoundaryOutcome::terminal_unresolved(format!(
-                "Ody 사용자 종료의 종료 근거 확인 실패: {error}"
+                "Ody user-termination terminal provenance failed: {error}"
             )));
         }
     }
     let Some(cycle_id) = cycle_id else {
         return Ok(StopBoundaryOutcome::terminal_unresolved(
-            "Ody 최종 Stop에 연결된 논리 싸이클이 없습니다",
+            "Ody final Stop lacks a bound logical cycle",
         ));
     };
     let Some(root) = root else {
         return Ok(StopBoundaryOutcome::terminal_unresolved(
-            "Ody 최종 Stop에 프로젝트 이력 구성 권한이 없습니다",
+            "Ody final Stop lacks project-history composition authority",
         ));
     };
     match bind_terminal_history(input, database, cycle_id, root) {
@@ -497,11 +501,11 @@ pub(super) fn route_stop_boundary_with_outcome(
         }
         Ok(TerminalCompositionDisposition::NotTerminal) => {
             Ok(StopBoundaryOutcome::terminal_unresolved(
-                "Ody 최종 Stop에 정확한 프로젝트 이력 종료 연결이 없습니다",
+                "Ody final Stop lacks an exact project-history terminal binding",
             ))
         }
         Err(error) => Ok(StopBoundaryOutcome::terminal_unresolved(format!(
-            "Ody 종료 연결 실패: {error}"
+            "Ody terminal binding failed: {error}"
         ))),
     }
 }
@@ -543,7 +547,7 @@ pub(super) fn bind_terminal_history(
     cycle_id: &str,
     root: &RootContext<'_>,
 ) -> EntryResult<TerminalCompositionDisposition> {
-    let stop = input.stop().ok_or("종료 연결에는 정확한 Stop 경계가 필요합니다")?;
+    let stop = input.stop().ok_or("terminal binding requires its exact Stop boundary")?;
     let stop_captured_at = captured_at();
     persist_terminal_bound(&TerminalBindingCompositionInput {
         bootstrap_root: root.bootstrap_root,
@@ -567,7 +571,7 @@ pub(super) fn exact_user_termination_terminal_prepared(
         CanonicalEvidenceStoreFactory::new().open_read_only(database)?,
     );
     let records = canonical.read_cycle(cycle_id)?;
-    let final_close = records.last().ok_or("사용자 종료 검사에 FinalClose가 없습니다")?;
+    let final_close = records.last().ok_or("user termination check lacks FinalClose")?;
     if !matches!(
         final_close.action(),
         Some(PersistedCycleAction::Judgment(action))
@@ -576,7 +580,7 @@ pub(super) fn exact_user_termination_terminal_prepared(
         return Ok(false);
     }
     if final_close.source().kind() != CanonicalSourceKind::FinalClose {
-        return Err("사용자 종료 검사에는 정확한 형식의 FinalClose가 필요합니다".into());
+        return Err("user termination check requires the exact typed FinalClose".into());
     }
 
     CloseLifecycleService::new(CanonicalEvidenceStoreFactory::new().open_read_only(database)?)
@@ -594,7 +598,7 @@ pub(super) fn exact_user_termination_terminal_prepared(
     let history = ProjectHistoryStoreFactory::new().open_read_only(&history_path)?;
     let project_ids = history.read_project_ids()?;
     let [project_id] = project_ids.as_slice() else {
-        return Err("사용자 종료 검사에는 저장된 프로젝트가 정확히 하나여야 합니다".into());
+        return Err("user termination check requires exactly one stored project".into());
     };
     let lifecycle = history.read_lifecycle(project_id)?;
     let mut prepared_events = lifecycle.events().iter().filter(|event| {
@@ -602,7 +606,7 @@ pub(super) fn exact_user_termination_terminal_prepared(
             && event.logical_cycle_id() == Some(cycle_id)
     });
     let prepared_event =
-        prepared_events.next().ok_or("사용자 종료 검사에 정확한 종류 7 이벤트가 없습니다")?;
+        prepared_events.next().ok_or("user termination check lacks its exact kind 7 event")?;
     if prepared_events.next().is_some()
         || !terminal_preparation_provenance_matches(
             final_close.source().captured_at(),
@@ -613,7 +617,7 @@ pub(super) fn exact_user_termination_terminal_prepared(
             prepared_event.runtime_turn_id(),
         )
     {
-        return Err("사용자 종료 종류 7 근거가 정식 FinalClose와 다릅니다".into());
+        return Err("user termination kind 7 provenance differs from canonical FinalClose".into());
     }
     Ok(true)
 }

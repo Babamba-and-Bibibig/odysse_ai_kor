@@ -10,9 +10,9 @@ pub(super) fn record<'a>(
     id: &str,
 ) -> RecoveryResult<&'a StoredCanonicalSource> {
     let mut found = records.iter().filter(|row| row.source().record_id() == id);
-    let value = found.next().ok_or(RecoveryError("복구 계보 기록이 없습니다"))?;
+    let value = found.next().ok_or(RecoveryError("missing recovery lineage record"))?;
     if found.next().is_some() {
-        return Err(RecoveryError("복구 계보가 모호합니다"));
+        return Err(RecoveryError("ambiguous recovery lineage"));
     }
     Ok(value)
 }
@@ -52,13 +52,13 @@ pub fn validate_recovery_source(
     data: &DelegationRecoveryEvidence,
 ) -> RecoveryResult<()> {
     let attempt = ody_domain::canonical_delegation::DelegatedAttempt::from_active(state)
-        .map_err(|_| RecoveryError("복구 제어가 활성 위임 단계 밖에 있습니다"))?;
+        .map_err(|_| RecoveryError("recovery control is outside an active delegated stage"))?;
     if source.stage() != attempt.stage()
         || source.kind() != CanonicalSourceKind::RuntimeBoundary
         || data.raw_hash() != source.payload_hash()
         || source.related_source_record_ids() != related_ids(source.record_id(), data)
     {
-        return Err(RecoveryError("복구 원문·조회 상태·참조가 다릅니다"));
+        return Err(RecoveryError("recovery source, projection and references differ"));
     }
     match data.event() {
         DelegationRecoveryEvent::Pre { .. }
@@ -68,7 +68,7 @@ pub fn validate_recovery_source(
             if source.role() != CanonicalRole::Orchestra
                 || Submission::decode(source.payload())?.projection(source.payload())? != *data
             {
-                return Err(RecoveryError("루트 복구 제출이 조회 상태와 다릅니다"));
+                return Err(RecoveryError("root recovery submission differs from its projection"));
             }
             Ok(())
         }
@@ -97,7 +97,7 @@ pub fn validate_recovery_record(
             || action.rationale() != rationale
             || action.expected_stage() != row.source().stage()
         {
-            return Err(RecoveryError("복구 재시도 동작이 루트 제출과 다릅니다"));
+            return Err(RecoveryError("recovery retry action differs from root submission"));
         }
     }
     Ok(())
@@ -105,7 +105,7 @@ pub fn validate_recovery_record(
 
 pub(super) fn replay(records: &[StoredCanonicalSource]) -> RecoveryResult<CycleState> {
     records.iter().try_fold(CycleState::start(), |state, row| {
-        row.validate_replay(state).map_err(|_| RecoveryError("복구 이전 기록을 재생할 수 없습니다"))
+        row.validate_replay(state).map_err(|_| RecoveryError("recovery prefix cannot replay"))
     })
 }
 
@@ -131,7 +131,7 @@ pub(super) fn validate_owner(
     let (injection_row, injected) = injection(records, data.injection_id())?;
     let suffix = &records[injection_row.order().get() as usize..];
     if !owner_matches(suffix, &injected) {
-        return Err(RecoveryError("정리 소유자가 대체됐습니다"));
+        return Err(RecoveryError("cleanup owner was superseded"));
     }
     let runtime = source.runtime();
     if !matches!(data.event(), DelegationRecoveryEvent::Stop { .. })
@@ -141,7 +141,7 @@ pub(super) fn validate_owner(
             || runtime.runtime_turn_ref().value() != Some(injected.expected_runtime_turn_id())
             || runtime.logical_agent_id().value() != Some(injected.expected_logical_parent_id()))
     {
-        return Err(RecoveryError("복구 요청이 승인된 루트에 속하지 않습니다"));
+        return Err(RecoveryError("recovery request does not belong to the admitted root"));
     }
     Ok(injected)
 }
@@ -179,7 +179,7 @@ pub(super) fn validate_retry(
     completion_id: &str,
     rationale: &str,
 ) -> RecoveryResult<()> {
-    let contract = project(records, state)?.ok_or(RecoveryError("조건부 복구가 없습니다"))?;
+    let contract = project(records, state)?.ok_or(RecoveryError("no conditional recovery"))?;
     if !contract.actions.contains(&"retry")
         || contract.injection_id != submission.injection_id
         || contract.first_failure_id.as_deref() != Some(&submission.first_failure_id)
@@ -193,24 +193,24 @@ pub(super) fn validate_retry(
                 completion_id.to_owned(),
             ]
     {
-        return Err(RecoveryError("복구 재시도가 대상이 아니거나 계보가 올바르지 않습니다"));
+        return Err(RecoveryError("recovery retry is not eligible or has invalid ancestry"));
     }
     let completion = record(records, completion_id)?;
     let data =
-        decode(completion)?.ok_or(RecoveryError("재시도 완료가 복구 근거가 아닙니다"))?;
+        decode(completion)?.ok_or(RecoveryError("retry completion is not recovery evidence"))?;
     if !matches!(data.event(), DelegationRecoveryEvent::Completion { .. })
         || data.first_failure_id() != submission.first_failure_id
         || data.injection_id() != submission.injection_id
     {
-        return Err(RecoveryError("재시도가 다른 정리 완료를 참조합니다"));
+        return Err(RecoveryError("retry references a different cleanup completion"));
     }
     validate_owner(records, source, &data)?;
     let (_, injected) = injection(records, &submission.injection_id)?;
     if injected.attempt()
         != ody_domain::canonical_delegation::DelegatedAttempt::from_active(state)
-            .map_err(|_| RecoveryError("재시도가 위임 단계 밖에 있습니다"))?
+            .map_err(|_| RecoveryError("retry is outside delegated stage"))?
     {
-        return Err(RecoveryError("재시도 시도가 실패한 주입과 다릅니다"));
+        return Err(RecoveryError("retry attempt differs from failed injection"));
     }
     Ok(())
 }
@@ -231,7 +231,7 @@ pub fn recovery_injection_for_retry(
             crate::services::delegated_lifecycle_service::incomplete_injection_for_formal_retry(
                 records, judgment,
             )
-            .map_err(|_| RecoveryError("위임 복구의 정식 대체가 올바르지 않습니다"))?
+            .map_err(|_| RecoveryError("invalid formal supersession of delegated recovery"))?
         else {
             return Ok(None);
         };
@@ -247,7 +247,7 @@ pub fn recovery_injection_for_retry(
     let position = records
         .iter()
         .position(|r| r.source().record_id() == judgment.source().record_id())
-        .ok_or(RecoveryError("재시도 판단이 없습니다"))?;
+        .ok_or(RecoveryError("retry judgment is absent"))?;
     validate_recovery_record(judgment, &records[..position])?;
     let submission = Submission::decode(judgment.source().payload())?;
     Ok(Some(injection(&records[..position], &submission.injection_id)?.1))

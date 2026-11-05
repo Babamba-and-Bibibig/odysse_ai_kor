@@ -163,16 +163,16 @@ pub fn view(receipt: &Receipt) -> Value {
 /// All receipt replay and actual spawning use this same calculation.
 pub fn command(injection: &CompleteDelegatedInjection, records: &[StoredCanonicalSource], check_id: &str) -> Result<Command> {
     let context = ValidationContext::new(records);
-    let work = context.plan(injection)?.ok_or("관리형 정의가 없습니다")?;
-    let definition = &work.managed.as_ref().ok_or("관리형 정의가 없습니다")?.definition;
-    let check = definition.checks.iter().find(|c| c.id == check_id).ok_or("알 수 없는 필수 검사입니다")?;
+    let work = context.plan(injection)?.ok_or("managed definition absent")?;
+    let definition = &work.managed.as_ref().ok_or("managed definition absent")?.definition;
+    let check = definition.checks.iter().find(|c| c.id == check_id).ok_or("unknown required check")?;
     if check.command.argument_bindings.is_empty() {
         return Ok(check.command.clone());
     }
     let authority = crate::services::control_boundary_service::ControlBoundaryService::recovery_authority_from_snapshot(records)
         .map_err(|e| e.to_string())?;
     let root = std::path::Path::new(authority.repository_root()).parent()
-        .and_then(|path| path.to_str()).ok_or("ProjectRoot에 BootstrapRoot가 없습니다")?;
+        .and_then(|path| path.to_str()).ok_or("ProjectRoot has no BootstrapRoot")?;
     resolve_command(&check.command, injection.cycle_id(), injection.attempt().sequence().get(), root)
 }
 
@@ -194,13 +194,13 @@ pub fn is_record(record: &StoredCanonicalSource) -> bool {
 
 /// Reads an already-selected typed receipt.
 pub fn decode(record: &StoredCanonicalSource) -> Result<Receipt> {
-    require(is_record(record), "검증 실행 기록이 아닙니다")?;
+    require(is_record(record), "not a verification execution record")?;
     let data: Receipt =
         serde_json::from_slice(record.source().payload()).map_err(|e| e.to_string())?;
-    require(matches!(data.schema.as_str(), SCHEMA | LEGACY_SCHEMA | REVISION_SCHEMA), "알 수 없는 검증 실행 스키마")?;
+    require(matches!(data.schema.as_str(), SCHEMA | LEGACY_SCHEMA | REVISION_SCHEMA), "unknown verification execution schema")?;
     let raw: Value = serde_json::from_slice(record.source().payload()).map_err(|e| e.to_string())?;
     require(if data.schema == REVISION_SCHEMA { data.definition_revision.is_some() }
-        else { raw.get("definition_revision").is_none() }, "실행 버전과 개정이 다릅니다")?;
+        else { raw.get("definition_revision").is_none() }, "execution version and revision differ")?;
     Ok(data)
 }
 
@@ -268,19 +268,19 @@ fn validate_record_with_binding<'a>(
     let owner = prior
         .iter()
         .find(|r| r.source().record_id() == data.injection_record_id)
-        .ok_or("검증 지시가 없습니다")?;
+        .ok_or("verification instruction is absent")?;
     let injection =
         context.instruction(owner).map_err(|e| e.to_string())?;
-    let work = context.plan(&injection)?.ok_or("검증 계획이 없습니다")?;
-    require(work.managed.is_some(), "실행 수신 확인서에는 관리형 v2/v3 계약이 필요합니다")?;
+    let work = context.plan(&injection)?.ok_or("verification plan is absent")?;
+    require(work.managed.is_some(), "execution receipt requires a managed v2/v3 contract")?;
     require(data.definition_revision == revision::reference(&injection, prior)?,
-        "실행 수신 확인서가 해당 지시의 정의 개정과 다릅니다")?;
+        "execution receipt differs from its instruction's definition revision")?;
     require(data.command == recorded_command(&injection, prior, &data.check_id)?,
-        "실행 argv가 원래 정의 및 정식 시도와 다릅니다")?;
+        "execution argv differs from the original definition and canonical attempt")?;
     let binding = prior
         .iter()
         .find(|r| r.source().record_id() == data.binding_record_id)
-        .ok_or("검증 담당 결속이 없습니다")?;
+        .ok_or("verification worker binding is absent")?;
     let source = record.source();
     require(
         data.run_id == run_id(&injection, &data.check_id)
@@ -293,7 +293,7 @@ fn validate_record_with_binding<'a>(
             && source.runtime() == binding.source().runtime()
             && source.related_source_record_ids()
                 == [data.injection_record_id.clone(), data.binding_record_id.clone()],
-        "검증 영수증의 신원, 담당 또는 계보가 다릅니다",
+        "verification receipt identity, actor or lineage differs",
     )?;
     let previous = context.status(&data.run_id)?;
     match &data.event {
@@ -305,18 +305,18 @@ fn validate_record_with_binding<'a>(
                 data.check_id == RESULT_CHECK
                     && previous.is_none()
                     && record.before_state() == injection.state_fingerprint(),
-                "최종 스냅샷 신원이 잘못됐습니다",
+                "invalid final snapshot identity",
             )?;
             let current = current_binding(&data.injection_record_id)?;
             require(
                 current.source().record_id() == data.binding_record_id,
-                "최종 스냅샷 담당이 현재 담당이 아닙니다",
+                "final snapshot actor is not current",
             )?;
             matches_snapshot_in_context(&injection, after, context)?;
             for check in &work.checks {
                 require(
                     context.unresolved(&check.id)?.is_none(),
-                    "미확정 실행을 봉인할 수 없습니다",
+                    "cannot seal unresolved execution",
                 )?;
             }
         }
@@ -324,20 +324,20 @@ fn validate_record_with_binding<'a>(
             require(
                 data.check_id != RESULT_CHECK
                     && record.before_state() == injection.state_fingerprint(),
-                "시작 예약이 현재 예약이 아닙니다",
+                "start claim is not current",
             )?;
             require(
                 context.status(&run_id(&injection, RESULT_CHECK))?.is_none(),
-                "결과가 이미 봉인됐습니다; 실행이 닫혔습니다",
+                "result already sealed; execution is closed",
             )?;
             require(
                 previous.is_none(),
-                "검사에 이미 시작 예약이 있습니다; 기존 상태를 조사하세요",
+                "check already has a start claim; inspect its existing state",
             )?;
             let current = current_binding(&data.injection_record_id)?;
             require(
                 current.source().record_id() == data.binding_record_id,
-                "검증 담당이 현재 담당이 아닙니다",
+                "verification actor is not current",
             )?;
             matches_snapshot_in_context(&injection, before, context)?;
             super::allow_start_with_review(&injection, prior, &data.check_id, data.schema != LEGACY_SCHEMA)?;
@@ -347,14 +347,14 @@ fn validate_record_with_binding<'a>(
             require(
                 *pid != 0
                     && previous.as_ref().is_some_and(|p| matches!(p.event, Event::Reserved { .. })),
-                "시작 관측에 미확정 예약이 없습니다",
+                "start observation lacks an unresolved claim",
             )?;
         }
         Event::NotStarted { error } => {
             require(
                 nonblank(error)
                     && previous.as_ref().is_some_and(|p| matches!(p.event, Event::Reserved { .. })),
-                "미시작 증거는 실제 시작 또는 시작 불명 상태를 대체할 수 없습니다",
+                "non-start proof cannot replace an actual or uncertain start",
             )?;
         }
         Event::Finished { pid, after, artifacts, error, .. } => {
@@ -365,14 +365,14 @@ fn validate_record_with_binding<'a>(
                         Event::Started { pid: original } => original == *pid,
                         _ => false,
                     }),
-                "완료가 원래 시작 예약과 다릅니다",
+                "completion differs from its original start claim",
             )?;
             if let Some(after) = after {
                 validate_snapshot(&work.managed.as_ref().unwrap().definition, after)?;
             }
             require(
                 after.is_some() || error.as_deref().is_some_and(nonblank),
-                "최종 입력이 없으면 명시적 캡처 오류가 필요합니다",
+                "missing final inputs need an explicit capture error",
             )?;
             let prefix = format!(
                 ".xavi/validation/{}/stage8-attempt{}/",
@@ -388,7 +388,7 @@ fn validate_record_with_binding<'a>(
                     && artifacts.iter().all(|a| {
                         a.sha256.len() == 64 && a.sha256.bytes().all(|b| b.is_ascii_hexdigit())
                     }),
-                "완료에는 선언된 실제 출력 해시가 필요합니다; 출력 누락에는 관측된 오류가 필요합니다",
+                "completion needs declared actual output hashes; missing output requires an observed error",
             )?;
         }
     }
@@ -396,7 +396,7 @@ fn validate_record_with_binding<'a>(
         require(
             previous.injection_record_id == data.injection_record_id
                 && previous.binding_record_id == data.binding_record_id,
-            "예약 뒤 실행 신원이 바뀌었습니다",
+            "execution identity changed after reservation",
         )?;
     }
     Ok(())
@@ -483,7 +483,7 @@ fn append_once(
         } else { false };
         require(
             old.source().payload() == payload || legacy_replay,
-            "실행 관측이 불변 영수증과 충돌합니다",
+            "execution observation conflicts with an immutable receipt",
         )?;
         return Ok(false);
     }
@@ -505,7 +505,7 @@ fn append_once(
     let order = records.last().map_or(0, |r| r.order().get());
     let projection = crate::services::code_change_evidence::projection(source.payload());
     let candidate = StoredCanonicalSource::new(
-        std::num::NonZeroU64::new(order + 1).ok_or("영수증 순서가 범위를 초과했습니다")?,
+        std::num::NonZeroU64::new(order + 1).ok_or("receipt order overflow")?,
         source.clone(),
         CycleStateFingerprint::of(state),
         CycleStateFingerprint::of(state),
@@ -549,11 +549,11 @@ fn validate_matrix_in_context(
     context: &ValidationContext<'_>,
 ) -> Result<()> {
     let records = context.records();
-    let work = context.plan(injection)?.ok_or("검증 계획이 없습니다")?;
+    let work = context.plan(injection)?.ok_or("verification plan absent")?;
     let sealed = context.status(&run_id(injection, RESULT_CHECK))?
-        .ok_or("최종 전체 입력 관측이 없습니다")?;
+        .ok_or("final whole-input observation is absent")?;
     let Event::Sealed { after } = &sealed.event else {
-        return Err("최종 관측이 잘못됐습니다".into());
+        return Err("invalid final observation".into());
     };
     matches_snapshot_in_context(injection, after, context)?;
     let detail: Value =
@@ -561,7 +561,7 @@ fn validate_matrix_in_context(
     if let Some((reference, revision)) = revision::resolve(&work, records)? {
         require(detail["definition_revision"] == json!(reference)
             && detail["coverage"] == revision::coverage(&revision),
-            "반환의 검사 범위 또는 개정이 정확한 정식 정의와 다릅니다")?;
+            "return coverage or revision differs from the exact canonical definition")?;
     }
     let declared: Execution =
         serde_json::from_value(detail["verification"].clone()).map_err(|e| e.to_string())?;
@@ -576,13 +576,13 @@ fn validate_matrix_in_context(
                 owner.source().record_id() == receipt.injection_record_id
                     && context.instruction_matches(owner, injection)
             }),
-            "실행이 다른 지시에 속합니다",
+            "execution belongs to another instruction",
         )?;
         match &receipt.event {
             Event::Finished { exit_code, after, artifacts, error, .. } => {
                 require(
                     error.is_none() || *exit_code != Some(0),
-                    "정상 종료에 완전한 실행 관측이 없습니다",
+                    "successful exit lacks complete execution observations",
                 )?;
                 require(
                     detail["checks"].as_array().is_some_and(|checks| {
@@ -591,18 +591,18 @@ fn validate_matrix_in_context(
                                 && check["observation_error"].as_str() == error.as_deref()
                         })
                     }),
-                    "반환이 실제 실행 관측 오류를 누락했습니다",
+                    "return omits the actual execution observation error",
                 )?;
                 matches_snapshot_in_context(
                     injection,
-                    after.as_ref().ok_or("실행에 최종 입력 캡처가 없습니다")?,
+                    after.as_ref().ok_or("execution lacks final input capture")?,
                     context,
                 )?;
                 let row = matrix
                     .rows()
                     .iter()
                     .find(|r| r.check_id() == receipt.check_id)
-                    .ok_or("실행 검사가 검사표에 없습니다")?;
+                    .ok_or("execution check absent from matrix")?;
                 require(
                     row.state()
                         == if *exit_code == Some(0) {
@@ -610,7 +610,7 @@ fn validate_matrix_in_context(
                         } else {
                             Stage8CheckState::Fail
                         },
-                    "검사표가 실제 프로세스 결과와 다릅니다",
+                    "matrix differs from the actual process result",
                 )?;
                 for artifact in artifacts {
                     require(
@@ -620,7 +620,7 @@ fn validate_matrix_in_context(
                                     && a["sha256"].as_str() == Some(&artifact.sha256)
                             })
                         }),
-                        "반환이 실제 실행 출력을 누락하거나 바꿨습니다",
+                        "return omits or changes actual execution output",
                     )?;
                 }
                 actual.push(receipt.check_id.clone());
@@ -632,9 +632,9 @@ fn validate_matrix_in_context(
         if let Some(receipt) = context.status(&run_id(injection, &check.id))? {
             require(
                 receipt.event.terminal(),
-                "실행이 미확정입니다; 반환하거나 재실행하지 말고 기존 실행을 조사하세요",
+                "execution is unresolved; inspect the existing run instead of returning or rerunning",
             )?;
         }
     }
-    require(actual == declared.executed, "주장한 실행 목록이 프로그램 영수증과 다릅니다")
+    require(actual == declared.executed, "claimed execution list differs from program receipts")
 }

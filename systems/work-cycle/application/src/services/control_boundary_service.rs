@@ -90,18 +90,18 @@ pub fn verification_evidence_files(
     let Some(declared) = input.get("verification_evidence_files") else {
         return Ok(Vec::new());
     };
-    let files = declared.as_array().ok_or("verification_evidence_files는 배열이어야 합니다")?;
+    let files = declared.as_array().ok_or("verification_evidence_files must be an array")?;
     let prefix = format!(".xavi/validation/{cycle_id}/stage8-attempt{attempt_sequence}/");
     files
         .iter()
         .map(|value| {
-            let path = value.as_str().ok_or("검증 근거 파일은 문자열이어야 합니다")?;
+            let path = value.as_str().ok_or("verification evidence file must be a string")?;
             if path.trim() != path
                 || path.chars().any(char::is_control)
                 || path.contains('\\')
                 || path.split('/').any(|part| matches!(part, "" | "." | ".."))
             {
-                return Err("검증 근거 파일이 정확한 현재 시도 밖에 있습니다");
+                return Err("verification evidence file is outside the exact current attempt");
             }
             Ok(format!("{prefix}{path}"))
         })
@@ -110,22 +110,22 @@ pub fn verification_evidence_files(
 
 /// Existing evidence authority, shared by root input guidance and worker instructions.
 pub const VERIFICATION_EVIDENCE_PATH_CONTRACT: &str =
-    "검증에 Ody 증거 파일이 필요하면 dispatch 전에 정식 work-input JSON의 최상위 \
-     verification_evidence_files 배열에 현재 증거 디렉터리 기준 상대 파일명을 선언한다. \
-     검사 로그뿐 아니라 필요한 준비 자료·원문 출력·최종 증거 기록을 포함한다. \
-     prose 경로와 verification_evidence_directory만으로 파일 접근 권한은 생기지 않는다. 기존 \
-     선언 파일은 cat·wc·shasum으로 읽고 필요하면 바이트를 stdin 처리로 전달한다. \
-     증거 디렉터리와 Python 파일 인수는 읽기 전용 선언이 아니다. 현재 \
-     Test 담당만 선언된 새 파일을 추가할 수 있고 기존 증거는 불변이다. \
-     자유 형식 입력도 유효하며 미선언 증거 쓰기를 허용하지 않는다.";
+    "When verification needs Ody evidence files, declare verification_evidence_files as a top-level \
+     work-input JSON array of names relative to the current evidence directory before dispatch. \
+     Include the required preparation, raw outputs and final evidence records, not just test logs. \
+     Prose paths and verification_evidence_directory alone grant no file access. Read existing \
+     declared files with cat, wc or shasum; pipe their bytes to stdin processing when needed. \
+     Evidence directories and Python file arguments are not read-only declarations. Only the \
+     current Test delegate may add declared new files; existing evidence stays immutable. \
+     Free-form input remains valid and grants no undeclared evidence writes.";
 
 /// Shared input guidance for producers and consumers of verification runtime paths.
 pub const VERIFICATION_RUNTIME_PATH_CONTRACT: &str =
-    "선택적 runtime_paths는 문자열 TMPDIR·runtime_root와 문자열 배열 input_roots/output_roots를 사용합니다. \
-     .xavi/validation/<cycle-id>/stage8-attempt<sequence>/tmp 또는 runtime 아래 경로만 \
-     현재 시도의 Ody runtime 접근을 허용합니다; runtime은 지원되는 키가 아닙니다. 다른 환경 \
-     값과 제품 출력 경로에는 기존 검사를 유지합니다. legacy/자유형 작업 입력은 \
-     해당 싸이클이 관리형 v2를 선택하기 전까지만 유효합니다.";
+    "Optional runtime_paths uses string TMPDIR and runtime_root, and string arrays input_roots/output_roots. \
+     Only paths under .xavi/validation/<cycle-id>/stage8-attempt<sequence>/tmp or runtime \
+     grant current-attempt Ody runtime access; runtime is not a supported key. Other environment \
+     values and product output paths retain their existing checks. Legacy/free-form work input remains valid \
+     only before the cycle selects managed v2.";
 
 /// Ody-owned runtime directories of this exact verification attempt. Other supplied
 /// environment values retain their existing project/host checks and grant no Ody access.
@@ -186,7 +186,7 @@ pub fn product_effect_gate(
         ProductEffectActor::NonCurrent => Err("WrongActor"),
         ProductEffectActor::CurrentDelegate => {
             let allowed = match attempt.stage() {
-                CanonicalStage::Implementation | CanonicalStage::Correction => true,
+                CanonicalStage::Implementation | CanonicalStage::Correction => !effects.contains(&ProductEffect::Verification),
                 CanonicalStage::Verification => !effects.contains(&ProductEffect::DirectWrite),
                 _ => false,
             };
@@ -323,6 +323,14 @@ fn resolve_control_suffix(
             continue;
         }
         match prefix[position].action() {
+            Some(PersistedCycleAction::Control(action))
+                if action.kind() == PersistedControlKind::OperationalFailureReview =>
+            {
+                super::operational_failure_service::validate_record(
+                    &prefix[position], &prefix[..position],
+                ).map_err(|_| ControlBoundaryError::InvalidControlSource)?;
+                semantic_end = position;
+            }
             Some(PersistedCycleAction::Control(action))
                 if action.kind() == PersistedControlKind::RootTurnRecovery =>
             {
@@ -1108,25 +1116,54 @@ impl ControlBoundaryService {
         )?)
     }
 
-    fn resume_plan_decision(
-        &self,
+    /// Preserves real permission and delegated execution boundaries before an operational close.
+    pub fn operational_failure_pending_boundary(records: &[StoredCanonicalSource], state: CycleState)
+        -> Result<Option<&'static str>, String> {
+        if pending_permission(records).map_err(|e| e.to_string())?.is_some() { return Ok(Some("실제 호스트/범위 승인 대기를 보존합니다.")); }
+        if state.attempt().is_some_and(|a| (4..=9).contains(&a.stage().number())) {
+            let view = crate::services::delegated_lifecycle_service::DelegatedLifecycleService::project_snapshot(records, state).map_err(|e| e.to_string())?;
+            if view.awaiting_final_return()
+                && crate::services::runtime_recovery_service::non_execution_proof_for(records, &view)
+                    .map_err(|e| e.to_string())?
+                    .is_none()
+            {
+                let recovery = crate::services::runtime_recovery_service::context(records, state);
+                if recovery.is_none_or(|r| r.execution_end_proof_id.is_none() && r.return_proof_id.is_none()) {
+                    return Ok(Some("원래 담당의 실제 실행 종료/반환이 확인되지 않았습니다. 실행·권한 대기를 보존합니다."));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Checks approval/correction against its original prefix without writing evidence.
+    /// CLI callers additionally require an actual captured pending prompt for new submissions.
+    ///
+    /// # Errors
+    /// Rejects a different source, plan/revision/scope, user authority or replay action.
+    pub fn validate_plan_decision_from_snapshot(
         cycle_id: &str,
-        source: CanonicalSourceEnvelope,
+        source: &CanonicalSourceEnvelope,
         kind: UserIngressKind,
         link: &PlanAuthorityLink,
-    ) -> ControlBoundaryResult<WaitResumeAppend> {
-        let records = self.evidence.read_cycle(cycle_id)?;
-        if let Some(position) = existing_record_position(&records, source.record_id()) {
-            let state = replay_ordered_records(&records[..position])?;
-            let authority = DelegatedApprovalAuthority::new(link.approved_scope())?.encode();
-            return Ok(self.evidence.resume_approval_wait(
-                state,
-                position as u64,
-                source,
-                authority,
-            )?);
+        records: &[StoredCanonicalSource],
+    ) -> ControlBoundaryResult<()> {
+        Self::prepare_plan_decision_from_snapshot(cycle_id, source, kind, link, records)
+            .map(|_| ())
+    }
+
+    fn prepare_plan_decision_from_snapshot(
+        cycle_id: &str,
+        source: &CanonicalSourceEnvelope,
+        kind: UserIngressKind,
+        link: &PlanAuthorityLink,
+        records: &[StoredCanonicalSource],
+    ) -> ControlBoundaryResult<(CycleState, u64, Vec<u8>)> {
+        let position = existing_record_position(records, source.record_id()).unwrap_or(records.len());
+        if records.get(position).is_some_and(|stored| stored.source() != source) {
+            return Err(ControlBoundaryError::InvalidControlSource);
         }
-        let prefix = records.as_slice();
+        let prefix = &records[..position];
         let state = replay_ordered_records(prefix)?;
         let boundary = resolve_settled_control_suffix(prefix)?;
         let semantic_subject = boundary.semantic_subject();
@@ -1211,12 +1248,27 @@ impl ControlBoundaryService {
             return Err(ControlBoundaryError::InvalidControlSource);
         }
         let authority = DelegatedApprovalAuthority::new(link.approved_scope())?.encode();
-        Ok(self.evidence.resume_approval_wait(
-            state,
-            boundary.physical_head().order().get(),
-            source,
-            authority,
-        )?)
+        if let Some(stored) = records.get(position) {
+            let expected = PersistedCycleAction::approval_wait_resume(state, authority.clone())
+                .map_err(|_| ControlBoundaryError::InvalidControlSource)?;
+            if stored.action() != Some(&expected) {
+                return Err(ControlBoundaryError::InvalidControlSource);
+            }
+        }
+        Ok((state, boundary.physical_head().order().get(), authority))
+    }
+
+    fn resume_plan_decision(
+        &self,
+        cycle_id: &str,
+        source: CanonicalSourceEnvelope,
+        kind: UserIngressKind,
+        link: &PlanAuthorityLink,
+    ) -> ControlBoundaryResult<WaitResumeAppend> {
+        let records = self.evidence.read_cycle(cycle_id)?;
+        let (state, order, authority) =
+            Self::prepare_plan_decision_from_snapshot(cycle_id, &source, kind, link, &records)?;
+        Ok(self.evidence.resume_approval_wait(state, order, source, authority)?)
     }
 
     /// Records only a real scope/security/external-impact expansion as a pending permission.
@@ -1672,7 +1724,7 @@ fn latest_approved_authority(
     Ok(ApprovedAuthority { record: approval, plan, authority })
 }
 
-fn pending_permission(
+pub(crate) fn pending_permission(
     records: &[StoredCanonicalSource],
 ) -> ControlBoundaryResult<Option<PendingPermission>> {
     let mut pending = None::<PendingPermission>;
@@ -2459,10 +2511,10 @@ fn formal_owner_source_is_exact(
     {
         return false;
     }
-    const FORMAL_CYCLE_START_MARKER: &str = "작업_시작)";
-    const FORMAL_CYCLE_PLAN_DECISION_MARKER: &str = "작업_계속)";
-    const FORMAL_CYCLE_RECOVERY_MARKER: &str = "작업_복구)";
-    const FORMAL_CYCLE_END_MARKER: &str = "작업_종료)";
+    const FORMAL_CYCLE_START_MARKER: &str = "1작업싸이클 시작)";
+    const FORMAL_CYCLE_PLAN_DECISION_MARKER: &str = "1작업싸이클 계속)";
+    const FORMAL_CYCLE_RECOVERY_MARKER: &str = "1작업싸이클 복구)";
+    const FORMAL_CYCLE_END_MARKER: &str = "1작업싸이클 종료)";
 
     let Some(predecessor) = prefix.last() else { return false };
     let Ok(payload) = serde_json::from_slice::<serde_json::Value>(source.payload()) else {
@@ -2671,6 +2723,7 @@ fn identity_stream_matches(
                             || control.kind() == PersistedControlKind::RuntimeRecovery
                             || control.kind() == PersistedControlKind::VerificationInputReview
                             || control.kind() == PersistedControlKind::DelegatedRestriction
+                            || control.kind() == PersistedControlKind::OperationalFailureReview
                 ) =>
             {
                 is_exact_root_provenance(runtime, &record_authority)

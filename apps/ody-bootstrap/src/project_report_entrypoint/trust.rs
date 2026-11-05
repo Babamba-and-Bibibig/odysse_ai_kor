@@ -42,7 +42,7 @@ pub(super) fn load_scoped_operational_token_usage(
     use ody_report_runtime::{OperationalScopedTokenUsage, OperationalTokenScope};
     let lifecycle = read_single_project_lifecycle(bootstrap_root)?;
     let project_id =
-        lifecycle.state().registered_project_id().ok_or("토큰 조회에 프로젝트 식별 정보가 없습니다")?;
+        lifecycle.state().registered_project_id().ok_or("token query lacks project identity")?;
     let catalog = ProjectCycleCatalogReader::open(bootstrap_root)?;
     let (cycle_id, segment) = match scope {
         OperationalTokenScope::Cycle(id) => (id.as_str(), None),
@@ -75,18 +75,18 @@ pub(super) fn load_scoped_operational_token_usage(
             .filter(|session| session.runtime_session_id() == request.root_session_id())
             .collect::<Vec<_>>();
         let [session] = matching.as_slice() else {
-            return Err("토큰 세션 대응 관계가 모호합니다".into());
+            return Err("ambiguous token session mapping".into());
         };
         if !lifecycle.state().segments().iter().any(|segment| {
             segment.logical_cycle_id() == cycle_id
                 && segment.runtime_session_id() == request.root_session_id()
         }) {
-            return Err("토큰 세션이 연결되지 않았습니다".into());
+            return Err("unbound token session".into());
         }
         sessions.push((
             request.root_session_id().to_owned(),
             NonZeroU64::new(session.project_session_sequence())
-                .ok_or("세션 순번이 올바르지 않습니다")?,
+                .ok_or("invalid session sequence")?,
         ));
     }
     let related_cycles = lifecycle
@@ -150,7 +150,7 @@ pub(super) fn load_scoped_operational_token_usage(
         let (_, sequence) = sessions
             .iter()
             .find(|(id, _)| id == segment.runtime_session_id())
-            .ok_or("구간 세션이 없습니다")?;
+            .ok_or("missing segment session")?;
         return Ok(Some(OperationalScopedTokenUsage::from_segment(
             project_id,
             segment.segment_id(),
@@ -199,9 +199,9 @@ pub(super) fn load_cycle_progress(
     let project_id = lifecycle
         .state()
         .registered_project_id()
-        .ok_or("싸이클 진행에 등록된 프로젝트가 없습니다")?;
+        .ok_or("cycle progress has no registered project")?;
     let sequence = std::num::NonZeroU64::new(cycle.project_cycle_sequence())
-        .ok_or("싸이클 진행 순번이 0입니다")?;
+        .ok_or("cycle progress sequence is zero")?;
     let published = lifecycle
         .stage9_snapshots()
         .iter()
@@ -258,7 +258,7 @@ pub(super) fn load_current_with_pointer_sha256(
         required_cycle_id,
     )? {
         Some(current) => Ok(current),
-        None => Err("검증된 현재 보고서 포인터가 없습니다".into()),
+        None => Err("trusted report current pointer is absent".into()),
     }
 }
 
@@ -383,7 +383,7 @@ fn load_named_publication_trust(
         return Ok(None);
     };
     if matching.next().is_some() {
-        return Err("프로젝트 이력에 Stage 9 게시본 식별 정보가 중복됐습니다".into());
+        return Err("project history contains duplicate Stage 9 publication identities".into());
     }
     let report_close = validate_snapshot_evidence(bootstrap_root, project_root, &snapshot)?;
     let request = historical_publication_open_request(
@@ -392,7 +392,7 @@ fn load_named_publication_trust(
         snapshot.artifact_set(),
     )?;
     if request.publication_id != publication_id {
-        return Err("정식 보고 마감 게시본이 요청한 식별 정보와 다릅니다".into());
+        return Err("canonical report-close publication differs from requested identity".into());
     }
     let published = ContentAddressedProjectReportStore::open_existing_read_only(
         bootstrap_root,
@@ -469,11 +469,11 @@ fn safe_absolute_environment_root(root: &Path) -> Result<PathBuf, TokenLedgerRea
 
 fn read_single_project_lifecycle(bootstrap_root: &Path) -> TrustResult<ProjectHistoryLifecycleV1> {
     let history_path = bootstrap_root.join(".xavi/bootstrap_history.sqlite3");
-    require_plain_file(&history_path, "프로젝트 이력 데이터베이스")?;
+    require_plain_file(&history_path, "project-history database")?;
     let history = ProjectHistoryStoreFactory::new().open_read_only(&history_path)?;
     let project_ids = history.read_project_ids()?;
     let [project_id] = project_ids.as_slice() else {
-        return Err("검증된 보고서에는 프로젝트 이력 식별 정보가 정확히 하나여야 합니다".into());
+        return Err("trusted report requires exactly one project-history identity".into());
     };
     Ok(history.read_lifecycle(project_id)?)
 }
@@ -489,7 +489,7 @@ fn validate_snapshot_evidence(
 
     for input in snapshot.inputs() {
         if input.database().cycle_id().is_empty() {
-            return Err("게시본 입력에 정식 싸이클 식별 정보가 없습니다".into());
+            return Err("publication input has no canonical cycle identity".into());
         }
         verify_anchor(bootstrap_root, input.database().cycle_id(), input.entry_anchor())?;
         verify_anchor(bootstrap_root, input.database().cycle_id(), input.visible_cutoff_anchor())?;
@@ -501,17 +501,17 @@ fn validate_snapshot_evidence(
     )?;
     let report_close = ReportCloseEvidence::decode(report_record.source().payload())?;
     if report_close.cycle_id() != snapshot.triggering_cycle_id() {
-        return Err("정식 보고 마감 싸이클이 프로젝트 이력과 다릅니다".into());
+        return Err("canonical report-close cycle differs from project history".into());
     }
     let binding =
-        report_close.publication().ok_or("검증된 보고 마감에 게시본 연결이 없습니다")?;
+        report_close.publication().ok_or("trusted report close lacks its publication binding")?;
     if binding.publication_id() != snapshot.publication_id()
         || binding.input_snapshot_hash() != snapshot.input_snapshot_hash()
         || binding.artifact_set_hash() != snapshot.artifact_set().aggregate_digest()
         || binding.asset_version() != snapshot.artifact_set().asset_version()
     {
         return Err(
-            "정식 보고 마감 게시본 연결이 프로젝트 이력과 다릅니다".into()
+            "canonical report-close publication binding differs from project history".into()
         );
     }
 
@@ -532,7 +532,7 @@ fn validate_trusted_receipt(
         || published.artifact_sha256() != snapshot.artifact_set().aggregate_digest()
     {
         return Err(
-            "보고 산출물 수신이 정확한 프로젝트 이력 상태와 다릅니다".into()
+            "report artifact receipt differs from its exact project-history snapshot".into()
         );
     }
     verify_report_artifacts(&published, report_close)?;
@@ -546,12 +546,12 @@ fn verify_anchor(
 ) -> TrustResult<ody_application::ports::canonical_evidence_store::StoredCanonicalSource> {
     validate_cycle_component(cycle_id)?;
     let database = bootstrap_root.join(".xavi/cycles").join(cycle_id).join("canonical.sqlite3");
-    require_plain_file(&database, "정식 데이터베이스")?;
+    require_plain_file(&database, "canonical database")?;
     let factory = CanonicalEvidenceStoreFactory::new();
     let snapshot = factory.load_snapshot(&database, cycle_id)?;
     let records = snapshot.records();
     let index = usize::try_from(
-        anchor.cycle_order().checked_sub(1).ok_or("정식 기준점 순번은 0이 아니어야 합니다")?,
+        anchor.cycle_order().checked_sub(1).ok_or("canonical anchor order must be non-zero")?,
     )?;
     let record = records
         .get(index)
@@ -561,7 +561,7 @@ fn verify_anchor(
                 && record.source().envelope_hash() == anchor.envelope_hash()
                 && record.after_state().digest() == anchor.after_state_hash()
         })
-        .ok_or("정식 게시본 기준점이 정확한 순서의 재조회와 다릅니다")?
+        .ok_or("canonical publication anchor differs from exact ordered readback")?
         .clone();
     let order = record.order();
     let prefix = CanonicalPrefixReadService::new(factory.open_read_only(&database)?).read_prefix(
@@ -571,7 +571,7 @@ fn verify_anchor(
     )?;
     if anchor.prefix_digest_version() != 1 || prefix.digest() != anchor.prefix_digest() {
         return Err(
-            "정식 게시본 기준점의 이전 기록 해시가 정확한 동작 바이트와 다릅니다".into()
+            "canonical publication anchor prefix digest differs from exact action bytes".into()
         );
     }
     Ok(record)
@@ -583,10 +583,10 @@ fn verify_report_artifacts(
 ) -> TrustResult<()> {
     if published.layout() == ProjectReportPublicationLayout::DataOnly {
         let [artifact] = report.artifacts() else {
-            return Err("정식 보고 마감 산출물 집합이 보고 데이터 파일 하나가 아닙니다".into());
+            return Err("canonical report-close artifact set is not one report-data file".into());
         };
         let path = published.report_data_path();
-        let path = path.to_str().ok_or("검증된 보고 데이터 경로가 올바른 UTF-8이 아닙니다")?;
+        let path = path.to_str().ok_or("trusted report data path is not valid UTF-8")?;
         let hash = published.report_data_sha256();
         if artifact.kind() != ReportArtifactKind::ReportDataJson
             || artifact.location() != path
@@ -594,7 +594,7 @@ fn verify_report_artifacts(
             || artifact.published_hash() != Some(hash)
             || artifact.readback_hash() != Some(hash)
         {
-            return Err("정식 보고 마감 데이터 산출물이 검증된 바이트와 다릅니다".into());
+            return Err("canonical report-close data artifact differs from trusted bytes".into());
         }
         return Ok(());
     }
@@ -605,21 +605,21 @@ fn verify_report_artifacts(
         (ReportArtifactKind::AppJs, published.script_path(), published.script_sha256()),
     ];
     if report.artifacts().len() != expected.len() {
-        return Err("정식 보고 마감 산출물 집합이 정확한 네 파일 집합이 아닙니다".into());
+        return Err("canonical report-close artifact set is not the exact four-file set".into());
     }
     for (kind, path, hash) in expected {
-        let path = path.to_str().ok_or("검증된 보고서 경로가 올바른 UTF-8이 아닙니다")?;
+        let path = path.to_str().ok_or("trusted report path is not valid UTF-8")?;
         let artifact = report
             .artifacts()
             .iter()
             .find(|artifact| artifact.kind() == kind)
-            .ok_or("정식 보고 마감에 검증된 산출물 하나가 없습니다")?;
+            .ok_or("canonical report-close lacks one trusted artifact")?;
         if artifact.location() != path
             || artifact.built_hash() != hash
             || artifact.published_hash() != Some(hash)
             || artifact.readback_hash() != Some(hash)
         {
-            return Err("정식 보고 마감 산출물이 현재 검증된 바이트와 다릅니다".into());
+            return Err("canonical report-close artifact differs from current trusted bytes".into());
         }
     }
     Ok(())
@@ -630,7 +630,7 @@ fn validate_cycle_component(cycle_id: &str) -> TrustResult<()> {
     if !matches!(components.next(), Some(Component::Normal(value)) if value == cycle_id)
         || components.next().is_some()
     {
-        return Err("정식 싸이클 식별 정보가 안전한 단일 경로 요소가 아닙니다".into());
+        return Err("canonical cycle identity is not one safe path component".into());
     }
     Ok(())
 }
@@ -639,7 +639,7 @@ fn require_plain_file(path: &Path, label: &str) -> TrustResult<()> {
     let metadata = std::fs::symlink_metadata(path)?;
     if metadata.file_type().is_symlink() || !metadata.file_type().is_file() {
         return Err(
-            format!("{label}은 심볼릭 링크가 아닌 일반 파일 하나가 아닙니다: {}", path.display()).into()
+            format!("{label} is not one regular non-symlink file: {}", path.display()).into()
         );
     }
     Ok(())

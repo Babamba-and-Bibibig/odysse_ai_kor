@@ -67,12 +67,12 @@ fn closeout_owner(
         pending[name]
             .as_str()
             .filter(|value| !value.is_empty())
-            .ok_or_else(|| format!("마감 알림에 {name}이 없습니다").into())
+            .ok_or_else(|| format!("closeout notice lacks {name}").into())
     };
     let id = field("id")?;
     let kind = field("kind")?;
     if !matches!(kind, "user" | "failed" | "normal") {
-        return Err("알 수 없는 프로젝트 문서 마감 종류입니다".into());
+        return Err("unknown project closeout kind".into());
     }
     let superseded = read_event(root, &format!("{id}-superseded"))?.is_some();
     let current_head = records

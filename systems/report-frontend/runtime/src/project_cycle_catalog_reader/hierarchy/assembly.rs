@@ -151,7 +151,7 @@ pub(super) fn first_class_sessions(
         let draft = prepared
             .first()
             .map(|item| item.context.draft)
-            .ok_or_else(|| integrity("정식 보고서에 구간이 없습니다"))?;
+            .ok_or_else(|| integrity("first-class report contains no segment"))?;
         Some(projection::AttemptAuthorityIndex::build(
             draft,
             boundary.triggering_cycle_id(),
@@ -178,7 +178,7 @@ pub(super) fn first_class_sessions(
     }
     if !developer_presentations.is_empty() {
         return Err(integrity(
-            "Stage 9 보고 담당이 표시 계층 밖의 개발자 설명을 제공했습니다",
+            "Stage 9 reporter supplied developer presentations outside the visible hierarchy",
         ));
     }
     let mut sessions = Vec::new();
@@ -191,7 +191,7 @@ pub(super) fn first_class_sessions(
                 session.runtime_session_id(),
                 SequenceEvidence::Observed(positive(
                     session.project_session_sequence(),
-                    "프로젝트 세션 순번",
+                    "project session sequence",
                 )?),
                 segments,
             )
@@ -199,7 +199,7 @@ pub(super) fn first_class_sessions(
         );
     }
     if !by_session.is_empty() {
-        return Err(integrity("싸이클 구간이 알 수 없는 정식 세션을 참조합니다"));
+        return Err(integrity("cycle segment refers to an unknown formal session"));
     }
     Ok((sessions, represented))
 }
@@ -215,10 +215,10 @@ pub(super) fn first_class_reporter_attempts(
     let (segments, represented) = first_class_segments(drafts, lifecycle, triggering_cycle_id)?;
     if !represented.contains_key(triggering_cycle_id) {
         return Err(integrity(
-            "Stage 9를 발생시킨 싸이클이 정식 프로젝트 이력 구간이 아닙니다",
+            "triggering Stage 9 cycle is not a first-class project-history segment",
         ));
     }
-    let cutoff_order = positive(canonical_cutoff.cycle_order(), "Stage 9 기준점 순번")?;
+    let cutoff_order = positive(canonical_cutoff.cycle_order(), "Stage 9 cutoff order")?;
     let cutoff_owner_sequence = reporter_cutoff_owner_sequence(
         segments.iter().map(|context| {
             (
@@ -228,7 +228,7 @@ pub(super) fn first_class_reporter_attempts(
         }),
         cutoff_order,
     )
-    .ok_or_else(|| integrity("Stage 9 기준점이 모든 정식 구간 진입보다 앞섭니다"))?;
+    .ok_or_else(|| integrity("Stage 9 cutoff precedes every first-class segment entry"))?;
     let cutoff_owner_segment_id = segments
         .iter()
         .find(|context| {
@@ -236,12 +236,12 @@ pub(super) fn first_class_reporter_attempts(
                 && context.entry.canonical_cycle_order() <= cutoff_order.get()
         })
         .map(|context| context.segment.segment_id())
-        .ok_or_else(|| integrity("Stage 9 기준점 소유 구간을 사용할 수 없습니다"))?;
+        .ok_or_else(|| integrity("Stage 9 cutoff owner segment is unavailable"))?;
     let cutoff_owner_index = state
         .segments()
         .iter()
         .position(|segment| segment.segment_id() == cutoff_owner_segment_id)
-        .ok_or_else(|| integrity("Stage 9 기준점 소유자가 프로젝트 이력에 없습니다"))?;
+        .ok_or_else(|| integrity("Stage 9 cutoff owner is absent from project history"))?;
     let mut prepared = Vec::new();
     for context in segments {
         let scope = reporter_segment_scope(
@@ -281,7 +281,7 @@ pub(super) fn first_class_reporter_attempts(
         let draft = prepared
             .first()
             .map(|item| item.context.draft)
-            .ok_or_else(|| integrity("Stage 9 보고 담당에 표시 가능한 구간이 없습니다"))?;
+            .ok_or_else(|| integrity("Stage 9 reporter contains no visible segment"))?;
         Some(projection::AttemptAuthorityIndex::build(
             draft,
             triggering_cycle_id,
@@ -313,7 +313,7 @@ fn first_class_segments<'a>(
 {
     let state = lifecycle.state();
     if state.segments().len() != state.segment_entry_anchors().len() {
-        return Err(integrity("프로젝트 이력 구간 개수와 진입 기준점 개수가 다릅니다"));
+        return Err(integrity("project-history segment and entry-anchor counts differ"));
     }
     if lifecycle.continuations().len()
         != state
@@ -322,7 +322,7 @@ fn first_class_segments<'a>(
             .filter(|segment| segment.continued_from_segment_id().is_some())
             .count()
     {
-        return Err(integrity("프로젝트 이력 계속 진행 개수와 이어진 구간 개수가 다릅니다"));
+        return Err(integrity("project-history continuation and continued-segment counts differ"));
     }
     let entries = state
         .segment_entry_anchors()
@@ -336,26 +336,26 @@ fn first_class_segments<'a>(
     {
         let draft = drafts.get(segment.logical_cycle_id()).ok_or_else(|| {
             integrity(format!(
-                "프로젝트 이력 싸이클 {:?}에 정식 데이터베이스가 없습니다",
+                "project-history cycle {:?} has no canonical database",
                 segment.logical_cycle_id()
             ))
         })?;
         let entry = entries
             .get(segment.segment_id())
             .copied()
-            .ok_or_else(|| integrity("프로젝트 이력 구간에 진입 기준점이 없습니다"))?;
-        let entry_order = positive(entry.canonical_cycle_order(), "구간 진입 순번")?;
+            .ok_or_else(|| integrity("project-history segment has no entry anchor"))?;
+        let entry_order = positive(entry.canonical_cycle_order(), "segment entry order")?;
         let logical_cycle = state
             .logical_cycles()
             .iter()
             .find(|cycle| cycle.logical_cycle_id() == segment.logical_cycle_id())
-            .ok_or_else(|| integrity("구간이 알 수 없는 논리 싸이클을 참조합니다"))?;
+            .ok_or_else(|| integrity("segment refers to an unknown logical cycle"))?;
         let project_cycle_sequence =
-            positive(logical_cycle.project_cycle_sequence(), "프로젝트 싸이클 순번")?;
+            positive(logical_cycle.project_cycle_sequence(), "project cycle sequence")?;
         if let Some(coverage) = represented.get_mut(segment.logical_cycle_id()) {
             if coverage.project_cycle_sequence() != project_cycle_sequence {
                 return Err(integrity(
-                    "표시된 하나의 논리 싸이클에 충돌하는 프로젝트 싸이클 순번이 있습니다",
+                    "one represented logical cycle has conflicting project cycle sequences",
                 ));
             }
             if entry_order < coverage.first_entry_order() {
@@ -386,7 +386,7 @@ fn build_first_class_segment(
     let logical_cycle = all_cycles
         .iter()
         .find(|cycle| cycle.logical_cycle_id() == segment.logical_cycle_id())
-        .ok_or_else(|| integrity("구간이 알 수 없는 논리 싸이클을 참조합니다"))?;
+        .ok_or_else(|| integrity("segment refers to an unknown logical cycle"))?;
     let (stages, disclosures, overview) = projection::project_range_versioned(
         draft,
         resolved.entry_order,
@@ -402,16 +402,16 @@ fn build_first_class_segment(
         segment.logical_cycle_id(),
         SequenceEvidence::Observed(positive(
             logical_cycle.project_cycle_sequence(),
-            "프로젝트 싸이클 순번",
+            "project cycle sequence",
         )?),
         resolved.report_input,
         SequenceEvidence::Observed(positive(
             segment.session_work_sequence(),
-            "세션 작업 순번",
+            "session work sequence",
         )?),
         SequenceEvidence::Observed(positive(
             segment.cycle_segment_sequence(),
-            "싸이클 구간 순번",
+            "cycle segment sequence",
         )?),
         resolved.entrance,
         resolved.exit,
@@ -437,13 +437,13 @@ fn resolve_first_class_segment(
     canonical_cutoff: &CanonicalAnchorV1,
 ) -> CycleCatalogReadResult<ResolvedFirstClassSegment> {
     if entry.logical_cycle_id() != segment.logical_cycle_id() {
-        return Err(integrity("구간 진입 기준점의 논리 싸이클이 다릅니다"));
+        return Err(integrity("segment entry anchor has a different logical cycle"));
     }
-    let entry_order = positive(entry.canonical_cycle_order(), "구간 진입 순번")?;
+    let entry_order = positive(entry.canonical_cycle_order(), "segment entry order")?;
     let actual_entry = exact_anchor(draft, entry_order)?;
     if actual_entry != stored_anchor(entry)? {
         return Err(integrity(
-            "프로젝트 이력 구간 진입 기준점이 정식 근거와 다릅니다",
+            "project-history segment entry anchor does not match canonical evidence",
         ));
     }
     let incoming = incoming_continuation(all_segments, all_entries, continuations, segment, draft)?;
@@ -458,7 +458,7 @@ fn resolve_first_class_segment(
         (cutoff_order, Some((continuation, next.segment_id())))
     } else if segment.logical_cycle_id() == triggering_cycle_id {
         (
-            positive(canonical_cutoff.cycle_order(), "Stage 9 기준점 순번")?,
+            positive(canonical_cutoff.cycle_order(), "Stage 9 cutoff order")?,
             None,
         )
     } else {
@@ -468,10 +468,10 @@ fn resolve_first_class_segment(
         && next.is_some()
         && canonical_cutoff.cycle_order() <= cutoff_order.get()
     {
-        return Err(integrity("Stage 9 경계가 대체된 싸이클 구간에 속합니다"));
+        return Err(integrity("Stage 9 boundary belongs to a superseded cycle segment"));
     }
     if cutoff_order < entry_order {
-        return Err(integrity("구간 기준점이 진입 기준점보다 앞섭니다"));
+        return Err(integrity("segment cutoff precedes its entry anchor"));
     }
     let cutoff = exact_anchor(draft, cutoff_order)?;
     if segment.logical_cycle_id() == triggering_cycle_id
@@ -479,7 +479,7 @@ fn resolve_first_class_segment(
         && next.is_none()
         && cutoff != *canonical_cutoff
     {
-        return Err(integrity("호출자가 제공한 Stage 9 기준점이 정식 근거와 다릅니다"));
+        return Err(integrity("caller-supplied Stage 9 cutoff does not match canonical evidence"));
     }
     let entrance = segment.continued_from_segment_id().map_or_else(
         || Ok(SegmentEntrance::Origin),
@@ -524,28 +524,28 @@ pub(in super::super) fn incoming_continuation<'a>(
     let Some(source_id) = destination.continued_from_segment_id() else {
         if !matching.is_empty() {
             return Err(integrity(
-                "최초 구간에 예상하지 않은 들어오는 계속 진행 조회 상태가 있습니다",
+                "origin segment unexpectedly has an incoming continuation projection",
             ));
         }
         return Ok(None);
     };
     let [continuation] = matching.as_slice() else {
         return Err(integrity(
-            "이어진 대상 구간에는 정확한 들어오는 계속 진행 하나가 필요합니다",
+            "continued destination segment requires one exact incoming continuation",
         ));
     };
     let source = all_segments
         .iter()
         .find(|candidate| candidate.segment_id() == source_id)
-        .ok_or_else(|| integrity("들어오는 계속 진행 원본 구간을 사용할 수 없습니다"))?;
+        .ok_or_else(|| integrity("incoming continuation source segment is unavailable"))?;
     let entry = entries
         .iter()
         .find(|candidate| candidate.segment_id() == destination.segment_id())
-        .ok_or_else(|| integrity("들어오는 계속 진행 대상 진입을 사용할 수 없습니다"))?;
+        .ok_or_else(|| integrity("incoming continuation destination entry is unavailable"))?;
     let stored_destination = stored_anchor(entry)?;
     let destination_order = positive(
         continuation.destination_entry_anchor().cycle_order(),
-        "들어오는 계속 진행 대상 순번",
+        "incoming continuation destination order",
     )?;
     if continuation.logical_cycle_id() != destination.logical_cycle_id()
         || continuation.logical_cycle_id() != source.logical_cycle_id()
@@ -560,7 +560,7 @@ pub(in super::super) fn incoming_continuation<'a>(
         || exact_anchor(draft, destination_order)? != stored_destination
     {
         return Err(integrity(
-            "들어오는 계속 진행이 대응 구간 및 진입 기준점과 다릅니다",
+            "incoming continuation differs from its reciprocal segment and entry anchor",
         ));
     }
     Ok(Some(*continuation))
@@ -579,13 +579,13 @@ pub(in super::super) fn continuation_cutoff<'a>(
         .collect::<Vec<_>>();
     let [continuation] = matching.as_slice() else {
         return Err(integrity(
-            "이어진 원본 구간에는 정확한 계속 진행 조회 상태 하나가 필요합니다",
+            "continued source segment requires one exact continuation projection",
         ));
     };
     let destination_entry = entries
         .iter()
         .find(|entry| entry.segment_id() == destination.segment_id())
-        .ok_or_else(|| integrity("다음 구간 진입을 사용할 수 없습니다"))?;
+        .ok_or_else(|| integrity("next segment entry is unavailable"))?;
     let stored_destination = stored_anchor(destination_entry)?;
     if continuation.logical_cycle_id() != source.logical_cycle_id()
         || continuation.logical_cycle_id() != destination.logical_cycle_id()
@@ -596,26 +596,26 @@ pub(in super::super) fn continuation_cutoff<'a>(
         || continuation.destination_entry_anchor() != &stored_destination
     {
         return Err(integrity(
-            "이어진 구간 계층이 계속 진행 조회 상태와 다릅니다",
+            "continued segment hierarchy differs from its continuation projection",
         ));
     }
     let source_exit_order = positive(
         continuation.source_exit_anchor().cycle_order(),
-        "계속 진행 원본 종료 순번",
+        "continuation source exit order",
     )?;
     let source_last_order = positive(
         continuation.source_last_anchor().cycle_order(),
-        "계속 진행 원본 마지막 순번",
+        "continuation source last order",
     )?;
     let destination_order = positive(
         continuation.destination_entry_anchor().cycle_order(),
-        "계속 진행 대상 순번",
+        "continuation destination order",
     )?;
     if exact_anchor(draft, source_exit_order)? != *continuation.source_exit_anchor()
         || exact_anchor(draft, source_last_order)? != *continuation.source_last_anchor()
         || exact_anchor(draft, destination_order)? != *continuation.destination_entry_anchor()
     {
-        return Err(integrity("계속 진행 기준점이 정확한 정식 근거와 다릅니다"));
+        return Err(integrity("continuation anchor differs from exact canonical evidence"));
     }
     match continuation.detection_mode() {
         ContinuationDetectionModeV1::DetectedOnNextSession => {
@@ -623,7 +623,7 @@ pub(in super::super) fn continuation_cutoff<'a>(
                 || source_last_order.get().checked_add(1) != Some(destination_order.get())
             {
                 return Err(integrity(
-                    "감지된 계속 진행에 정확한 대상 이전 기록의 끝이 없습니다",
+                    "detected continuation lacks its exact destination-predecessor tail",
                 ));
             }
             Ok((source_last_order, *continuation))
@@ -634,8 +634,8 @@ pub(in super::super) fn continuation_cutoff<'a>(
                 destination_order
                     .get()
                     .checked_sub(1)
-                    .ok_or_else(|| integrity("기존 형식 계속 진행 진입 순번 하한 초과"))?,
-                "기존 형식 계속 진행의 추론된 기준점 순번",
+                    .ok_or_else(|| integrity("legacy continuation entry order underflow"))?,
+                "legacy continuation inferred cutoff order",
             )?,
             *continuation,
         )),
@@ -651,5 +651,5 @@ pub(in super::super) fn stored_anchor(entry: &SegmentEntryAnchorStateV1) -> Cycl
         entry.canonical_prefix_digest_version(),
         entry.canonical_prefix_digest(),
     )
-    .map_err(|error| integrity(format!("저장된 구간 기준점이 올바르지 않습니다: {error}")))
+    .map_err(|error| integrity(format!("stored segment anchor is invalid: {error}")))
 }

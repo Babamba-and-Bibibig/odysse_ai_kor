@@ -21,7 +21,7 @@ impl Executable {
     pub fn check_target(&self) -> Result<(), String> {
         let current = inspect(self.invocation.clone())?;
         if current != *self {
-            return Err(format!("실행 도구가 변경됐습니다: {}", self.invocation.display()));
+            return Err(format!("execution tool changed: {}", self.invocation.display()));
         }
         Ok(())
     }
@@ -30,18 +30,18 @@ impl Executable {
 fn inspect(invocation: PathBuf) -> Result<Executable, String> {
     let target = invocation
         .canonicalize()
-        .map_err(|error| format!("실행파일 {}을 확인할 수 없습니다: {error}", invocation.display(),))?;
+        .map_err(|error| format!("cannot resolve executable {}: {error}", invocation.display(),))?;
     let metadata = fs::metadata(&target)
-        .map_err(|error| format!("실행파일 {}을 검사할 수 없습니다: {error}", invocation.display(),))?;
+        .map_err(|error| format!("cannot inspect executable {}: {error}", invocation.display(),))?;
     if !metadata.is_file() {
-        return Err(format!("실행파일이 일반 파일이 아닙니다: {}", invocation.display()));
+        return Err(format!("executable is not a regular file: {}", invocation.display()));
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
         if metadata.permissions().mode() & 0o111 == 0 {
             return Err(format!(
-                "실행파일에 실행 권한이 없습니다: {}",
+                "executable has no execution permission: {}",
                 invocation.display()
             ));
         }
@@ -57,7 +57,7 @@ pub fn resolve(
     search_path: Option<&OsStr>,
 ) -> Result<Executable, String> {
     if program.is_empty() || program.contains('\0') || !cwd.is_absolute() {
-        return Err("실행파일 조회에는 비어 있지 않은 리터럴 프로그램과 절대 cwd가 필요합니다".into());
+        return Err("executable lookup requires a nonempty literal program and absolute cwd".into());
     }
     let supplied = Path::new(program);
     if supplied.is_absolute() {
@@ -67,7 +67,7 @@ pub fn resolve(
         return inspect(cwd.join(supplied));
     }
     let mut unusable = None;
-    for directory in std::env::split_paths(search_path.expect("명시적 PATH 확인 완료")) {
+    for directory in std::env::split_paths(search_path.expect("checked explicit PATH")) {
         let candidate =
             if directory.is_absolute() { directory } else { cwd.join(directory) }.join(program);
         match inspect(candidate.clone()) {
@@ -82,7 +82,7 @@ pub fn resolve(
         }
     }
     Err(unusable
-        .unwrap_or_else(|| format!("명시적 PATH에서 실행파일 {program:?}을 찾지 못했습니다")))
+        .unwrap_or_else(|| format!("executable {program:?} was not found in the explicit PATH")))
 }
 
 /// Reuse an already resolved invocation when checking the host-selected tool identity.

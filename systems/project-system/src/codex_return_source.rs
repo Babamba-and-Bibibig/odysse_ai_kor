@@ -75,8 +75,8 @@ fn select_original(
     pending: &mut Option<(String, String)>,
 ) -> Result<Option<SelectedCompletion>> {
     let (pre, post) = original_dispatch(request)?;
-    let call = pre.delegated_dispatch().ok_or("원래 생성이 없습니다")?;
-    let result = post.delegated_dispatch_result().ok_or("원래 생성 결과가 없습니다")?;
+    let call = pre.delegated_dispatch().ok_or("missing original spawn")?;
+    let result = post.delegated_dispatch_result().ok_or("missing original spawn result")?;
     let paths = session_paths(request.sessions_root)?;
     let parent_path = unique_session_path(&paths, call.session_id())?;
     let (mut parent_snapshot, parent) = read_parent(&parent_path, &pre, Some(&post))?;
@@ -107,9 +107,9 @@ fn select_original(
         return Ok(None);
     }
     if children.len() != 1 {
-        return Err("원래 선택된 생성 호출에 여러 하위 세션이 일치합니다".into());
+        return Err("multiple child sessions match the original selected spawn".into());
     }
-    let (mut child, meta_raw, meta) = children.pop().ok_or("하위 담당 선택이 없습니다")?;
+    let (mut child, meta_raw, meta) = children.pop().ok_or("missing child selection")?;
     let child_id = required(&meta["payload"], "id")?.to_owned();
     let mut pending_turn = None;
     let Some(completed) = select_child_with_pending(
@@ -161,15 +161,15 @@ pub fn select_retained(
         .split_inclusive(|b| *b == b'\n')
         .map(|raw| {
             if raw.last() != Some(&b'\n') {
-                return Err("보관된 네이티브 기록이 잘렸습니다".into());
+                return Err("retained native record is truncated".into());
             }
             Ok((raw.to_vec(), serde_json::from_slice::<Value>(raw)?))
         })
         .collect::<Result<Vec<_>>>()?
         .into_iter();
-    let (first_raw, mut manifest) = lines.next().ok_or("보관된 네이티브 원문이 비어 있습니다")?;
+    let (first_raw, mut manifest) = lines.next().ok_or("empty retained native source")?;
     let retained_stop = if manifest["hook_event_name"] == "SubagentStop" {
-        manifest = lines.next().ok_or("보관된 Stop에 완료된 네이티브 원문이 없습니다")?.1;
+        manifest = lines.next().ok_or("retained Stop has no completed native source")?.1;
         Some(CodexHookInput::parse(&first_raw)?)
     } else {
         None
@@ -178,7 +178,7 @@ pub fn select_retained(
     if (!stored_arguments && manifest["version"] != "XAVI_CODEX_RETURN_SOURCE_V1")
         || manifest["followup"].is_null() != request.followup_pre.is_none()
     {
-        return Err("보관된 네이티브 선택이 원래 전달 종류와 다릅니다".into());
+        return Err("retained native selection differs from its original dispatch kind".into());
     }
     let stop = retained_stop.as_ref().and_then(CodexHookInput::subagent_stop);
     let actor = stop.as_ref().map(|s| s.observation());
@@ -190,11 +190,11 @@ pub fn select_retained(
     };
     let (pre, post) = original_dispatch(&request)?;
     if actor.as_ref().is_some_and(|a| a.session_id() != pre.runtime_session_id()) {
-        return Err("보관된 Stop의 상위 세션이 다릅니다".into());
+        return Err("retained Stop has another parent session".into());
     }
     let mut selected = lines.collect::<Vec<_>>();
     let followup = if let Some(source) = request.followup_pre {
-        let split = selected.len().checked_sub(4).ok_or("보관된 후속 기록이 없습니다")?;
+        let split = selected.len().checked_sub(4).ok_or("missing retained followup records")?;
         let mut tail = selected.split_off(split).into_iter();
         let pre = CodexHookInput::read_stored(source.payload())?;
         let post =
@@ -202,7 +202,7 @@ pub fn select_retained(
         let parent = select_parent(|| Ok(tail.next()), &pre, post.as_ref(), stored_arguments)?;
         validate_followup_success(&parent)?;
         if tail.next().is_some() {
-            return Err("보관된 후속 기록이 초과했습니다".into());
+            return Err("extra retained followup records".into());
         }
         Some(parent)
     } else {
@@ -210,9 +210,9 @@ pub fn select_retained(
     };
     let mut selected = selected.into_iter();
     let parent = select_parent(|| Ok(selected.next()), &pre, Some(&post), stored_arguments)?;
-    let (_, meta) = selected.next().ok_or("보관된 하위 담당 메타데이터가 없습니다")?;
+    let (_, meta) = selected.next().ok_or("missing retained child metadata")?;
     if !child_matches(&request, &parent, &meta)? {
-        return Err("보관된 하위 담당이 원래 생성과 다릅니다".into());
+        return Err("retained child differs from its original spawn".into());
     }
     let child_id = required(&meta["payload"], "id")?.to_owned();
     let child = select_child(
@@ -220,9 +220,9 @@ pub fn select_retained(
         || Ok(selected.next()),
         followup.as_ref().map(|p| p.call_at.as_str()),
     )?
-    .ok_or("보관된 원문에 완료된 하위 담당 턴이 없습니다")?;
+    .ok_or("retained source has no completed child turn")?;
     if selected.next().is_some() || manifest["has_final"] != child.final_output.is_some() {
-        return Err("보관된 완료 원문의 선택 기록이 변경됐습니다".into());
+        return Err("retained completed source has changed selected records".into());
     }
     let mut completion = completion(&request, child_id, child, evidence.to_vec())?;
     if retained_stop.is_some()
@@ -245,22 +245,22 @@ pub fn select_creation_rejection(
 ) -> Result<Option<(RuntimeNonExecutionProof, Vec<u8>)>> {
     let injection = CompleteDelegatedInjection::decode(injection_source.payload())?;
     let pre = CodexHookInput::read_stored(pre_source.payload())?;
-    let call = pre.delegated_dispatch().ok_or("생성 거부에 원래 생성 Pre가 없습니다")?;
+    let call = pre.delegated_dispatch().ok_or("creation rejection lacks original spawn Pre")?;
     if call.session_id() != injection.expected_runtime_session_id()
         || call.turn_id() != injection.expected_runtime_turn_id()
         || pre
             .tool_activity()
             .is_none_or(|t| t.kind != crate::codex_hook::activity::ToolActivityKind::Spawn)
     {
-        return Err("생성 거부의 원래 전달 권한이 다릅니다".into());
+        return Err("creation rejection has another original dispatch authority".into());
     }
     let (parent, evidence) = if let Some(bytes) = retained {
         let mut lines = bytes.split_inclusive(|b| *b == b'\n');
         let manifest: Value =
-            serde_json::from_slice(lines.next().ok_or("보관된 거부 명세가 없습니다")?)?;
+            serde_json::from_slice(lines.next().ok_or("missing retained rejection manifest")?)?;
         let stored_arguments = manifest["version"] == "XAVI_CODEX_CREATION_REJECTION_V2";
         if !stored_arguments && manifest["version"] != "XAVI_CODEX_CREATION_REJECTION_V1" {
-            return Err("보관된 거부 버전이 올바르지 않습니다".into());
+            return Err("invalid retained rejection version".into());
         }
         let parent = select_parent(
             || {
@@ -268,7 +268,7 @@ pub fn select_creation_rejection(
                     .next()
                     .map(|raw| {
                         if raw.last() != Some(&b'\n') {
-                            return Err("보관된 거부가 잘렸습니다".into());
+                            return Err("truncated retained rejection".into());
                         }
                         Ok((raw.to_vec(), serde_json::from_slice(raw)?))
                     })
@@ -279,7 +279,7 @@ pub fn select_creation_rejection(
             stored_arguments,
         )?;
         if lines.next().is_some() {
-            return Err("보관된 거부 기록이 초과했습니다".into());
+            return Err("extra retained rejection records".into());
         }
         (parent, bytes.to_vec())
     } else {
@@ -321,9 +321,9 @@ fn original_dispatch(
     let injection = CompleteDelegatedInjection::decode(request.injection_source.payload())?;
     let pre = CodexHookInput::read_stored(request.pre.payload())?;
     let post = CodexHookInput::read_stored(request.post.payload())?;
-    let call = pre.delegated_dispatch().ok_or("반환 복구에 실제 생성 Pre가 없습니다")?;
+    let call = pre.delegated_dispatch().ok_or("return recovery lacks actual spawn Pre")?;
     let result =
-        post.delegated_dispatch_result().ok_or("반환 복구에 실제 생성 Post가 없습니다")?;
+        post.delegated_dispatch_result().ok_or("return recovery lacks actual spawn Post")?;
     if call.session_id() != injection.expected_runtime_session_id()
         || call.turn_id() != injection.expected_runtime_turn_id()
         || call.session_id() != result.session_id()
@@ -331,7 +331,7 @@ fn original_dispatch(
         || call.tool_use_id() != result.tool_use_id()
         || call.opaque_tool_input_hash() != result.opaque_tool_input_hash()
     {
-        return Err("네이티브 반환 선택의 원래 Pre/Post가 일치하지 않습니다".into());
+        return Err("native return selection has mismatched original Pre/Post".into());
     }
     Ok((pre, post))
 }
@@ -347,17 +347,17 @@ pub fn started_child_matches_selected_spawn(
 ) -> Result<bool> {
     let pre = CodexHookInput::read_stored(pre_bytes)?;
     let start = CodexHookInput::parse(start_bytes)?;
-    let call = pre.delegated_dispatch().ok_or("선택된 생성 Pre가 없습니다")?;
-    let child = start.subagent_start().ok_or("선택된 하위 담당 Start가 없습니다")?;
+    let call = pre.delegated_dispatch().ok_or("selected spawn Pre is absent")?;
+    let child = start.subagent_start().ok_or("selected child Start is absent")?;
     if let Some(bytes) = post_bytes {
         let post = CodexHookInput::read_stored(bytes)?;
-        let result = post.delegated_dispatch_result().ok_or("선택된 생성 Post가 없습니다")?;
+        let result = post.delegated_dispatch_result().ok_or("selected spawn Post is absent")?;
         if result.session_id() != call.session_id()
             || result.turn_id() != call.turn_id()
             || result.tool_use_id() != call.tool_use_id()
             || result.logical_task_handle() != Some(expected_agent_path)
         {
-            return Err("선택된 생성 Post가 Pre 또는 작업 경로와 다릅니다".into());
+            return Err("selected spawn Post differs from its Pre or task path".into());
         }
     }
     let (Some(parent_path), Some(child_path)) =
@@ -411,7 +411,7 @@ pub fn started_child_matches_selected_spawn(
             || activity["agent_path"] != expected_agent_path
             || !matches!(activity["kind"].as_str(), Some("Started" | "started"))
         {
-            return Err("제공자 생성 활동이 선택된 하위 담당과 충돌합니다".into());
+            return Err("provider spawn activity conflicts with the selected child".into());
         }
         matched = true;
         break;
@@ -451,7 +451,7 @@ fn child_matches(
 ) -> Result<bool> {
     let pre = CodexHookInput::read_stored(request.pre.payload())?;
     let post = CodexHookInput::read_stored(request.post.payload())?;
-    let result = post.delegated_dispatch_result().ok_or("원래 생성 결과가 없습니다")?;
+    let result = post.delegated_dispatch_result().ok_or("missing original spawn result")?;
     let expected_path = result.logical_task_handle().filter(|task| task.starts_with('/'));
     let expected_uuid = request.observed_agent_id.or(result.runtime_agent_candidate());
     let payload = &meta["payload"];
@@ -502,11 +502,11 @@ fn select_child_with_pending(
         let kind = required(&value, "type")?;
         let payload = &value["payload"];
         if kind == "session_meta" {
-            return Err("선택된 식별 정보 뒤에 하위 세션 메타데이터가 반복됐습니다".into());
+            return Err("child session metadata repeated after its selected identity".into());
         }
         if kind == "event_msg" && payload["type"] == "task_started" {
             if active_turn.is_some() && selected_turn {
-                return Err("선택된 하위 담당 턴이 완료 전에 재시작됐습니다".into());
+                return Err("selected child turn restarted before completion".into());
             }
             let turn = required(payload, "turn_id")?;
             let started_at = time_key(timestamp(&value)?)?;
@@ -517,12 +517,12 @@ fn select_child_with_pending(
             selected_turn =
                 follows_call && observed_turn_id.is_none_or(|expected| expected == turn);
             if !selected_turn && followup_at.is_none() {
-                return Err("원래 하위 담당 턴이 관측된 Stop과 다릅니다".into());
+                return Err("original child turn differs from the observed Stop".into());
             }
             active_turn = Some(turn.to_owned());
             if selected_turn {
                 if pending.is_some() {
-                    return Err("선택된 호출 뒤에 여러 하위 담당 턴이 있습니다".into());
+                    return Err("multiple child turns follow the selected call".into());
                 }
                 *pending = Some(turn.to_owned());
                 started_raw = Some(raw);
@@ -532,7 +532,7 @@ fn select_child_with_pending(
         }
         if kind == "event_msg" && payload["type"] == "turn_aborted" {
             if payload.get("turn_id").and_then(Value::as_str) != active_turn.as_deref() {
-                return Err("중단이 다른 하위 담당 턴에 속합니다".into());
+                return Err("interruption belongs to another child turn".into());
             }
             active_turn = None;
             selected_turn = false;
@@ -540,9 +540,9 @@ fn select_child_with_pending(
             continue;
         }
         if kind == "event_msg" && payload["type"] == "task_complete" {
-            let turn = active_turn.as_deref().ok_or("완료에 원래 task_started가 없습니다")?;
+            let turn = active_turn.as_deref().ok_or("completion has no original task_started")?;
             if required(payload, "turn_id")? != turn {
-                return Err("완료가 다른 하위 담당 턴에 속합니다".into());
+                return Err("completion belongs to another child turn".into());
             }
             if !selected_turn {
                 active_turn = None;
@@ -551,17 +551,17 @@ fn select_child_with_pending(
             let completed_at = timestamp(&value)?.to_owned();
             if let Some((_, _, at)) = &last_final {
                 if time_key(at)? > time_key(&completed_at)? {
-                    return Err("완료된 최종 반환의 완료 시각이 일관되지 않습니다".into());
+                    return Err("completed final has an inconsistent completion time".into());
                 }
             }
             return Ok(Some(ChildCompletion {
-                started: started_raw.ok_or("하위 담당 시작 원문이 없습니다")?,
+                started: started_raw.ok_or("missing child start source")?,
                 final_output: last_final,
                 completed: raw,
                 turn_id: turn.to_owned(),
                 completed_at,
                 failure: payload.get("error").filter(|error| !error.is_null())
-                    .map(|error| format!("원래 하위 담당 턴이 실패했습니다: {error}")),
+                    .map(|error| format!("original child turn failed: {error}")),
             }));
         }
         if kind == "response_item" && payload["type"] == "message" && payload["role"] == "assistant"
@@ -573,29 +573,29 @@ fn select_child_with_pending(
                 Some("final" | "final_answer") => {
                     let turn = active_turn
                         .as_deref()
-                        .ok_or("task_started 전에 최종 답변이 나타났습니다")?;
+                        .ok_or("final answer appeared before task_started")?;
                     if payload
                         .pointer("/internal_chat_message_metadata_passthrough/turn_id")
                         .and_then(Value::as_str)
                         .is_some_and(|actual| actual != turn)
                     {
-                        return Err("최종 답변이 다른 하위 담당 턴에 속합니다".into());
+                        return Err("final answer belongs to another child turn".into());
                     }
                     let content = payload
                         .get("content")
                         .and_then(Value::as_array)
-                        .ok_or("최종 반환에 출력 텍스트가 없습니다")?;
+                        .ok_or("final lacks output text")?;
                     let mut exact = Vec::new();
                     for part in content {
                         if part["type"] != "output_text" {
-                            return Err("선택된 최종 내용 유형을 지원하지 않습니다".into());
+                            return Err("unsupported selected final content type".into());
                         }
                         exact.extend_from_slice(required(part, "text")?.as_bytes());
                     }
                     last_final = Some((raw, exact, timestamp(&value)?.to_owned()));
                 }
                 Some("analysis" | "commentary") => {}
-                _ => return Err("선택된 도우미 메시지 단계를 알 수 없습니다".into()),
+                _ => return Err("unknown selected assistant message phase".into()),
             }
             continue;
         }
@@ -613,9 +613,9 @@ fn completion(
 ) -> Result<SelectedCompletion> {
     let injection = CompleteDelegatedInjection::decode(request.injection_source.payload())?;
     let issue = child.failure.clone().or_else(|| match &child.final_output {
-        None => Some("완료된 원래 하위 담당 턴에 최종 답변이 없습니다".to_owned()),
+        None => Some("completed original child turn has no final answer".to_owned()),
         Some((_, payload, _)) if !injection.exact_return_matches_delegated_correlation(payload) => {
-            Some("완료된 원래 하위 담당 턴의 마지막 최종 반환에 주입 상관관계가 없습니다".to_owned())
+            Some("last final of the completed original child turn lacks injection correlation".to_owned())
         }
         _ => None,
     });
@@ -637,7 +637,7 @@ fn completion(
             evidence,
         ));
     }
-    let (_, final_payload, final_at) = child.final_output.ok_or("선택된 최종 반환이 없습니다")?;
+    let (_, final_payload, final_at) = child.final_output.ok_or("missing selected final")?;
     let proof = RuntimeReturnProof {
         injection_id: request.injection_source.record_id().to_owned(),
         injection_hash: request.injection_source.payload_hash(),
@@ -680,7 +680,7 @@ fn validate_followup_success(parent: &ParentSelection) -> Result<()> {
     if !output.is_empty() {
         let result: Value = serde_json::from_str(output)?;
         if result.get("error").is_some_and(|v| !v.is_null()) || result["isError"] == true {
-            return Err("원래 후속 호출이 실패를 보고했습니다".into());
+            return Err("original followup call reported failure".into());
         }
     }
     Ok(())
@@ -703,11 +703,11 @@ fn select_parent(
     post: Option<&CodexHookInput>,
     stored_arguments: bool,
 ) -> Result<ParentSelection> {
-    let expected = pre.tool_activity().ok_or("선택된 호출 Pre가 없습니다")?;
-    let turn = pre.runtime_turn_id().ok_or("선택된 Pre에 상위 턴이 없습니다")?;
-    let (meta_raw, meta) = next()?.ok_or("상위 세션 메타데이터가 없습니다")?;
+    let expected = pre.tool_activity().ok_or("missing selected call Pre")?;
+    let turn = pre.runtime_turn_id().ok_or("selected Pre has no parent turn")?;
+    let (meta_raw, meta) = next()?.ok_or("missing parent session metadata")?;
     if meta["type"] != "session_meta" || meta["payload"]["id"] != pre.runtime_session_id() {
-        return Err("상위 세션 메타데이터가 정식 생성과 다릅니다".into());
+        return Err("parent session metadata does not match canonical spawn".into());
     }
     let mut selected_start = None;
     let mut selected_call = None;
@@ -729,7 +729,7 @@ fn select_parent(
             .and_then(Value::as_str)
             != Some(turn)
         {
-            return Err("선택된 네이티브 생성 호출의 상위 턴이 다릅니다".into());
+            return Err("selected native spawn call has another parent turn".into());
         }
         match payload["type"].as_str() {
             Some("function_call") => {
@@ -740,10 +740,10 @@ fn select_parent(
                     let mut expected_input = expected.input.clone();
                     expected_input
                         .as_object_mut()
-                        .ok_or("저장된 호출 입력이 객체가 아닙니다")?
+                        .ok_or("stored call input is not an object")?
                         .remove("message");
                     if arguments != expected_input {
-                        return Err("저장된 네이티브 인수가 선택된 Pre와 다릅니다".into());
+                        return Err("stored native arguments differ from the selected Pre".into());
                     }
                     Sha256Digest::try_from_slice(&bytes)?
                 } else {
@@ -758,36 +758,36 @@ fn select_parent(
                     || Some(arguments_hash) != pre.original_tool_input_hash()
                     || selected_call.is_some()
                 {
-                    return Err("네이티브 생성이 정확히 선택된 Pre와 다릅니다".into());
+                    return Err("native spawn differs from the exact selected Pre".into());
                 }
                 selected_call = Some((raw, timestamp(&value)?.to_owned()));
             }
             Some("function_call_output") => {
                 let (call, call_at) =
-                    selected_call.ok_or("생성 결과가 원래 호출보다 먼저 나타났습니다")?;
+                    selected_call.ok_or("spawn result preceded its original call")?;
                 let output = required(payload, "output")?;
                 if let Some(post) = post {
                     let canonical: Value = serde_json::from_slice(post.raw())?;
                     if canonical["tool_response"] != Value::String(output.to_owned())
                         && canonical["tool_response"] != serde_json::from_str::<Value>(output)?
                     {
-                        return Err("네이티브 선택 결과가 원래 Post와 다릅니다".into());
+                        return Err("native selected result differs from original Post".into());
                     }
                 }
                 return Ok(ParentSelection {
                     meta: meta_raw,
                     started: selected_start
-                        .ok_or("네이티브 상위 호출에 선택된 task_started가 없습니다")?,
+                        .ok_or("native parent call has no selected task_started")?,
                     call,
                     result: raw,
                     call_at,
                     result_at: timestamp(&value)?.to_owned(),
                 });
             }
-            _ => return Err("선택된 네이티브 호출 기록을 알 수 없습니다".into()),
+            _ => return Err("unknown selected native call record".into()),
         }
     }
-    Err("상위 원문에 원래 선택된 생성 호출·결과가 없습니다".into())
+    Err("original selected spawn call/result is absent from parent source".into())
 }
 
 // Only selected collaboration calls enter this evidence. Public final output is unchanged.
@@ -799,7 +799,7 @@ fn stored_native_record(raw: &[u8]) -> Result<Vec<u8>> {
         let digest = Sha256Digest::of_payload(arguments.to_string().as_bytes());
         arguments
             .as_object_mut()
-            .ok_or("선택된 호출 인수가 객체가 아닙니다")?
+            .ok_or("selected call arguments are not an object")?
             .remove("message");
         payload["arguments"] = Value::String(arguments.to_string());
         // This field belongs to the retained V2 storage format, not the display name.
@@ -852,7 +852,7 @@ fn required<'a>(value: &'a Value, key: &str) -> Result<&'a str> {
     value
         .get(key)
         .and_then(Value::as_str)
-        .ok_or_else(|| format!("선택된 네이티브 기록에 {key}가 없습니다").into())
+        .ok_or_else(|| format!("selected native record lacks {key}").into())
 }
 fn timestamp(value: &Value) -> Result<&str> {
     let value = required(value, "timestamp")?;
@@ -860,14 +860,14 @@ fn timestamp(value: &Value) -> Result<&str> {
     Ok(value)
 }
 fn time_key(value: &str) -> Result<(&str, u32)> {
-    let utc = value.strip_suffix('Z').ok_or("네이티브 시각이 명시적 UTC가 아닙니다")?;
+    let utc = value.strip_suffix('Z').ok_or("native timestamp is not explicit UTC")?;
     let (seconds, fraction) = utc.split_once('.').unwrap_or((utc, ""));
     if seconds.len() != 19
         || !seconds.is_ascii()
         || fraction.len() > 9
         || !fraction.bytes().all(|v| v.is_ascii_digit())
     {
-        return Err("지원하지 않는 네이티브 시각입니다".into());
+        return Err("unsupported native timestamp".into());
     }
     Ok((
         seconds,
@@ -888,14 +888,14 @@ fn unique_session_path(paths: &[PathBuf], id: &str) -> Result<PathBuf> {
     let selected = paths.iter().filter(|path| names_session(path, id)).collect::<Vec<_>>();
     match selected.as_slice() {
         [path] => Ok((*path).clone()),
-        _ => Err("원래 상위 세션 파일이 없거나 모호합니다".into()),
+        _ => Err("original parent session file is missing or ambiguous".into()),
     }
 }
 fn session_paths(root: &Path) -> Result<Vec<PathBuf>> {
     fn visit(path: &Path, depth: usize, paths: &mut Vec<PathBuf>) -> Result<()> {
         let metadata = fs::symlink_metadata(path)?;
         if metadata.file_type().is_symlink() {
-            return Err("세션 탐색 중 심볼릭 링크가 발견됐습니다".into());
+            return Err("session discovery encountered a symlink".into());
         }
         if metadata.is_file() {
             if path.extension().is_some_and(|s| s == "jsonl") {
@@ -924,12 +924,12 @@ impl Snapshot {
     fn open(path: &Path) -> Result<Self> {
         let metadata = fs::symlink_metadata(path)?;
         if metadata.file_type().is_symlink() || !metadata.is_file() {
-            return Err("네이티브 원문이 일반 파일이 아닙니다".into());
+            return Err("native source is not an ordinary file".into());
         }
         let file = File::open(path)?;
         let opened = file.metadata()?;
         if opened.dev() != metadata.dev() || opened.ino() != metadata.ino() {
-            return Err("여는 동안 네이티브 원문이 변경됐습니다".into());
+            return Err("native source changed while opening".into());
         }
         Ok(Self {
             path: path.to_owned(),
@@ -945,7 +945,7 @@ impl Snapshot {
             return Ok(None);
         }
         if raw.last() != Some(&b'\n') {
-            return Err("선택된 네이티브 JSONL 기록이 잘렸습니다".into());
+            return Err("native selected JSONL record is truncated".into());
         }
         let value = serde_json::from_slice(&raw)?;
         self.prefix.extend_from_slice(&raw);
@@ -959,14 +959,14 @@ impl Snapshot {
             || current.ino() != self.ino
             || current.len() < self.prefix.len() as u64
         {
-            return Err("선택된 네이티브 파일 식별 정보가 변경됐습니다".into());
+            return Err("native selected file identity changed".into());
         }
         let file = self.reader.get_mut();
         file.seek(SeekFrom::Start(0))?;
         let mut readback = vec![0; self.prefix.len()];
         file.read_exact(&mut readback)?;
         if readback != self.prefix {
-            return Err("검증 중 선택된 네이티브 이전 기록이 변경됐습니다".into());
+            return Err("native selected prefix changed during verification".into());
         }
         Ok(json!({"path":self.path,"device":self.dev,"inode":self.ino,"bytes":self.prefix.len(),
             "sha256":Sha256Digest::of_payload(&self.prefix).to_string()}))

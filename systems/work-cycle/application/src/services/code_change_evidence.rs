@@ -81,7 +81,7 @@ impl SnapshotFile {
             (Some(text), None, None) => Ok(Some(Cow::Owned(unhex(text)?))),
             (None, Some(text), None) => Ok(Some(Cow::Borrowed(text.as_bytes()))),
             (None, None, Some(text)) => Ok(Some(Cow::Owned(STANDARD.decode(text)?))),
-            _ => Err("스냅샷에 서로 충돌하는 바이트 표현이 있습니다".into()),
+            _ => Err("snapshot contains conflicting byte representations".into()),
         }
     }
 }
@@ -131,7 +131,7 @@ pub fn is_record(record: &StoredCanonicalSource) -> bool {
 
 fn data(record: &StoredCanonicalSource) -> Result<std::rc::Rc<Evidence>> {
     if !is_record(record) {
-        return Err("원본이 프로그램 생성 코드 근거가 아닙니다".into());
+        return Err("source is not program code evidence".into());
     }
     super::delegated_lifecycle_service::DelegatedValidationMemoFrame::decoded_code_evidence(
         record, || decode_data(record),
@@ -141,18 +141,18 @@ fn data(record: &StoredCanonicalSource) -> Result<std::rc::Rc<Evidence>> {
 fn decode_data(record: &StoredCanonicalSource) -> Result<Evidence> {
     let body: Evidence = serde_json::from_slice(record.source().payload())?;
     if body.schema != SCHEMA && body.schema != LEGACY_SCHEMA && body.schema != TRANSITION_SCHEMA {
-        return Err("알 수 없는 코드 근거 스키마입니다".into());
+        return Err("unknown code evidence schema".into());
     }
     let mut paths = BTreeSet::new();
     for file in &body.files {
         if (body.schema == LEGACY_SCHEMA && (file.bytes_utf8.is_some() || file.bytes_base64.is_some()))
             || (body.schema != LEGACY_SCHEMA && file.bytes_hex.is_some())
         {
-            return Err("스냅샷 표현이 해당 스키마와 다릅니다".into());
+            return Err("snapshot representation differs from its schema".into());
         }
         file.decoded_bytes()?;
         if !paths.insert(&file.path) {
-            return Err("포착한 파일이 중복됩니다".into());
+            return Err("duplicate captured file".into());
         }
     }
     Ok(body)
@@ -176,7 +176,7 @@ pub fn before_files(
         }
         for file in &body.files {
             if files.insert(file.path.clone(), file.clone()).is_some() {
-                return Err("최초 before 근거를 두 번 포착했습니다".into());
+                return Err("first-before evidence was captured twice".into());
             }
         }
         sources.push(record.source().record_id().to_owned());
@@ -209,7 +209,7 @@ pub fn append(
             .collect::<Vec<_>>();
         if files.is_empty() {
             return Err(
-                "요청한 모든 파일에 최초 before가 이미 있습니다; 수정 후 seal을 사용하세요"
+                "all requested files already have their first before; use seal after editing"
                     .into(),
             );
         }
@@ -256,9 +256,9 @@ pub fn append(
         .last()
         .map_or(0, |record| record.order().get())
         .checked_add(1)
-        .ok_or("코드 근거 순서 값이 범위를 초과했습니다")?;
+        .ok_or("code evidence order overflow")?;
     let candidate = StoredCanonicalSource::new(
-        std::num::NonZeroU64::new(next_order).ok_or("코드 근거 순서 값이 0입니다")?,
+        std::num::NonZeroU64::new(next_order).ok_or("zero code evidence order")?,
         source.clone(),
         CycleStateFingerprint::of(state),
         CycleStateFingerprint::of(state),
@@ -297,7 +297,7 @@ fn validate_record_uncached(
     let injection_record = prior
         .iter()
         .find(|row| row.source().record_id() == body.injection_record_id)
-        .ok_or("코드 근거의 지시 주입이 없습니다")?;
+        .ok_or("code evidence injection is missing")?;
     let binding = super::delegated_lifecycle_service::DelegatedLifecycleService::executing_code_binding(
         prior, &body.injection_record_id,
     )?;
@@ -320,7 +320,7 @@ fn validate_record_uncached(
                 .chain(body.before_sources.clone())
                 .collect::<Vec<_>>()
     {
-        return Err("코드 근거의 소유자·시도 또는 계보가 다릅니다".into());
+        return Err("code evidence owner, attempt or lineage differs".into());
     }
     let (before, sources) =
         before_files(prior, &body.injection_record_id, &body.binding_record_id)?;
@@ -331,22 +331,22 @@ fn validate_record_uncached(
                 && !body.files.is_empty() =>
         {
             if body.files.iter().any(|file| before.iter().any(|old| old.path == file.path)) {
-                return Err("최초 before는 교체할 수 없습니다".into());
+                return Err("first before cannot be replaced".into());
             }
         }
         "seal" if body.before_sources == sources => {
-            let changes = body.changes.as_ref().ok_or("seal에 계산된 변경 집합이 없습니다")?;
-            let meanings = changes["files"].as_array().ok_or("seal에 파일 목록이 없습니다")?.iter()
+            let changes = body.changes.as_ref().ok_or("seal lacks computed changes")?;
+            let meanings = changes["files"].as_array().ok_or("seal lacks file inventory")?.iter()
                 .map(|file| serde_json::from_value(json!({"path":file["path"],"reason":file["reason"],"language":file["language"]})))
                 .collect::<std::result::Result<Vec<FileMeaning>, _>>()?;
             if *changes
                 != generate_changes(&before, &body.files, &meanings, correction_bases(&injection)?)?
             {
-                return Err("저장된 diff가 정확한 변경 전후 바이트와 다릅니다".into());
+                return Err("stored diff differs from exact before/after bytes".into());
             }
             decode_changes(&injection, changes, reference(record)?)?;
         }
-        _ => return Err("유효하지 않은 코드 근거 이벤트입니다".into()),
+        _ => return Err("invalid code evidence event".into()),
     }
     Ok(())
 }
@@ -365,7 +365,7 @@ pub fn decode_return(
             source,
             injection
                 .stage_code_change_contract_version()
-                .ok_or_else(|| malformed("지시에 코드 계약이 없습니다"))?,
+                .ok_or_else(|| malformed("instruction has no code contract"))?,
         );
     }
     (|| -> Result<_> {
@@ -379,41 +379,41 @@ pub fn decode_return(
         let prefix = format!(
             "{}\n{}\n",
             injection.delegated_return_correlation_line(),
-            injection.stage_code_change_contract_version().ok_or("코드 계약이 없습니다")?.header()
+            injection.stage_code_change_contract_version().ok_or("code contract absent")?.header()
         );
         let text = std::str::from_utf8(payload)?
             .strip_prefix(&prefix)
-            .ok_or("코드 참조의 상관관계 줄 또는 헤더가 다릅니다")?;
+            .ok_or("code reference correlation/header differs")?;
         if !text.ends_with('}') {
-            return Err("코드 참조 뒤에 추가 바이트가 있습니다".into());
+            return Err("code reference has trailing bytes".into());
         }
         let returned: Reference = serde_json::from_str(text)?;
-        if returned.schema != injection.stage_code_change_contract_version().ok_or("코드 계약이 없습니다")?.format_identifier() {
-            return Err("코드 참조 스키마가 다릅니다".into());
+        if returned.schema != injection.stage_code_change_contract_version().ok_or("code contract absent")?.format_identifier() {
+            return Err("code reference schema differs".into());
         }
         let artifact = records
             .iter()
             .find(|record| record.source().record_id() == returned.evidence_record_id)
-            .ok_or("참조한 코드 근거가 없습니다")?;
+            .ok_or("referenced code evidence is missing")?;
         let body = data(artifact)?;
         let actual_return = records
             .iter()
             .find(|record| record.source().record_id() == source.record_id())
-            .ok_or("정식 기록의 접두 범위에 원래 참조 반환이 없습니다")?;
+            .ok_or("original reference return is missing from the canonical prefix")?;
         let expected_parent = if actual_return.source().kind() == CanonicalSourceKind::AgentReturn {
             body.binding_record_id.clone()
         } else {
             use ody_domain::canonical_delegation::followup::DelegatedFollowupEvent;
             let followup = super::delegated_lifecycle_service::followup::decode(actual_return)?
-                .ok_or("코드 참조가 실제 위임 반환이 아닙니다")?;
+                .ok_or("code reference is not an actual delegated return")?;
             if followup.injection_id != body.injection_record_id
                 || followup.attempt_sequence.get() != body.attempt_sequence
                 || followup.source_payload_hash != actual_return.source().payload_hash()
             {
-                return Err("코드 후속 작업이 원래 작업 배정과 다릅니다".into());
+                return Err("code followup differs from its assignment".into());
             }
             let DelegatedFollowupEvent::Returned { pre_id } = followup.event else {
-                return Err("코드 참조가 후속 반환이 아닙니다".into());
+                return Err("code reference is not a followup return".into());
             };
             pre_id
         };
@@ -424,7 +424,7 @@ pub fn decode_return(
             || actual_return.source().related_source_record_ids()
                 != [body.injection_record_id.clone(), expected_parent]
         {
-            return Err("코드 근거 참조가 정확한 반환 계보와 다릅니다".into());
+            return Err("code evidence reference differs from its exact return lineage".into());
         }
         if body.event != "seal"
             || artifact.source().cycle_id() != injection.cycle_id()
@@ -439,7 +439,7 @@ pub fn decode_return(
             || actual_return.source().runtime().runtime_agent_id()
                 != artifact.source().runtime().runtime_agent_id()
         {
-            return Err("코드 참조의 해시, 소유자, 시도 또는 기준점이 다릅니다".into());
+            return Err("code reference hash, owner, attempt or cutoff differs".into());
         }
         let cutoff = actual_return.order().get();
         if records.iter().any(|record| {
@@ -451,9 +451,9 @@ pub fn decode_return(
                         && later.binding_record_id == body.binding_record_id
                 })
         }) {
-            return Err("반환이 뒤의 seal로 대체된 코드 seal을 참조합니다".into());
+            return Err("return references a superseded code seal".into());
         }
-        decode_changes(injection, body.changes.as_ref().ok_or("코드 seal에 변경 집합이 없습니다")?, source)
+        decode_changes(injection, body.changes.as_ref().ok_or("code seal has no changes")?, source)
     })()
     .map_err(|error| malformed(&error.to_string()))
 }
@@ -482,7 +482,7 @@ fn decode_legacy(
                 )
             })
         }
-        _ => Err(malformed("코드 근거는 Stage 5/7로 제한됩니다")),
+        _ => Err(malformed("code evidence is restricted to Stage 5/7")),
     }
 }
 
@@ -512,7 +512,7 @@ pub fn short_return(
     hash: Sha256Digest,
 ) -> Result<String> {
     let version = injection.stage_code_change_contract_version()
-        .filter(|version| version.is_stored_reference()).ok_or("코드 참조에는 저장된 근거 계약이 필요합니다")?;
+        .filter(|version| version.is_stored_reference()).ok_or("code reference requires a stored-evidence contract")?;
     Ok(format!(
         "{}\n{}\n{}",
         injection.delegated_return_correlation_line(),
@@ -524,7 +524,7 @@ pub fn short_return(
 /// Selective read for root/review: metadata by default, one file's hunks on explicit selection.
 pub fn read(record: &StoredCanonicalSource, path: Option<&str>) -> Result<Value> {
     let body = data(record)?;
-    let changes = body.changes.as_ref().ok_or("capture에는 완료된 diff가 없습니다")?;
+    let changes = body.changes.as_ref().ok_or("capture has no completed diff")?;
     read_changes(record, changes, path)
 }
 
@@ -533,10 +533,10 @@ pub fn read(record: &StoredCanonicalSource, path: Option<&str>) -> Result<Value>
 pub fn inspect(record: &StoredCanonicalSource, path: Option<&str>) -> Result<Value> {
     let body = data(record)?;
     if body.event != "capture" {
-        return read_changes(record, body.changes.as_ref().ok_or("코드 근거에 완료된 diff가 없습니다")?, path);
+        return read_changes(record, body.changes.as_ref().ok_or("code evidence has no completed diff")?, path);
     }
     if body.changes.is_some() {
-        return Err("캡처에는 완료된 변경을 포함할 수 없습니다".into());
+        return Err("capture cannot contain completed changes".into());
     }
     let mut files = Vec::new();
     for file in &body.files {
@@ -549,7 +549,7 @@ pub fn inspect(record: &StoredCanonicalSource, path: Option<&str>) -> Result<Val
             "sha256":bytes.as_deref().map(|bytes| Sha256Digest::of_payload(bytes).to_string())}));
     }
     if path.is_some() && files.is_empty() {
-        return Err("이 캡처에 해당 경로가 없습니다".into());
+        return Err("path is not in this capture".into());
     }
     Ok(json!({
         "reference":{"record_id":record.source().record_id(),"sha256":record.source().payload_hash().to_string()},
@@ -563,15 +563,15 @@ fn read_changes(record: &StoredCanonicalSource, changes: &Value, path: Option<&s
     if let Some(path) = path {
         return changes["files"]
             .as_array()
-            .ok_or("파일 목록이 없습니다")?
+            .ok_or("missing inventory")?
             .iter()
             .find(|file| file["path"] == path)
             .cloned()
-            .ok_or_else(|| "이 근거에 해당 경로가 없습니다".into());
+            .ok_or_else(|| "path is not in this evidence".into());
     }
     let mut summary = changes.clone();
-    for file in summary["files"].as_array_mut().ok_or("파일 목록이 없습니다")? {
-        file.as_object_mut().ok_or("파일이 올바르지 않습니다")?.remove("hunks");
+    for file in summary["files"].as_array_mut().ok_or("missing inventory")? {
+        file.as_object_mut().ok_or("invalid file")?.remove("hunks");
     }
     Ok(
         json!({"reference": {"record_id":record.source().record_id(),"sha256":record.source().payload_hash().to_string()},"changes":summary}),
@@ -606,7 +606,7 @@ pub fn generate_changes(
         let mut map = BTreeMap::new();
         for file in files {
             if map.insert(file.path.clone(), file.decoded_bytes()?).is_some() {
-                return Err("snapshot 경로가 중복됩니다".into());
+                return Err("duplicate snapshot path".into());
             }
         }
         Ok(map)
@@ -614,7 +614,7 @@ pub fn generate_changes(
     let before = index(before)?;
     let after = index(after)?;
     if before.keys().ne(after.keys()) {
-        return Err("seal 경로가 포착한 최초 before 파일 목록과 다릅니다".into());
+        return Err("seal paths differ from captured first-before inventory".into());
     }
     let mut meaning_map = BTreeMap::new();
     for meaning in meanings {
@@ -622,7 +622,7 @@ pub fn generate_changes(
             || meaning.reason.contains('\0')
             || meaning_map.insert(meaning.path.clone(), meaning).is_some()
         {
-            return Err("파일별 변경 설명이 누락되거나 중복됩니다".into());
+            return Err("missing/duplicate file meaning".into());
         }
     }
     let mut files = Vec::new();
@@ -631,7 +631,7 @@ pub fn generate_changes(
         if &old == new {
             continue;
         }
-        let meaning = meaning_map.remove(&path).ok_or("포착한 변경 파일에 변경 이유가 없습니다")?;
+        let meaning = meaning_map.remove(&path).ok_or("changed captured file lacks a reason")?;
         let (hunks, unavailable) =
             diff(old.as_deref().unwrap_or_default(), new.as_deref().unwrap_or_default());
         files.push(json!({"path":path,"change_kind":if old.is_none() {"added"} else if new.is_none() {"deleted"} else {"modified"},
@@ -641,7 +641,7 @@ pub fn generate_changes(
             "hunks":hunks,"diff_unavailable_reason":unavailable}));
     }
     if !meaning_map.is_empty() {
-        return Err("변경 설명이 포착하지 않았거나 변경되지 않은 파일을 가리킵니다".into());
+        return Err("meaning names an uncaptured or unchanged file".into());
     }
     Ok(
         json!({"schema":if bases.as_array().is_some_and(|items| items.iter().any(|b| b["kind"] == "transition-finding")) { "xavi.stage-code-change-set.v3" } else { "xavi.stage-code-change-set.v2" },"outcome":if files.is_empty() {"no-change"} else {"changed"},
@@ -652,12 +652,12 @@ pub fn generate_changes(
 fn diff(old: &[u8], new: &[u8]) -> (Vec<Value>, Value) {
     let limited = |code, detail| (Vec::new(), json!({"code":code,"detail":detail}));
     let (Ok(old), Ok(new)) = (std::str::from_utf8(old), std::str::from_utf8(new)) else {
-        return limited("binary-change", "UTF-8이 아닌 바이트는 정식 근거에 보존됩니다.");
+        return limited("binary-change", "Non-UTF-8 bytes are retained in canonical evidence.");
     };
     if old.contains('\0') || new.contains('\0') {
         return limited(
             "binary-change",
-            "NUL을 포함한 바이트는 정식 근거에 보존됩니다.",
+            "NUL-containing bytes are retained in canonical evidence.",
         );
     }
     let text = |line: &str| {
@@ -672,7 +672,7 @@ fn diff(old: &[u8], new: &[u8]) -> (Vec<Value>, Value) {
     if old.iter().chain(&new).any(|line| text(line).contains('\r')) {
         return limited(
             "unrepresentable-lines",
-            "줄 내부의 캐리지 리턴은 줄 단위 계약으로 표현할 수 없습니다; 정확한 바이트는 보존됩니다.",
+            "Embedded carriage returns cannot be represented by the line contract; exact bytes are retained.",
         );
     }
     let mut ranges = Vec::new();
@@ -680,7 +680,7 @@ fn diff(old: &[u8], new: &[u8]) -> (Vec<Value>, Value) {
     if ranges.is_empty() {
         return limited(
             "unrepresentable-lines",
-            "빈 파일이 추가되거나 삭제되어 논리적인 줄이 없습니다. 정확한 존재 여부와 해시는 보존됩니다.",
+            "An empty file was added or deleted; there are no logical lines. Exact presence and hashes are retained.",
         );
     }
     let hunks = ranges.into_iter().map(|(a,b,c,d)| {
@@ -770,7 +770,7 @@ fn unhex(text: &str) -> Result<Vec<u8>> {
     if text.len() % 2 != 0
         || !text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     {
-        return Err("snapshot 바이트가 정규 형식이 아닙니다".into());
+        return Err("noncanonical snapshot bytes".into());
     }
     Ok((0..text.len())
         .step_by(2)

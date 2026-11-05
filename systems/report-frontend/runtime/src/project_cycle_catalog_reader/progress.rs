@@ -63,7 +63,7 @@ impl ProjectCycleCatalogReader {
                 }).collect();
             json!({ "stage": number, "attempts": attempts })
         }).collect::<Vec<_>>();
-        let head = snapshot.records().last().ok_or_else(|| integrity("빈 진행 상태"))?;
+        let head = snapshot.records().last().ok_or_else(|| integrity("empty progress snapshot"))?;
         serde_json::to_vec(&json!({
             "schema": "xavi-operational-cycle-progress-v1",
             "project_id": project_id,
@@ -79,7 +79,7 @@ impl ProjectCycleCatalogReader {
             },
             "stages": stages,
             "observed_timing": snapshot.observed_timing(),
-        })).map_err(|error| integrity(format!("싸이클 진행 인코딩 실패: {error}")))
+        })).map_err(|error| integrity(format!("cycle progress encoding failed: {error}")))
     }
 }
 

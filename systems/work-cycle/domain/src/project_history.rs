@@ -804,14 +804,14 @@ pub enum ProjectHistoryError {
 impl fmt::Display for ProjectHistoryError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Blank(field) => write!(formatter, "{field}는 비어 있을 수 없습니다"),
-            Self::Nul(field) => write!(formatter, "{field}에 NUL이 포함될 수 없습니다"),
-            Self::InvalidEncoding => formatter.write_str("프로젝트 이력 인코딩이 올바르지 않습니다"),
+            Self::Blank(field) => write!(formatter, "{field} must not be blank"),
+            Self::Nul(field) => write!(formatter, "{field} must not contain NUL"),
+            Self::InvalidEncoding => formatter.write_str("invalid project-history encoding"),
             Self::ZeroSequenceOrVersion => {
-                formatter.write_str("프로젝트 이력 순번 또는 버전이 올바르지 않습니다")
+                formatter.write_str("invalid project-history sequence or version")
             }
-            Self::InvalidState => formatter.write_str("프로젝트 이력 상태가 올바르지 않습니다"),
-            Self::IllegalTransition => formatter.write_str("허용되지 않는 프로젝트 이력 전이입니다"),
+            Self::InvalidState => formatter.write_str("invalid project-history state"),
+            Self::IllegalTransition => formatter.write_str("illegal project-history transition"),
         }
     }
 }
@@ -1105,11 +1105,11 @@ fn encode_fields(fields: &[&[u8]]) -> Vec<u8> {
     let capacity = fields.iter().map(|field| field.len() + 10).sum();
     let mut output = Vec::with_capacity(capacity);
     for (index, field) in fields.iter().enumerate() {
-        let tag = u16::try_from(index + 1).expect("프로젝트 이력 필드 태그는 u16 범위여야 합니다");
+        let tag = u16::try_from(index + 1).expect("project-history field tag must fit u16");
         output.extend_from_slice(&tag.to_be_bytes());
         output.extend_from_slice(
             &u64::try_from(field.len())
-                .expect("프로젝트 이력 필드 길이는 u64 범위여야 합니다")
+                .expect("project-history field length must fit u64")
                 .to_be_bytes(),
         );
         output.extend_from_slice(field);
@@ -1125,7 +1125,7 @@ fn encode_optional_text(value: Option<&str>) -> Vec<u8> {
             output.push(1);
             output.extend_from_slice(
                 &u64::try_from(value.len())
-                    .expect("프로젝트 이력 선택 항목 길이는 u64 범위여야 합니다")
+                    .expect("project-history optional length must fit u64")
                     .to_be_bytes(),
             );
             output.extend_from_slice(value.as_bytes());
@@ -1160,12 +1160,12 @@ fn encode_list(items: impl Iterator<Item = Vec<u8>>) -> Vec<u8> {
     let items: Vec<Vec<u8>> = items.collect();
     let mut output = Vec::new();
     output.extend_from_slice(
-        &u64::try_from(items.len()).expect("프로젝트 이력 목록 개수는 u64 범위여야 합니다").to_be_bytes(),
+        &u64::try_from(items.len()).expect("project-history list count must fit u64").to_be_bytes(),
     );
     for item in items {
         output.extend_from_slice(
             &u64::try_from(item.len())
-                .expect("프로젝트 이력 목록 항목 길이는 u64 범위여야 합니다")
+                .expect("project-history list item length must fit u64")
                 .to_be_bytes(),
         );
         output.extend_from_slice(&item);

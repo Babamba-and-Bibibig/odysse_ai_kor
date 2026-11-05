@@ -16,9 +16,9 @@
   const segmentSuccessorKinds = new Set(["same-stage-restart", "next-stage", "correction-route", "same-attempt-continuation"]);
   const checkLabels = { pass: "PASS", fail: "FAIL", unrun: "UNRUN" };
   const matrixOutcomeLabels = { ...checkLabels, "required-set-satisfied": "적용 검사 충족 · 제외 항목 미검증" };
-  const severityLabels = { blocker: "진행 차단", high: "높음", medium: "보통", low: "낮음" };
-  const lineKindLabels = { context: "문맥", addition: "추가", deletion: "삭제" };
-  const evidenceLabels = { observed: "관측됨", unavailable: "제공 불가", missing: "누락", "not-observed": "관측되지 않음", "not-provider-attested": "제공자 증명 없음", "not-applicable": "해당 없음", unknown: "알 수 없음" };
+  const severityLabels = { blocker: "BLOCKER", high: "HIGH", medium: "MEDIUM", low: "LOW" };
+  const lineKindLabels = { context: "CONTEXT", addition: "ADD", deletion: "DELETE" };
+  const evidenceLabels = { observed: "Observed", unavailable: "Unavailable", missing: "Missing", "not-observed": "Not observed", "not-provider-attested": "Not provider-attested", "not-applicable": "Not applicable", unknown: "Unknown" };
   let state = null;
   const internalDisplayValues = new Set();
   let orderedInternalDisplayValues = [];
@@ -66,7 +66,7 @@
     return value !== null && typeof value === "object" && !Array.isArray(value);
   }
 
-  function text(value, fallback = "이 스냅샷에 기록 없음") {
+  function text(value, fallback = "이 snapshot에 기록 없음") {
     return typeof value === "string" && value.length > 0 ? value : fallback;
   }
 
@@ -100,12 +100,12 @@
       window.location.pathname,
     );
     if (!named) return "/report.json";
-    if (!publicationId.test(named[1])) throw new Error("게시 식별자가 올바르지 않습니다.");
+    if (!publicationId.test(named[1])) throw new Error("publication 식별자가 올바르지 않습니다.");
     return `/publications/${encodeURIComponent(named[1])}/report.json`;
   }
 
   function stageTitle(number) {
-    return `단계 ${number} — ${stageNames[number] || "기록"}`;
+    return `Stage ${number} — ${stageNames[number] || "기록"}`;
   }
 
   function sequenceNumber(value) {
@@ -394,7 +394,8 @@
   }
 
   function advancesDecision(number, decision) {
-    if (!isRecord(decision) || decision.kind !== acceptedKinds[number] || !isRecord(decision.next)) {
+    if (!isRecord(decision) || (decision.kind !== acceptedKinds[number]
+      && !(number === 8 && decision.kind === "accepted-incomplete-for-report")) || !isRecord(decision.next)) {
       return false;
     }
     if (number === 8) return decision.next.kind === "enter" && decision.next.stage === 9;
@@ -435,7 +436,7 @@
       } else {
         logicalAttempt.mode = "legacy-collision";
         const recoverable = preC15Attempt && logicalAttempt.fragments.length > 1 && logicalAttempt.issues.length === 0;
-        recordIntegrity(index, "레거시 조각의 권위 기록을 확인할 수 없습니다.", logicalAttempt, !recoverable);
+        recordIntegrity(index, "legacy fragment authority unavailable", logicalAttempt, !recoverable);
       }
       return;
     }
@@ -848,7 +849,7 @@
       }
     }
     for (const [ordinal, group] of requiredArray(data, "unsequenced_legacy", "unsequenced_legacy", index).entries()) {
-      const provenance = text(group && group.label, `레거시 그룹 ${ordinal + 1}`);
+      const provenance = text(group && group.label, `Legacy group ${ordinal + 1}`);
       for (const segment of requiredArray(group, "segments", `unsequenced_legacy[${ordinal}].segments`, index)) {
         collect(segment, provenance, null);
       }
@@ -1743,7 +1744,7 @@
       add(section, "p", "summary-unavailable", "이 작업의 검증 결과가 기록되어 있지 않습니다.");
       return;
     }
-    const outcome = matrixOutcomeLabels[matrix.outcome] || `확인 불가 (${text(matrix.outcome)})`;
+    const outcome = matrixOutcomeLabels[matrix.outcome] || `UNKNOWN (${text(matrix.outcome)})`;
     renderFacts(section, "facts", [["이번 시도의 결과", outcome], ["검사 묶음 수", values(matrix.rows).length]]);
     if (isRecord(matrix.execution_summary)) {
       const summary = matrix.execution_summary;
@@ -2255,7 +2256,7 @@
     grid.append(renderSidebar(index, state));
     const content = add(grid, "div", "report-content-column");
     const header = add(content, "header", "report-header");
-    add(header, "p", "report-kicker", "Ody Stage 9 프로젝트 보고서");
+    add(header, "p", "report-kicker", "Ody Stage 9 project report");
     add(header, "h1", null, "프로젝트 개발 보고서");
     add(header, "p", "report-summary", "작업싸이클 결과와 Project 전체 흐름");
     state.routeView = add(content, "div", "route-view");
