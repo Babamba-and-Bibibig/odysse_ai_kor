@@ -19,6 +19,7 @@ struct CloseoutOwner {
     turn: String,
     superseded: bool,
     current_head: bool,
+    head_change: Option<String>,
 }
 
 impl CloseoutOwner {
@@ -67,17 +68,21 @@ fn closeout_owner(
         pending[name]
             .as_str()
             .filter(|value| !value.is_empty())
-            .ok_or_else(|| format!("closeout notice lacks {name}").into())
+            .ok_or_else(|| format!("마감 안내에 {name}이 없습니다").into())
     };
     let id = field("id")?;
     let kind = field("kind")?;
     if !matches!(kind, "user" | "failed" | "normal") {
-        return Err("unknown project closeout kind".into());
+        return Err("알 수 없는 프로젝트 마감 유형입니다".into());
     }
     let superseded = read_event(root, &format!("{id}-superseded"))?.is_some();
     let current_head = records
         .last()
         .is_some_and(|last| pending["head"] == last.source().envelope_hash().to_string());
+    let head_change = records.last().filter(|_| !current_head).map(|last| format!(
+        "검토 기준 head {} → 현재 기록 {} / head {}",
+        pending["head"], last.source().record_id(), last.source().envelope_hash(),
+    ));
     Ok(Some(CloseoutOwner {
         id: id.to_owned(),
         kind: kind.to_owned(),
@@ -85,6 +90,7 @@ fn closeout_owner(
         turn: field("turn")?.to_owned(),
         superseded,
         current_head,
+        head_change,
     }))
 }
 
@@ -133,7 +139,7 @@ pub(in crate::codex_hook_entrypoint) fn closeout_notice(
     } else if !unavailable.is_empty() {
         format!("종료 문서 마감 미완료 · {}", unavailable.join("; "))
     } else if !current_head {
-        "종료 문서 재검토 필요 · 이후 작업 기록 또는 소유자가 변경됨".to_owned()
+        format!("종료 문서 재검토 필요 · {}", owner.head_change.as_deref().unwrap_or("현재 canonical head 확인 필요"))
     } else if complete && kind == "normal" {
         "종료 문서 마감 완료 · 정식 FinalClose 실행 대기".to_owned()
     } else if complete {
@@ -141,7 +147,7 @@ pub(in crate::codex_hook_entrypoint) fn closeout_notice(
     } else {
         "종료 문서 마감 중 · 현재 파일의 검토·완료 확인 필요".to_owned()
     };
-    let label = format!("제품 작업 중단됨 / {detail}");
+    let label = format!("작업싸이클 미종료 / 제품 작업 중단됨 / {detail}");
     Ok(Some(CloseoutNotice {
         label,
         kind: kind.to_owned(),

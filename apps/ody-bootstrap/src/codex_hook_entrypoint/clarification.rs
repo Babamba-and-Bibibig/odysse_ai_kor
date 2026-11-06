@@ -11,7 +11,7 @@ use super::*;
 fn candidate_path(database: &Path) -> EntryResult<PathBuf> {
     Ok(database
         .parent()
-        .ok_or("clarification database has no parent")?
+        .ok_or("명확화 데이터베이스에 상위 디렉터리가 없습니다")?
         .join("clarification-candidate.json"))
 }
 
@@ -21,7 +21,7 @@ fn current_wait(
 ) -> EntryResult<(NextOperationContract, String, String)> {
     let contract = NextOperationService::project_snapshot(cycle_id, &ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(database, cycle_id)?)?;
     if contract.operation() != Some(NextOperation::ResumeClarification) {
-        return Err("answer selection requires the current UserClarification wait".into());
+        return Err("답변 선택에는 현재 UserClarification 대기 상태가 필요합니다".into());
     }
     let records = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(database, cycle_id)?.into_records();
     let boundary = resolve_settled_control_suffix(&records)?;
@@ -29,14 +29,14 @@ fn current_wait(
     if head.order().get() != contract.snapshot_head_order()
         || head.source().envelope_hash().to_string() != contract.snapshot_head_hash().to_string()
     {
-        return Err("clarification snapshot changed while observing its question".into());
+        return Err("질문을 관측하는 동안 명확화 스냅샷이 변경됐습니다".into());
     }
     let wait = boundary.semantic_subject();
     let Some(PersistedCycleAction::Judgment(action)) = wait.action() else {
-        return Err("clarification wait has no judgment".into());
+        return Err("명확화 대기에 판단이 없습니다".into());
     };
     if action.kind() != JudgmentKind::ClarificationRequired {
-        return Err("clarification wait has a different semantic subject".into());
+        return Err("명확화 대기의 의미상 대상이 다릅니다".into());
     }
     Ok((contract, wait.source().record_id().to_owned(), action.rationale().to_owned()))
 }
@@ -78,8 +78,8 @@ pub(super) fn observe(
     let next = render_next_operation(
         &contract,
         RenderContext {
-            executable: path_text(&executable, "installed executable")?,
-            database: path_text(context.database_path(), "canonical database")?,
+            executable: path_text(&executable, "설치된 실행 파일")?,
+            database: path_text(context.database_path(), "canonical 데이터베이스")?,
             repository_root: Some(root.bootstrap_root),
         },
     )?;
@@ -103,7 +103,7 @@ pub(crate) fn selected_source(
     record_id: &str,
     candidate_sha256: &str,
 ) -> EntryResult<CanonicalSourceEnvelope> {
-    require_lower_hex_sha256(candidate_sha256, "clarification candidate digest")?;
+    require_lower_hex_sha256(candidate_sha256, "명확화 답변 후보 다이제스트")?;
     let records = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(database, cycle_id)?.into_records();
     if let Some((position, record)) =
         records.iter().enumerate().find(|(_, record)| record.source().record_id() == record_id)
@@ -112,7 +112,7 @@ pub(crate) fn selected_source(
             || !stored_source_is_formal_turn(&records, position)
             || record.source().payload_hash().to_string() != candidate_sha256
         {
-            return Err("clarification replay differs from the stored selected answer".into());
+            return Err("명확화 재전달이 저장된 선택 답변과 다릅니다".into());
         }
         return Ok(record.source().clone());
     }
@@ -126,23 +126,23 @@ pub(crate) fn selected_source(
             != Some(contract.snapshot_head_hash().to_string().as_str())
         || candidate["wait_record_id"] != wait_id
     {
-        return Err("clarification candidate differs from the current cycle, head or wait".into());
+        return Err("명확화 답변 후보가 현재 작업싸이클, head 또는 대기 상태와 다릅니다".into());
     }
-    let raw = candidate["raw"].as_str().ok_or("clarification candidate has no provider bytes")?;
+    let raw = candidate["raw"].as_str().ok_or("명확화 답변 후보에 제공자 원본 바이트가 없습니다")?;
     if Sha256Digest::of_payload(raw.as_bytes()).to_string() != candidate_sha256 {
-        return Err("clarification candidate was replaced by a different user input".into());
+        return Err("명확화 답변 후보가 다른 사용자 입력으로 교체됐습니다".into());
     }
     let input = CodexHookInput::parse(raw.as_bytes())?;
-    let prompt = input.user_prompt().ok_or("clarification candidate is not UserPromptSubmit")?;
+    let prompt = input.user_prompt().ok_or("명확화 답변 후보가 UserPromptSubmit이 아닙니다")?;
     if prompt.prompt().trim().is_empty()
         || user_prompt_intent(prompt.prompt()) != UserPromptIntent::Casual
     {
         return Err(
-            "clarification candidate is blank or belongs to a formal marker boundary".into()
+            "명확화 답변 후보가 비어 있거나 정식 입력 마커 경계에 속합니다".into()
         );
     }
     let CycleStateView::Waiting { resume_at, .. } = contract.current_state() else {
-        return Err("clarification candidate has no waiting stage".into());
+        return Err("명확화 답변 후보에 대기 중인 단계가 없습니다".into());
     };
     Ok(CanonicalSourceEnvelope::new(
         CanonicalSourceInput {
@@ -154,7 +154,7 @@ pub(crate) fn selected_source(
             kind: CanonicalSourceKind::UserBoundary,
             captured_at: candidate["captured_at"]
                 .as_str()
-                .ok_or("clarification observation has no timestamp")?
+                .ok_or("명확화 관측에 타임스탬프가 없습니다")?
                 .to_owned(),
             runtime: RuntimeProvenance::new(
                 ProvenanceRef::known("runtime_session_ref", prompt.session_id())?,
@@ -193,7 +193,7 @@ pub(super) fn validate_operation_turn(
         || source.runtime().runtime_session_ref().value() != Some(session_id)
         || source.runtime().runtime_turn_ref().value() != Some(turn_id)
     {
-        return Err("clarification selection differs from the observed current root turn".into());
+        return Err("명확화 답변 선택이 관측된 현재 root turn과 다릅니다".into());
     }
     let recovered = control.recover(root.cycle_id, &authority)?;
     if recovered.recovery_integrity() != RecoveryIntegrity::Exact
@@ -202,7 +202,7 @@ pub(super) fn validate_operation_turn(
             CompactContinuity::NotRequired | CompactContinuity::Matched
         )
     {
-        return Err("clarification selection requires exact root recovery continuity".into());
+        return Err("명확화 답변 선택에는 정확한 root 복구 연속성이 필요합니다".into());
     }
     let records = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(context.database_path(), root.cycle_id)?.into_records();
     if records.iter().any(|record| record.source().record_id() == source.record_id()) {

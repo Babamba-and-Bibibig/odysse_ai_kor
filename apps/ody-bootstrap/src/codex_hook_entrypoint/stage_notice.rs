@@ -59,7 +59,7 @@ pub(super) fn current_in_phase(args: &[String], reads: &mut HookReadPhase) -> En
             let snapshot = context.snapshot();
             return for_cycle(&RootContext {
                 bootstrap_root: path_text(root.as_path(), "BootstrapRoot")?,
-                project_root: context.project_root().ok_or("notice lacks ProjectRoot")?,
+                project_root: context.project_root().ok_or("안내에 ProjectRoot가 없습니다")?,
                 cycle_id: context.cycle_id(), logical_id: context.root_logical_agent_id(),
             }, snapshot.records(), snapshot.state());
         }
@@ -107,6 +107,10 @@ pub(super) fn with_label(notice: &str, label: &str) -> String {
     format!("{notice}\n현재 단계: {label}")
 }
 
+pub(super) fn unavailable_label() -> &'static str {
+    "Stage 확인 불가"
+}
+
 pub(super) fn current_stage(state: CycleState) -> Option<CanonicalStage> {
     state.attempt().map(|attempt| match state.view() {
         CycleStateView::Waiting {
@@ -135,7 +139,7 @@ pub(super) fn state_label(state: CycleState) -> String {
         match state.view() {
             CycleStateView::FinalClose => "싸이클 종료 · 연결 해제 대기".into(),
             CycleStateView::InterruptedHandoffComplete => "중단 인계 완료".into(),
-            _ => "Stage 확인 불가".into(),
+            _ => unavailable_label().into(),
         }
     }
 }

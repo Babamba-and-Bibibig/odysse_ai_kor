@@ -1201,7 +1201,7 @@ pub fn route_uncomposed_boundary(input: &CodexHookInput) -> Option<UncomposedBou
         ParsedHookEvent::UserPromptSubmit(_) => Some(UncomposedBoundaryOutcome::rejected(
             CapabilityLimitation::RootCompositionUnavailable,
             CodexHookResponse::Block {
-                reason: "Ody root boundary lacks explicit cycle composition".to_owned(),
+                reason: "Ody 루트 경계에 명시적인 작업싸이클 구성이 없습니다".to_owned(),
             },
         )),
         ParsedHookEvent::PreToolUse(boundary)
@@ -1210,7 +1210,7 @@ pub fn route_uncomposed_boundary(input: &CodexHookInput) -> Option<UncomposedBou
             Some(UncomposedBoundaryOutcome::rejected(
                 CapabilityLimitation::DelegatedInjectionBindingUnavailable,
                 CodexHookResponse::DenyPreTool {
-                    reason: "Ody delegated dispatch lacks an exact durable injection binding"
+                    reason: "Ody 위임 전송에 정확한 영구 저장 주입 결속이 없습니다"
                         .to_owned(),
                 },
             ))
@@ -1229,7 +1229,7 @@ pub fn route_uncomposed_boundary(input: &CodexHookInput) -> Option<UncomposedBou
             Some(UncomposedBoundaryOutcome::rejected(
                 CapabilityLimitation::DelegatedRuntimeBindingUnavailable,
                 CodexHookResponse::Block {
-                    reason: "Ody delegated return lacks an exact durable runtime binding"
+                    reason: "Ody 위임 반환에 정확한 영구 저장 런타임 결속이 없습니다"
                         .to_owned(),
                 },
             ))
@@ -1310,26 +1310,26 @@ pub fn route_permission(
     };
     if correlate_permission_request(request, pre_tools).is_err() {
         return Ok(CodexHookResponse::DenyPermission {
-            message: "Ody permission correlation is unavailable".to_owned(),
+            message: "Ody 권한 요청의 상관관계를 확인할 수 없습니다".to_owned(),
         });
     }
     if source.runtime().runtime_session_ref().value() != Some(boundary.session_id.as_str())
         || source.runtime().runtime_turn_ref().value() != Some(boundary.turn_id.as_str())
     {
         return Ok(CodexHookResponse::DenyPermission {
-            message: "Ody permission source correlation is unavailable".to_owned(),
+            message: "Ody 권한 요청 원본의 상관관계를 확인할 수 없습니다".to_owned(),
         });
     }
     let Ok(outcome) = control.begin_permission(source.cycle_id(), source, requested_scope, impact)
     else {
         return Ok(CodexHookResponse::DenyPermission {
-            message: "Ody permission authority or control gate is unavailable".to_owned(),
+            message: "Ody 권한 요청의 권한 근거 또는 제어 관문을 사용할 수 없습니다".to_owned(),
         });
     };
     Ok(match outcome {
         PermissionRequestOutcome::NotRequired => CodexHookResponse::AllowPermission,
         PermissionRequestOutcome::Waiting(_) => CodexHookResponse::DenyPermission {
-            message: "Ody permission boundary is waiting for an exact user decision".to_owned(),
+            message: "Ody 권한 요청 경계가 정확한 사용자 결정을 기다리고 있습니다".to_owned(),
         },
     })
 }
@@ -1477,7 +1477,7 @@ pub fn route_stop_with_outcome(
         Err(error) => {
             return Ok(StopRouteOutcome {
                 response: CodexHookResponse::Block {
-                    reason: format!("Ody Stop recovery failed closed: {error:?}"),
+                    reason: format!("Ody Stop 복구가 안전 차단 상태로 실패했습니다: {error:?}"),
                 },
                 decision: None,
             });
@@ -1519,7 +1519,7 @@ pub fn route_stop_with_outcome(
         }
         Err(denied) => StopRouteOutcome {
             response: CodexHookResponse::Block {
-                reason: format!("Ody Stop denied by durable work-cycle state: {denied:?}"),
+                reason: format!("Ody Stop이 영구 저장된 작업싸이클 상태에 따라 거부됐습니다: {denied:?}"),
             },
             decision: None,
         },
@@ -2605,7 +2605,7 @@ impl BashAdmissionStore {
         match file.try_lock_exclusive() {
             Ok(()) => Ok(CycleControlLock { _file: file }),
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                Err(BashAdmissionError::Unavailable("cycle control lock is busy".to_owned()))
+                Err(BashAdmissionError::ControlBusy)
             }
             Err(error) => Err(admission_io(error)),
         }
@@ -3470,6 +3470,8 @@ impl BashAdmissionState {
 /// Failure to validate, persist, authenticate, transition, or reconcile a Bash admission.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BashAdmissionError {
+    /// A live control operation owns the OS lock; this is not a storage failure.
+    ControlBusy,
     /// One required text, digest, argv, bound, or identifier field is invalid.
     InvalidField(&'static str),
     /// One path is not absolute, normalized, UTF-8, or canonical when it exists.
@@ -3507,11 +3509,12 @@ pub enum BashAdmissionError {
 impl fmt::Display for BashAdmissionError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidField(field) => write!(formatter, "invalid Bash admission field: {field}"),
-            Self::InvalidPath(field) => write!(formatter, "invalid canonical path: {field}"),
-            Self::WrongHookPhase => write!(formatter, "wrong Bash hook phase"),
+            Self::ControlBusy => write!(formatter, "cycle control lock is busy"),
+            Self::InvalidField(field) => write!(formatter, "유효하지 않은 Bash 실행 허가 필드: {field}"),
+            Self::InvalidPath(field) => write!(formatter, "유효하지 않은 정규 경로: {field}"),
+            Self::WrongHookPhase => write!(formatter, "잘못된 Bash 훅 단계"),
             Self::InvalidRecord(detail) => {
-                write!(formatter, "invalid Bash admission record: {detail}")
+                write!(formatter, "유효하지 않은 Bash 실행 허가 기록: {detail}")
             }
             Self::IntegrityMismatch => write!(formatter, "Bash admission integrity mismatch"),
             Self::TokenMismatch => write!(formatter, "Bash admission token mismatch"),

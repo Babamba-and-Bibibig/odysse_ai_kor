@@ -90,13 +90,13 @@ fn select_reference<'a>(
                         }
                         if selected.is_some_and(|(prior, _, _)| prior != reference) {
                             return Err(
-                                "publication contains conflicting evidence references".into()
+                                "게시물에 서로 충돌하는 근거 참조가 포함돼 있습니다".into()
                             );
                         }
                         selected = Some((
                             reference,
                             attempt,
-                            stage["stage"].as_u64().ok_or("missing stage")?,
+                            stage["stage"].as_u64().ok_or("단계가 없습니다")?,
                         ));
                     }
                 }
@@ -111,14 +111,14 @@ fn read_reference(
     cycle: &str,
     reference: &Value,
 ) -> CliResult<StoredCanonicalSource> {
-    let id = reference["record_id"].as_str().ok_or("missing source identity")?;
-    let record = store.read_source(cycle, id)?.ok_or("referenced source is unavailable")?;
+    let id = reference["record_id"].as_str().ok_or("원본 식별자가 없습니다")?;
+    let record = store.read_source(cycle, id)?.ok_or("참조된 원본을 사용할 수 없습니다")?;
     let payload_hash = record.source().payload_hash().to_string();
     if reference["record_order"].as_u64() != Some(record.order().get())
         || reference["source_ref"].as_str() != Some(record.source().source_ref())
         || reference["payload_sha256"].as_str() != Some(payload_hash.as_str())
     {
-        return Err("source differs from immutable publication reference".into());
+        return Err("원본이 변경 불가능한 게시 참조와 다릅니다".into());
     }
     Ok(record)
 }
@@ -216,15 +216,15 @@ fn plain_file(root: &Path, relative: &str) -> CliResult<PathBuf> {
     let mut path = root.to_path_buf();
     for component in Path::new(relative).components() {
         let Component::Normal(part) = component else {
-            return Err("non-relative evidence path".into());
+            return Err("근거 경로가 상대 경로가 아닙니다".into());
         };
         path.push(part);
         if std::fs::symlink_metadata(&path)?.file_type().is_symlink() {
-            return Err("evidence path contains a symbolic link".into());
+            return Err("근거 경로에 심볼릭 링크가 포함돼 있습니다".into());
         }
     }
     if !std::fs::metadata(&path)?.is_file() {
-        return Err("evidence is not a regular file".into());
+        return Err("근거가 일반 파일이 아닙니다".into());
     }
     Ok(path)
 }

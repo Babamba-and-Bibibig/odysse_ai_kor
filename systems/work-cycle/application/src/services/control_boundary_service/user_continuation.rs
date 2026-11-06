@@ -15,9 +15,6 @@ use super::{
     is_cycle_user, validate_complete_control_continuity,
 };
 
-const FORMAL_MARKERS: [&str; 4] =
-    ["1작업싸이클 시작)", "1작업싸이클 계속)", "1작업싸이클 복구)", "1작업싸이클 종료)"];
-
 fn continuation_stage(state: CycleState) -> Option<CanonicalStage> {
     match state.view() {
         CycleStateView::Active(attempt)
@@ -38,12 +35,21 @@ pub(crate) fn validate_user_continuation_source(
 ) -> bool {
     let Ok(authority) = RecoveryAuthority::decode(projection) else { return false };
     continuation_stage(before) == Some(source.stage())
-        && raw_source_matches_authority(source, &authority)
+        && raw_source_matches_authority(source, &authority, true)
+}
+
+pub(crate) fn current_user_continuation_source(
+    source: &CanonicalSourceEnvelope,
+    projection: &[u8],
+) -> bool {
+    RecoveryAuthority::decode(projection)
+        .is_ok_and(|authority| raw_source_matches_authority(source, &authority, false))
 }
 
 fn raw_source_matches_authority(
     source: &CanonicalSourceEnvelope,
     authority: &RecoveryAuthority,
+    stored: bool,
 ) -> bool {
     let Ok(raw) = serde_json::from_slice::<serde_json::Value>(source.payload()) else {
         return false;
@@ -71,7 +77,12 @@ fn raw_source_matches_authority(
         && runtime.parent_logical_agent_id() == &ProvenanceRef::NotApplicable
         && !prompt.trim().is_empty()
         && !prompt.contains('\0')
-        && !FORMAL_MARKERS.iter().any(|marker| prompt.contains(marker))
+        && if stored {
+            ody_domain::cycle_prompt::STORED_PROFILES.iter().any(|markers| markers.stored_plain(prompt))
+                || ody_domain::cycle_prompt::CURRENT.stored_plain(prompt)
+        } else {
+            ody_domain::cycle_prompt::CURRENT.plain(prompt)
+        }
 }
 
 pub(crate) fn record_matches_authority(
@@ -89,7 +100,7 @@ pub(crate) fn record_matches_authority(
         && record.before_state() == predecessor.after_state()
         && source.cycle_id() == predecessor.source().cycle_id()
         && source.related_source_record_ids() == [predecessor.source().record_id().to_owned()]
-        && raw_source_matches_authority(source, authority)
+        && raw_source_matches_authority(source, authority, true)
         && is_cycle_user(runtime, prior)
 }
 
@@ -136,6 +147,9 @@ impl ControlBoundaryService {
             return Err(ControlBoundaryError::InvalidControlSource);
         }
         if prefix.len() == records.len() {
+            if !current_user_continuation_source(source, &authority.encode()) {
+                return Err(ControlBoundaryError::InvalidControlSource);
+            }
             validate_complete_control_continuity(prefix)?;
         }
         Ok(self.evidence.append_control_action(

@@ -8,6 +8,7 @@ pub mod canonical_evidence;
 pub mod canonical_interruption;
 pub mod canonical_presentation;
 pub mod canonical_recovery;
+pub mod cycle_prompt;
 pub mod operational_token_usage;
 pub mod project_history;
 pub mod project_history_hash;

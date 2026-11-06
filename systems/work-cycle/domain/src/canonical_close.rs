@@ -39,6 +39,13 @@ const REPORT_READY_LABEL: &str = "Ody HTML 보고서:";
 const REPORT_UNAVAILABLE_LABEL: &str = "Ody HTML 보고서 서버 확인 오류:";
 const LEGACY_REPORT_READY_LABEL: &str = "Xavi HTML 보고서:";
 const LEGACY_REPORT_UNAVAILABLE_LABEL: &str = "Xavi HTML 보고서 서버 확인 오류:";
+// Published XFC3 wire labels are historical data, independent of this edition's
+// current display language. Never translate or rewrite these stored formats.
+const HISTORICAL_REPORT_LABELS: &[(&str, &str)] = &[
+    ("Ody HTML 보고서:", "Ody HTML 보고서 서버 확인 오류:"),
+    ("Ody HTML report:", "Ody HTML report server verification error:"),
+    (LEGACY_REPORT_READY_LABEL, LEGACY_REPORT_UNAVAILABLE_LABEL),
+];
 
 /// Result of one factual close-operation check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1208,15 +1215,16 @@ impl FinalReportEvidence {
     ) -> Result<Self, CloseEvidenceError> {
         report_access.validate()?;
         let mut evidence = Self::from_parts(attempt_sequence, input)?;
-        // Historical XFC3 records bind the exact former label. Preserve those bytes on replay;
-        // new CLI responses always come from compose_v1 and therefore use Ody.
-        if !report_access.compose_v1(evidence.user_summary_input())
-                .is_ok_and(|expected| expected == frozen_user_response)
-            && !report_access.compose_with_labels(
-                evidence.user_summary_input(),
-                LEGACY_REPORT_READY_LABEL,
-                LEGACY_REPORT_UNAVAILABLE_LABEL,
-            ).is_ok_and(|expected| expected == frozen_user_response)
+        // Validate the complete response under a known published format, retaining
+        // its original bytes. New CLI generation still uses compose_v1 and compares
+        // that exact value with the durable completion at the bootstrap boundary.
+        let current_labels = (REPORT_READY_LABEL, REPORT_UNAVAILABLE_LABEL);
+        let matches = |(ready, unavailable)| report_access.compose_with_labels(
+            evidence.user_summary_input(), ready, unavailable,
+        ).is_ok_and(|expected| expected == frozen_user_response);
+        if !matches(current_labels)
+            && !HISTORICAL_REPORT_LABELS.iter().copied()
+                .filter(|labels| *labels != current_labels).any(matches)
         {
             return Err(CloseEvidenceError::InvalidEncoding);
         }

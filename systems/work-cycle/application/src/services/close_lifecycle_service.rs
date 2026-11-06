@@ -776,6 +776,15 @@ impl CloseLifecycleService {
         }
         let evidence = UserTerminationEvidenceV1::decode(source.payload())?;
         validate_user_termination_source(prefix, state, &source, &evidence)?;
+        if prefix.len() == records.len() {
+            let current_prompt = serde_json::from_slice::<serde_json::Value>(evidence.exact_user_request())
+                .ok().and_then(|raw| raw.get("prompt").and_then(serde_json::Value::as_str).map(str::to_owned));
+            if current_prompt.as_deref().is_none_or(|prompt| !is_user_termination_prompt(prompt))
+                || evidence.user_summary_input() != derive_user_termination_summary(prefix)?
+            {
+                return Err(CloseStreamValidationError::InvalidFinalSource.into());
+            }
+        }
         let appended = self.evidence.append_user_termination_close(
             state,
             expected_previous_order,

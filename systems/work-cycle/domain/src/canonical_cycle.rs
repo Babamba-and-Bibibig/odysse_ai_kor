@@ -402,8 +402,14 @@ impl CycleState {
                 };
                 (attempt, next_state)
             }
-            CycleStateView::Blocked(_) => {
-                return Err(TransitionError::StateDoesNotAcceptJudgment);
+            CycleStateView::Blocked(attempt) => {
+                // Reporting an explicitly reviewed project failure does not resume product work.
+                // The application validates original returns, unsettled execution and permissions.
+                if kind != JudgmentKind::PartialWorkForReport || attempt.stage().number() > 8
+                    || next != NextDecision::Enter(CanonicalStage::ReportClose) {
+                    return Err(TransitionError::StateDoesNotAcceptJudgment);
+                }
+                (attempt, enter_immediate(attempt, CanonicalStage::ReportClose)?)
             }
             CycleStateView::InterruptedHandoffComplete | CycleStateView::FinalClose => {
                 return Err(TransitionError::StateDoesNotAcceptJudgment);

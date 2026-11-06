@@ -19,6 +19,44 @@ const PATH_KEYS: &[&str] = &[
     "destination_path",
 ];
 
+/// Reads declared file accesses from an actual successful Post. This grants no tool authority.
+/// Reuses shell operand interpretation so patterns, printed text and program bodies are data.
+#[must_use]
+pub fn observed_project_access(input: &CodexHookInput, project_root: &Path) -> bool {
+    let Some(tool) = input.tool_activity() else { return false };
+    if !input.is_post_tool_use() || tool.failure_notice().is_some() {
+        return false;
+    }
+    let bootstrap_root = project_root.parent().unwrap_or(project_root);
+    let cwd = input.received_shell_working_directory().ok().flatten()
+        .unwrap_or_else(|| input.working_directory().unwrap_or(bootstrap_root).to_path_buf());
+    let observed = std::cell::Cell::new(false);
+    let scope = Scope { observed_access: Some(&observed), bootstrap_root, project_root,
+        mode: WorkspaceMode::WorkCycle, evidence_files: &[], evidence_read_files: &[],
+        runtime_directories: &[], is_verification_delegate: false,
+        skill_roots: vec![], plugin_cache: None };
+    let command = input.bash_post_tool().map(|bash| bash.command()).or_else(|| {
+        matches!(tool.tool_name.rsplit('.').next().unwrap_or(tool.tool_name), "exec_command" | "shell_command")
+            .then(|| tool.input.get("cmd").or_else(|| tool.input.get("command")).and_then(serde_json::Value::as_str)).flatten()
+    });
+    if let Some(command) = command {
+        // A historical path may have disappeared. Observation never executes the command.
+        let _ = scope.shell(command, &cwd);
+    } else if tool.tool_name == "apply_patch" {
+        if let Some(targets) = patch_targets(tool.input) {
+            for (_, target) in targets { scope.observe_access(&cwd, &target); }
+        }
+    } else if matches!(tool.tool_name.rsplit('.').next().unwrap_or(tool.tool_name),
+        "Read" | "read_file" | "view_image" | "Grep" | "Glob" | "Write" | "Edit" | "write_file" | "edit_file") {
+        for key in PATH_KEYS.iter().filter(|key| !matches!(**key, "cwd" | "workdir")) {
+            if let Some(path) = tool.input.get(*key).and_then(serde_json::Value::as_str) {
+                scope.observe_access(&cwd, path);
+            }
+        }
+    }
+    observed.get()
+}
+
 /// Applies the existing path policy to literal managed argv without fabricating a host event.
 pub fn verification_command(
     bootstrap_root: &Path, project_root: &Path,
@@ -26,7 +64,7 @@ pub fn verification_command(
     evidence_files: &[String], runtime_directories: &[String],
 ) -> Result<(), String> {
     let executable = crate::verification_inputs::command_executable(project_root, command)
-        .map_err(|error| format!("verification command rejected by path policy: {error}; executable: {}; cwd: {}", command.program, command.cwd))?;
+        .map_err(|error| format!("검증 명령이 경로 정책에 따라 거부됐습니다: {error}; 실행 파일: {}; cwd: {}", command.program, command.cwd))?;
     verification_command_resolved(bootstrap_root, project_root, command, &executable, evidence_files, runtime_directories)
 }
 
@@ -38,18 +76,18 @@ pub fn verification_command_resolved(
     evidence_files: &[String], runtime_directories: &[String],
 ) -> Result<(), String> {
     let (skill_roots, plugin_cache) = skill_locations(bootstrap_root);
-    let scope = Scope { bootstrap_root, project_root, mode: WorkspaceMode::WorkCycle,
+    let scope = Scope { observed_access: None, bootstrap_root, project_root, mode: WorkspaceMode::WorkCycle,
         evidence_files, evidence_read_files: evidence_files, runtime_directories,
         is_verification_delegate: true, skill_roots, plugin_cache };
     let mut cwd = ShellDirectory::new(&crate::verification_inputs::project_path(project_root, &command.cwd).map_err(|e| e.to_string())?);
-    let program = executable.invocation.to_str().ok_or("invalid executable path")?.to_owned();
+    let program = executable.invocation.to_str().ok_or("유효하지 않은 실행 파일 경로")?.to_owned();
     let words = command.environment.iter().map(|(k,v)| format!("{k}={v}"))
         .chain(std::iter::once(program)).chain(command.args.iter().cloned())
         .map(|value| Word { value, literal: true, quoted: true, redirection: false }).collect::<Vec<_>>();
     scope.command(&words, &mut cwd, true,
         Some(std::ffi::OsStr::new(command.environment.get("PATH").map(String::as_str).unwrap_or(""))))
         .map_err(|reason| format!(
-        "verification command rejected by path policy: {reason}; executable: {}; cwd: {}",
+        "검증 명령이 경로 정책에 따라 거부됐습니다: {reason}; 실행 파일: {}; cwd: {}",
         command.program, cwd.display(),
     ))
 }
@@ -64,7 +102,7 @@ pub fn verification_executable(
             || path.strip_prefix(project_root).is_ok_and(|relative|
                 relative.components().any(|part| matches!(part, Component::Normal(name) if name == ".git" || name == ".xavi")))
         {
-            return Err(format!("execution tool cannot use Ody or project system storage: {}", path.display()));
+            return Err(format!("실행 도구는 Ody 또는 프로젝트 시스템 저장소를 사용할 수 없습니다: {}", path.display()));
         }
     }
     Ok(())
@@ -190,7 +228,7 @@ pub fn pre(
         );
     }
     let (skill_roots, plugin_cache) = skill_locations(bootstrap_root);
-    let scope = Scope { bootstrap_root, project_root, mode, evidence_files, evidence_read_files, runtime_directories, is_verification_delegate, skill_roots, plugin_cache };
+    let scope = Scope { observed_access: None, bootstrap_root, project_root, mode, evidence_files, evidence_read_files, runtime_directories, is_verification_delegate, skill_roots, plugin_cache };
     let cwd = input.working_directory().unwrap_or(bootstrap_root);
     let result = if tool.tool_name == "apply_patch" {
         patch_targets(tool.input)
@@ -235,6 +273,8 @@ pub fn pre(
 }
 
 struct Scope<'a> {
+    // Present only in the read-only historical Post observer, never in a permission check.
+    observed_access: Option<&'a std::cell::Cell<bool>>,
     bootstrap_root: &'a Path,
     project_root: &'a Path,
     mode: WorkspaceMode,
@@ -247,17 +287,30 @@ struct Scope<'a> {
 }
 
 impl Scope<'_> {
+    fn observe_access(&self, cwd: &Path, text: &str) {
+        if let Some(observed) = self.observed_access
+            && resolve(cwd, text).is_ok_and(|path| path.starts_with(self.project_root)) {
+            observed.set(true);
+        }
+    }
+
     fn execution_tool(&self, cwd: &Path, tool: &crate::execution_tools::Executable) -> Result<(), String> {
+        if self.observed_access.is_some() {
+            for path in [&tool.invocation, &tool.target] {
+                if let Some(path) = path.to_str() { self.observe_access(cwd, path); }
+            }
+            return Ok(());
+        }
         if self.mode == WorkspaceMode::Maintenance {
             if [&tool.invocation, &tool.target].iter().any(|path| path.starts_with(self.project_root)) {
-                return Err(format!("project execution is not allowed in maintenance: {}", tool.invocation.display()));
+                return Err(format!("유지보수 모드에서는 프로젝트 실행을 허용하지 않습니다: {}", tool.invocation.display()));
             }
             return Ok(());
         }
         if let Err(reason) = verification_executable(self.bootstrap_root, self.project_root, tool) {
             if !self.is_verification_delegate { return Err(reason); }
             for path in [&tool.invocation, &tool.target] {
-                let text = path.to_str().ok_or("invalid executable path")?;
+                let text = path.to_str().ok_or("유효하지 않은 실행 파일 경로")?;
                 if !super::product_effect::is_declared_runtime_path(cwd, self.bootstrap_root, self.runtime_directories, text)? {
                     return Err(reason);
                 }
@@ -291,6 +344,7 @@ impl Scope<'_> {
 
     fn check(&self, cwd: &Path, text: &str, read: bool) -> Result<PathBuf, String> {
         let path = resolve(cwd, text)?;
+        if self.observed_access.is_some() { return Ok(path); }
         if !read && (ody_database(self.bootstrap_root, &path)
             || ody_database(self.bootstrap_root, &cwd.join(text)))
         {
@@ -430,6 +484,7 @@ impl Scope<'_> {
                     cwd, self.bootstrap_root, self.evidence_files, &target.value,
                 );
             if target.value != "/dev/null" && !declared {
+                self.observe_access(cwd, &target.value);
                 self.check(cwd, &target.value, read && !write)?;
             }
             redirected_targets += 1;
@@ -467,7 +522,7 @@ impl Scope<'_> {
         });
         if super::shell_directory::builtin_cd(words, index) {
             let target = cwd.change(args)?;
-            self.check(cwd, target.to_str().ok_or("cd directory is not UTF-8")?, self.mode == WorkspaceMode::Maintenance)?;
+            self.check(cwd, target.to_str().ok_or("cd 디렉터리가 UTF-8이 아닙니다")?, self.mode == WorkspaceMode::Maintenance)?;
             *cwd = target;
             return Ok(());
         }
@@ -550,6 +605,7 @@ impl Scope<'_> {
                 // SQL is data, not a path operand. SQLite enforces readonly and safe mode;
                 // shell redirects and the executable still follow their existing checks.
                 if position == database {
+                    self.observe_access(&command_cwd, &word.value);
                     self.check(&command_cwd, &word.value, true)?;
                     targets += 1;
                 }
@@ -601,6 +657,7 @@ impl Scope<'_> {
                 {
                     // With an explicit pattern (even after a positional), every positional is a path.
                     if let Some(path) = implicit_rg_pattern.take() {
+                        self.observe_access(&command_cwd, path);
                         self.check(&command_cwd, path, read)?;
                         targets += 1;
                     }
@@ -721,6 +778,7 @@ impl Scope<'_> {
                             target_cwd, self.bootstrap_root, self.evidence_files, value,
                         )?;
                     if !declared_output && !declared_parent {
+                        self.observe_access(target_cwd, value);
                         let path = self.check(target_cwd, value, read)?;
                         // Bulk file operations can mutate a DB without naming the file.
                         // This is a target check, never a cwd or mkdir restriction.
@@ -739,6 +797,10 @@ impl Scope<'_> {
         // These filters read stdin when no file is supplied. Their cwd is not
         // an implicit work target (unlike ls, or rg with a terminal stdin).
         let stdin_reader = reads_stdin_data_only(name, args);
+        if !stdin_reader && !matches!(name, "echo" | "printf" | "pwd" | "true" | "false")
+            && (!read || targets == 0) {
+            self.observe_access(&command_cwd, ".");
+        }
         if self.mode == WorkspaceMode::WorkCycle && read && (targets > 0 || stdin_reader) {
             let workdir = resolve(&command_cwd, ".")?;
             if !workdir.starts_with(self.bootstrap_root) {

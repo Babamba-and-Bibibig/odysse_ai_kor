@@ -16,7 +16,7 @@
   const segmentSuccessorKinds = new Set(["same-stage-restart", "next-stage", "correction-route", "same-attempt-continuation"]);
   const checkLabels = { pass: "PASS", fail: "FAIL", unrun: "UNRUN" };
   const matrixOutcomeLabels = { ...checkLabels, "required-set-satisfied": "적용 검사 충족 · 제외 항목 미검증" };
-  const severityLabels = { blocker: "BLOCKER", high: "HIGH", medium: "MEDIUM", low: "LOW" };
+  const severityLabels = { blocker: "차단급", high: "높음", medium: "보통", low: "낮음" };
   const lineKindLabels = { context: "CONTEXT", addition: "ADD", deletion: "DELETE" };
   const evidenceLabels = { observed: "Observed", unavailable: "Unavailable", missing: "Missing", "not-observed": "Not observed", "not-provider-attested": "Not provider-attested", "not-applicable": "Not applicable", unknown: "Unknown" };
   let state = null;
@@ -332,7 +332,7 @@
         if (!isRecord(attempt) || !positiveInteger(attempt.sequence)) {
           recordIntegrity(index, `${path} Stage ${stage.stage}의 attempt가 올바르지 않습니다.`);
         } else if (sequences.has(attempt.sequence)) {
-          recordIntegrity(index, `${path} Stage ${stage.stage} attempt ${attempt.sequence}가 중복됩니다.`);
+          recordIntegrity(index, `${path} Stage ${stage.stage} 시도 ${attempt.sequence}가 중복됩니다.`);
         } else {
           sequences.add(attempt.sequence);
           attempts.push(attempt);
@@ -436,7 +436,7 @@
       } else {
         logicalAttempt.mode = "legacy-collision";
         const recoverable = preC15Attempt && logicalAttempt.fragments.length > 1 && logicalAttempt.issues.length === 0;
-        recordIntegrity(index, "legacy fragment authority unavailable", logicalAttempt, !recoverable);
+        recordIntegrity(index, "레거시 조각의 권한을 확인할 수 없습니다", logicalAttempt, !recoverable);
       }
       return;
     }
@@ -519,7 +519,7 @@
     for (const segment of index.cycles.flatMap((cycle) => cycle.segments)) {
       const previousWork = sessionWorkSequences.get(segment.session);
       if (previousWork !== undefined && previousWork >= segment.sessionWorkSequence) {
-        recordIntegrity(index, `Session ${segment.session.sequence}의 작업 순서가 실제 진행 순서와 다릅니다.`);
+        recordIntegrity(index, `세션 ${segment.session.sequence}의 작업 순서가 실제 진행 순서와 다릅니다.`);
       }
       sessionWorkSequences.set(segment.session, segment.sessionWorkSequence);
       if (!cycleSequences.has(segment.cycle.id)) cycleSequences.set(segment.cycle.id, new Set());
@@ -531,28 +531,28 @@
       const predecessorId = segment.continuedFromSegmentId;
       if (predecessorId === null) {
         if (segment.cycleSegmentSequence !== 1) {
-          recordIntegrity(index, `segment ${segment.id}의 predecessor가 끊어져 있습니다.`);
+          recordIntegrity(index, `구간 ${segment.id}의 predecessor가 끊어져 있습니다.`);
         }
         continue;
       }
       if (predecessorId === segment.id) {
-        recordIntegrity(index, `segment ${segment.id}가 자신을 predecessor로 가리킵니다.`);
+        recordIntegrity(index, `구간 ${segment.id}가 자신을 predecessor로 가리킵니다.`);
         continue;
       }
       const predecessor = index.segmentsById.get(predecessorId);
       if (!predecessor) {
-        recordIntegrity(index, `segment ${segment.id}의 predecessor ${predecessorId}가 없습니다.`);
+        recordIntegrity(index, `구간 ${segment.id}의 predecessor ${predecessorId}가 없습니다.`);
         continue;
       }
       if (predecessor.cycle !== segment.cycle) {
-        recordIntegrity(index, `segment ${segment.id}의 predecessor가 다른 cycle에 있습니다.`);
+        recordIntegrity(index, `구간 ${segment.id}의 predecessor가 다른 cycle에 있습니다.`);
         continue;
       }
       if (predecessor.cycleSegmentSequence + 1 !== segment.cycleSegmentSequence) {
-        recordIntegrity(index, `segment ${segment.id}의 이전 작업 구간이 실제 진행 순서와 다릅니다.`);
+        recordIntegrity(index, `구간 ${segment.id}의 이전 작업 구간이 실제 진행 순서와 다릅니다.`);
       }
       if (index.successorMap.has(predecessorId)) {
-        recordIntegrity(index, `segment ${predecessorId}에서 둘 이상의 successor가 분기합니다.`);
+        recordIntegrity(index, `구간 ${predecessorId}에서 둘 이상의 successor가 분기합니다.`);
       } else {
         index.successorMap.set(predecessorId, segment);
       }
@@ -623,7 +623,7 @@
       if (validPublicationReference(availableReference)) {
         const owner = availablePublicationOwners.get(availableReference.publication_id);
         if (owner && owner !== cycleRoadmap.logical_cycle_id) {
-          recordIntegrity(index, `available publication ${availableReference.publication_id}가 둘 이상의 cycle에 연결됩니다.`);
+          recordIntegrity(index, `사용 가능한 게시본 ${availableReference.publication_id}가 둘 이상의 cycle에 연결됩니다.`);
         }
         availablePublicationOwners.set(availableReference.publication_id, cycleRoadmap.logical_cycle_id);
       }
@@ -700,7 +700,7 @@
             continue;
           }
           if (sessionWorkSequences.has(segmentRoadmap.session_work_sequence)) {
-            recordIntegrity(index, `Session ${sequence}의 work sequence ${segmentRoadmap.session_work_sequence}가 중복됩니다.`);
+            recordIntegrity(index, `세션 ${sequence}의 work sequence ${segmentRoadmap.session_work_sequence}가 중복됩니다.`);
           }
           sessionWorkSequences.add(segmentRoadmap.session_work_sequence);
           const segment = {
@@ -849,7 +849,7 @@
       }
     }
     for (const [ordinal, group] of requiredArray(data, "unsequenced_legacy", "unsequenced_legacy", index).entries()) {
-      const provenance = text(group && group.label, `Legacy group ${ordinal + 1}`);
+      const provenance = text(group && group.label, `레거시 그룹 ${ordinal + 1}`);
       for (const segment of requiredArray(group, "segments", `unsequenced_legacy[${ordinal}].segments`, index)) {
         collect(segment, provenance, null);
       }
@@ -867,7 +867,7 @@
         for (const logicalAttempt of cycle.stages[6].attempts) {
           const bases = logicalAttempt.primary && logicalAttempt.primary.code_changes && logicalAttempt.primary.code_changes.correction_bases;
           values(bases).forEach((basis) => {
-            if (basis.kind !== "transition-finding" && !resolveCorrectionBasis(cycle, basis)) recordIntegrity(index, `Stage 7 attempt ${logicalAttempt.sequence} correction basis가 source와 exact match하지 않습니다.`, logicalAttempt);
+            if (basis.kind !== "transition-finding" && !resolveCorrectionBasis(cycle, basis)) recordIntegrity(index, `Stage 7 시도 ${logicalAttempt.sequence} correction basis가 source와 exact match하지 않습니다.`, logicalAttempt);
           });
         }
       }
@@ -879,7 +879,7 @@
     }
     for (const session of index.sessions) {
       index.searchEntries.push({
-        label: `Session ${session.sequence}`,
+        label: `세션 ${session.sequence}`,
         href: `#session/${session.sequence}`,
         searchText: `session ${session.sequence}`.toLocaleLowerCase(),
       });
@@ -1243,14 +1243,14 @@
       body.replaceChildren();
       if (status.tokenRequest) add(body, "p", "token-loading", "사용량을 읽는 중입니다.");
       if (value) {
-        renderTokenAvailability(body, kind === "session" ? `Session ${target.sequence} 합계`
+        renderTokenAvailability(body, kind === "session" ? `세션 ${target.sequence} 합계`
           : kind === "occurrence" ? "이 세션의 회차 합계" : "회차 전체 합계", value[kind].availability);
         if (value.observed_at_unix_ms !== null) add(body, "p", "detail-notice", `조회 시점: ${new Date(value.observed_at_unix_ms).toLocaleString("ko-KR")}`);
         if (kind === "cycle") {
           for (const occurrence of target.occurrences) {
             const portion = operationalTokenState(occurrence, "occurrence").tokenUsage;
-            renderTokenAvailability(body, `Session ${occurrence.session.sequence}분`, portion.occurrence.availability);
-            if (portion.parts.length > 1) portion.parts.forEach((part, i) => renderTokenAvailability(body, `Session ${occurrence.session.sequence} · 수행 ${i + 1}`, part.availability));
+            renderTokenAvailability(body, `세션 ${occurrence.session.sequence}분`, portion.occurrence.availability);
+            if (portion.parts.length > 1) portion.parts.forEach((part, i) => renderTokenAvailability(body, `세션 ${occurrence.session.sequence} · 수행 ${i + 1}`, part.availability));
           }
         }
         if (kind === "occurrence" && value.parts.length > 1) {
@@ -1318,7 +1318,7 @@
     menu.setAttribute("aria-label", "주요 보고서 경로");
     routeAnchor(menu, "Project 전체", "#project", "view-link");
     const latestSession = currentState.index.sessions[currentState.index.sessions.length - 1];
-    if (latestSession) routeAnchor(menu, `Session ${latestSession.sequence}`, `#session/${latestSession.sequence}`, "view-link");
+    if (latestSession) routeAnchor(menu, `세션 ${latestSession.sequence}`, `#session/${latestSession.sequence}`, "view-link");
     routeAnchor(menu, cycleLabel(currentState.triggeringCycle), `#cycle/${currentState.triggeringCycle.sequence}`, "view-link", currentState.triggeringCycle.sequence);
     return menu;
   }
@@ -1356,7 +1356,7 @@
       const label = add(row, "span");
       const refresh = add(row, "button", null, "↻");
       refresh.type = "button";
-      refresh.setAttribute("aria-label", `${kind === "session" ? `Session ${target.sequence}`
+      refresh.setAttribute("aria-label", `${kind === "session" ? `세션 ${target.sequence}`
         : kind === "occurrence" ? `${cycleLabel(target.cycle)} 이 세션` : cycleLabel(target)} 사용량 다시 읽기`);
       refresh.addEventListener("click", () => refreshOperationalTokens(target, kind));
       currentState.sidebarTokens.set(row, { target, kind, label, refresh });
@@ -1397,7 +1397,7 @@
     if (index.sessions.length === 0) add(sessionList, "li", "summary-unavailable", "기록 없음");
     for (const session of index.sessions) {
       const sessionItem = add(sessionList, "li");
-      routeAnchor(sessionItem, `Session ${session.sequence}`, `#session/${session.sequence}`);
+      routeAnchor(sessionItem, `세션 ${session.sequence}`, `#session/${session.sequence}`);
       addUsage(sessionItem, session, "session");
       const cycles = add(sessionItem, "ol");
       for (const occurrence of session.occurrences) {
@@ -2011,7 +2011,7 @@
 
   function renderSessionPage(session) {
     const section = node("section", "report-view");
-    section.routeHeading = focusableHeading(section, "h2", `Session ${session.sequence}`);
+    section.routeHeading = focusableHeading(section, "h2", `세션 ${session.sequence}`);
 
     renderOperationalTokens(section, session, "session");
     if (session.occurrences.length === 0) add(section, "p", "empty-state", "이 Session에 연결된 작업싸이클이 없습니다.");
@@ -2042,7 +2042,7 @@
     for (const session of index.sessions) {
       const sessionItem = add(hierarchy, "li", "project-session-node");
       const sessionHeading = add(sessionItem, "h3");
-      routeAnchor(sessionHeading, `Session ${session.sequence}`, `#session/${session.sequence}`);
+      routeAnchor(sessionHeading, `세션 ${session.sequence}`, `#session/${session.sequence}`);
       const cycles = add(sessionItem, "ol");
       for (const occurrence of session.occurrences) {
         const item = add(cycles, "li");
@@ -2163,7 +2163,7 @@
       const session = state.index.sessionsBySequence.get(route.sessionSequence);
       mountRoute(session
         ? renderSessionPage(session)
-        : renderRouteMessage("Session 경로를 찾을 수 없습니다", `Session ${route.sessionSequence}은 validated navigation index에 없습니다.`, "integrity-state"), route, focus);
+        : renderRouteMessage("Session 경로를 찾을 수 없습니다", `세션 ${route.sessionSequence}은 validated navigation index에 없습니다.`, "integrity-state"), route, focus);
       if (session) requestOperationalTokens([[session, "session"]]);
       return;
     }
@@ -2256,7 +2256,7 @@
     grid.append(renderSidebar(index, state));
     const content = add(grid, "div", "report-content-column");
     const header = add(content, "header", "report-header");
-    add(header, "p", "report-kicker", "Ody Stage 9 project report");
+    add(header, "p", "report-kicker", "Ody Stage 9 프로젝트 보고서");
     add(header, "h1", null, "프로젝트 개발 보고서");
     add(header, "p", "report-summary", "작업싸이클 결과와 Project 전체 흐름");
     state.routeView = add(content, "div", "route-view");

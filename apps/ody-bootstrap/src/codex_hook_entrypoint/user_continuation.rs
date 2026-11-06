@@ -98,7 +98,7 @@ fn retain(
     installation_id: &str,
     records: &[StoredCanonicalSource],
 ) -> EntryResult<RawEvidenceRecord> {
-    let prompt = input.user_prompt().ok_or("continuation requires actual UserPromptSubmit")?;
+    let prompt = input.user_prompt().ok_or("계속 진행에는 실제 UserPromptSubmit이 필요합니다")?;
     let event_id = receipt_id(root.cycle_id, input.raw());
     let path = Path::new(root.bootstrap_root).join(".xavi/development_trace.sqlite3");
     let old = if path.exists() {
@@ -121,15 +121,15 @@ fn retain(
             || metadata["root_logical_id"] != root.logical_id
         {
             return Err(
-                "continuation receipt conflicts with the original input or provenance".into()
+                "계속 진행 수신 기록이 원래 입력 또는 출처 정보와 충돌합니다".into()
             );
         }
         old.metadata_json_raw.clone()
     } else {
         let capture_authority_source_id = authority_source_id(records)
-            .ok_or("continuation receipt lacks a durable authority epoch")?;
+            .ok_or("계속 진행 수신 기록에 영구 저장된 권한 세대가 없습니다")?;
         let captured_root_record_id =
-            current_root_id(records).ok_or("continuation receipt lacks a current formal root")?;
+            current_root_id(records).ok_or("계속 진행 수신 기록에 현재 정식 루트가 없습니다")?;
         json!({
             "producer":"codex_hook", "source_kind":"user_continuation_receipt",
             "input_hash":hash, "session_id":prompt.session_id(), "turn_id":prompt.turn_id(),
@@ -156,7 +156,7 @@ fn retain(
     )?;
     raw_reader(root)?
         .show_cycle_event(root.cycle_id, &event_id)?
-        .ok_or_else(|| "continuation receipt readback is missing".into())
+        .ok_or_else(|| "계속 진행 수신 기록의 재조회 결과가 없습니다".into())
 }
 
 fn receipt_matches(

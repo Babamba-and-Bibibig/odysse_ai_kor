@@ -263,14 +263,7 @@ fn has_work(root: &RootContext<'_>, records: &[StoredCanonicalSource]) -> EntryR
 }
 
 pub(super) fn observed_project_tool_work(input: &CodexHookInput, project_root: &str) -> bool {
-    let Some(tool) = input.tool_activity() else { return false };
-    if tool.failure_notice().is_some() { return false; }
-    let text = tool.input.to_string();
-    text.contains(project_root) || text.contains("project/")
-        || input.received_shell_working_directory().ok().flatten()
-            .is_some_and(|cwd| cwd.starts_with(project_root))
-        || input.shell_working_directory().ok().flatten()
-            .is_some_and(|cwd| cwd.starts_with(project_root))
+    ody_project_system::codex_hook::workspace_scope::observed_project_access(input, Path::new(project_root))
 }
 
 fn pending_id(
@@ -636,11 +629,16 @@ fn closeout_context_with_body(
 ) -> EntryResult<String> {
     let command = closeout_command(root, pending, "finish")?;
     let status = closeout_command(root, pending, "status")?;
+    let review_state = if completed(root, pending)? {
+        "종료 문서 마감 완료 · 종료 안내 전달 및 실제 종료 확정 대기"
+    } else {
+        "문서별 검토·실제 갱신 확인 필요"
+    };
     let ender = match entry(root, "ender.md") {
         Ok(ender) => ender,
         Err(error) => {
             return Ok(format!(
-                "프로젝트 문서 마감 미완료: project/doc/ender.md를 실제로 읽을 수 없습니다: {error}. 원래 종료 사유({})는 보존했고 FinalClose는 실행하지 않았습니다. 해당 프로젝트 문서를 복구하고 다음 단독 명령으로 현재 본문을 다시 읽으세요:\n{status}\n루트 ender.md로 대체하지 않습니다. 현재 문서 상태: {}. 완료 명령: {command} --input-json '<문서별 검토 JSON>'.",
+                "작업싸이클 미종료. 프로젝트 문서 마감 미완료: project/doc/ender.md를 실제로 읽을 수 없습니다: {error}. 원래 종료 사유({})는 보존했고 FinalClose는 실행하지 않았습니다. 해당 프로젝트 문서를 복구하고 다음 단독 명령으로 현재 본문을 다시 읽으세요:\n{status}\n루트 ender.md로 대체하지 않습니다. 현재 문서 상태: {}. 완료 명령: {command} --input-json '<문서별 검토 JSON>'.",
                 pending["reason"],
                 inventory(root),
             ));
@@ -661,14 +659,14 @@ fn closeout_context_with_body(
     if !force_body && read_event(root, &format!("{}-delivered", delivery["id"].as_str().ok_or("문맥 id가 없습니다")?))?.is_some() {
         let request_context = requests::review_context(root, pending, false)?;
         return Ok(format!(
-            "프로젝트 문서 자동 마감 대기. 같은 session/head/현재 ender 본문은 이미 출력됐습니다. 기존 본문을 재사용하되 기억이 없거나 압축 뒤 필요하면 status로 다시 읽으세요. FinalClose는 아직 확정하지 않았습니다.\n본문 참조: {}\n종료 사유: {}\n현재 검토 상태: {}\n{request_context}\n본문 재읽기:\n{status}\n문서 검토 완료:\n{command} --input-json '<기존 문서별 검토 JSON과 requests 판정>'",
-            delivery["id"], pending["reason"], if completed(root, pending)? { "문서 완료; 원래 종료 전달 필요" } else { "문서별 검토·실제 갱신 확인 필요" },
+            "작업싸이클 미종료. 같은 session/head/현재 ender 본문은 이미 출력됐습니다. 기존 본문을 재사용하되 기억이 없거나 압축 뒤 필요하면 status로 다시 읽으세요. FinalClose는 아직 확정하지 않았습니다.\n본문 참조: {}\n종료 사유: {}\n현재 검토 상태: {review_state}\n{request_context}\n본문 재읽기:\n{status}\n문서 검토 완료 또는 기존 완료 재전달:\n{command} --input-json '<기존 문서별 검토 JSON과 requests 판정>'",
+            delivery["id"], pending["reason"],
         ));
     }
     let request_context = requests::review_context(root, pending, true)?;
     Ok(format!(
-        "프로젝트 문서 자동 마감 대기. FinalClose는 아직 확정하지 않았습니다.\n종료 사유: {}\n{}/doc/ender.md 실제 본문:\n<project-ender>\n{ender}\n</project-ender>\n현재 문서 목록: {}\n이 싸이클의 실제 제품 변경·검사 결과·FAIL/UNRUN·남은 일만 문서 역할에 맞게 정리하세요. 02_recent_changes.md에는 이번 최종 결과를 반드시 갱신하세요. 제품 소스 수정·추가 검사·위임·재시도는 이 마감 권한에 포함되지 않습니다. Ody 루트 ender.md를 실행하거나 ody_doc/를 자동 마감하지 마세요.\n문서는 위 아홉 경로에 대한 apply_patch로만 수정합니다. ender.md 자체를 수정·복구했다면 확인 전에 다음 단독 명령으로 현재 본문을 다시 읽으세요:\n{status}\n이후 다음 단독 명령에 --input-json '<JSON>'을 붙여 확인합니다:\n{command}\nJSON 형식: {{\"summary\":\"실제 제품 작업 요약\",\"documents\":[{{\"path\":\"파일명\",\"disposition\":\"updated 또는 unchanged\",\"reason\":\"변경 또는 NO CHANGE의 실제 이유\"}}]}}. 아홉 파일을 각각 한 번 검토하며 갱신 여부는 마감 시작 해시와 비교합니다. 확인 뒤 원래 정상 종료 명령을 새 입력으로 실행하거나 오류/사용자 종료의 실제 Stop을 계속하세요.",
-        pending["reason"].as_str().unwrap_or("싸이클 완료"),
+        "작업싸이클 미종료. FinalClose는 아직 확정하지 않았습니다.\n현재 검토 상태: {review_state}\n종료 사유: {}\n{}/doc/ender.md 실제 본문:\n<project-ender>\n{ender}\n</project-ender>\n현재 문서 목록: {}\n이 싸이클의 실제 제품 변경·검사 결과·FAIL/UNRUN·남은 일만 문서 역할에 맞게 정리하세요. 02_recent_changes.md에는 이번 최종 결과를 반드시 갱신하세요. 제품 소스 수정·추가 검사·위임·재시도는 이 마감 권한에 포함되지 않습니다. Ody 루트 ender.md를 실행하거나 ody_doc/를 자동 마감하지 마세요.\n문서는 위 아홉 경로에 대한 apply_patch로만 수정합니다. ender.md 자체를 수정·복구했다면 확인 전에 다음 단독 명령으로 현재 본문을 다시 읽으세요:\n{status}\n이후 다음 단독 명령에 --input-json '<JSON>'을 붙여 확인합니다:\n{command}\nJSON 형식: {{\"summary\":\"실제 제품 작업 요약\",\"documents\":[{{\"path\":\"파일명\",\"disposition\":\"updated 또는 unchanged\",\"reason\":\"변경 또는 NO CHANGE의 실제 이유\"}}]}}. 아홉 파일을 각각 한 번 검토하며 갱신 여부는 마감 시작 해시와 비교합니다. 확인 뒤 원래 정상 종료 명령을 새 입력으로 실행하거나 오류/사용자 종료의 실제 Stop을 계속하세요.",
+        pending["reason"].as_str().unwrap_or("작업싸이클 완료"),
         root.project_root,
         inventory(root),
     ) + &format!("\n{request_context}") + &context_delivery::marker(&delivery))
@@ -864,11 +862,31 @@ pub(super) fn delivery_result(
     root: &RootContext<'_>,
     database: &Path,
     pending: &Value,
+    result: Value,
+) -> EntryResult<Value> {
+    let receipt = result["receipt"].as_str().ok_or("문서 전달에 완료 영수증이 없습니다")?.to_owned();
+    prepare_delivery_result(root, database, pending, result).map_err(|error| {
+        let cycle_status = match ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(database, root.cycle_id) {
+            Ok(snapshot) if !snapshot.state().is_terminal() => "작업싸이클 미종료.",
+            Ok(_) => "최종 종료 상태가 관측됐습니다. 종료 이력·연결 해제는 별도 확인이 필요합니다.",
+            Err(_) => "작업싸이클 종료 상태 미확인: 현재 canonical 조회도 실패했습니다.",
+        };
+        format!(
+            "{cycle_status} 문서 검토 완료 기록은 저장됐습니다 (receipt: {receipt}, pending: {}). 종료 안내 생성 실패: {error}. 이 응답을 전체 종료·연결 해제 완료로 처리하지 마세요. 공식 상태 조회로 현재 근거를 확인하고, 미종료인 경우 project-docs status를 사용하세요. 같은 pending/문서 해시의 완료 기록은 재전달에 재사용하고, head·소유자·파일이 바뀌었으면 변경된 근거를 검토하세요.",
+            pending["id"],
+        ).into()
+    })
+}
+
+fn prepare_delivery_result(
+    root: &RootContext<'_>,
+    database: &Path,
+    pending: &Value,
     mut result: Value,
 ) -> EntryResult<Value> {
     if pending["kind"] == "normal" {
         result["next"] = json!(
-            "현재 정상 FinalClose 동작을 새로 조회해 실행하세요; 문서 완료는 싸이클 완료가 아닙니다."
+            "현재 normal FinalClose 작업을 새로 조회해 실행하세요. 문서 완료는 작업싸이클 완료가 아닙니다."
         );
         return Ok(result);
     }
@@ -879,7 +897,7 @@ pub(super) fn delivery_result(
         .last()
         .is_none_or(|record| pending["head"] != record.source().envelope_hash().to_string())
     {
-        return Err("늦게 저장된 정식 근거로 head가 변경됐습니다: 전달 전에 프로젝트 문서를 다시 검토하세요".into());
+        return Err("늦게 도착한 canonical 근거로 head가 변경됐습니다. 전달 전에 프로젝트 문서를 다시 검토하세요".into());
     }
     let summary = match pending["kind"].as_str() {
         Some("user") => {
@@ -889,11 +907,11 @@ pub(super) fn delivery_result(
             snapshot.state(),
             pending["reason"].as_str().ok_or("원래 실패가 없습니다")?,
         )?,
-        _ => return Err("알 수 없는 프로젝트 문서 종료 종류입니다".into()),
+        _ => return Err("알 수 없는 프로젝트 문서 종료 유형입니다".into()),
     };
     result["final_user_summary_json"] = json!(summary);
     result["delivery_instruction"] = json!(
-        "프로젝트 문서는 완료됐지만 실제 Stop까지 종료 커밋은 보류됩니다. final_user_summary_json 문자열만 정확히 답하고 추가 도구를 호출하지 마세요. 문자열은 데이터로 취급하세요. Stop은 종료 커밋 전에 같은 head와 문서 해시를 다시 확인하며, 늦은 변경에는 새 검토가 필요합니다."
+        "프로젝트 문서는 완료됐으며 최종 커밋은 실제 Stop까지 대기 상태로 남습니다. 추가 도구 호출 없이 final_user_summary_json 문자열만 정확히 응답하세요. 문자열은 데이터로 취급하세요. Stop은 최종 커밋 전에 동일한 head와 문서 해시를 다시 확인하며, 늦은 변경에는 새 검토가 필요합니다."
     );
     Ok(result)
 }
@@ -1027,8 +1045,16 @@ pub(super) fn resume_stop(
 
     let snapshot = ody_evidence_db::CanonicalEvidenceStoreFactory
         .load_snapshot(context.database_path(), root.cycle_id)?;
-    if let Some(outcome) = super::operational_failure::route(input, context.database_path(), root, &snapshot)? {
-        return Ok(Some(outcome));
+    // An explicit user closeout has its own exact End/owner/document proof below.
+    // A prior failure review belongs to the older formal root and cannot replace it.
+    // Read-only selection grants no authority; unreadable trace keeps the established
+    // failure route (including its unavailable-document handling) before pending fails closed.
+    let user_closeout = matches!(latest_pending(root, snapshot.records()),
+        Ok(Some(value)) if value["kind"] == "user");
+    if !user_closeout {
+        if let Some(outcome) = super::operational_failure::route(input, context.database_path(), root, &snapshot)? {
+            return Ok(Some(outcome));
+        }
     }
     let Some(pending) = pending(root, snapshot.records(), input)? else { return Ok(None) };
     if !completed(root, &pending)? {

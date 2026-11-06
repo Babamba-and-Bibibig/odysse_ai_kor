@@ -45,11 +45,11 @@ const MAX_VISIBLE_PAYLOAD_CHARS: usize = 8 * 1024;
 const HUMAN_AGENT_RETURN_UNAVAILABLE_DETAIL: &str =
     "child 반환 record는 관측되었지만 strict 상관 검증을 통과한 UTF-8 원문은 사용할 수 없습니다";
 const STRICT_STAGE5_AGENT_RETURN_DETAIL: &str =
-    "strict Stage 5 code-change return body is projected only by detailed Authority code_changes";
+    "엄격한 Stage 5 코드 변경 반환 본문은 상세 Authority의 code_changes에만 표시됩니다";
 const STRICT_STAGE6_AGENT_RETURN_DETAIL: &str =
-    "strict Stage 6 review return body is projected only by detailed Authority review_findings";
+    "엄격한 Stage 6 검토 반환 본문은 상세 Authority의 review_findings에만 표시됩니다";
 const STRICT_STAGE7_AGENT_RETURN_DETAIL: &str =
-    "strict Stage 7 code-change return body is projected only by detailed Authority code_changes";
+    "엄격한 Stage 7 코드 변경 반환 본문은 상세 Authority의 code_changes에만 표시됩니다";
 const STAGE9_REPORTER_HANDOFF_HEADER: &str = "XAVI_STAGE9_REPORTER_FILE_HANDOFF_V1";
 const STAGE9_REPORTER_JSON_BEGIN: &str = "<!-- XAVI_STAGE9_REPORTER_JSON_BEGIN -->";
 const STAGE9_REPORTER_JSON_END: &str = "<!-- XAVI_STAGE9_REPORTER_JSON_END -->";
@@ -99,15 +99,15 @@ impl ProjectCycleCatalogReader {
         )?;
         let ody_root = require_plain_directory(
             &bootstrap_root.join(".xavi"),
-            "BootstrapRoot .xavi directory",
+            "BootstrapRoot .xavi 디렉터리",
             CycleCatalogReadErrorKind::Unavailable,
         )?;
         let bootstrap_cycles_root = require_plain_directory(
             &ody_root.join("cycles"),
-            "BootstrapRoot cycle directory",
+            "BootstrapRoot 작업싸이클 디렉터리",
             CycleCatalogReadErrorKind::Unavailable,
         )?;
-        require_direct_child(&ody_root, &bootstrap_cycles_root, "BootstrapRoot cycle directory")?;
+        require_direct_child(&ody_root, &bootstrap_cycles_root, "BootstrapRoot 작업싸이클 디렉터리")?;
         Ok(Self { bootstrap_cycles_root, evidence_payload_filter: unchanged_evidence_payload })
     }
 
@@ -131,7 +131,7 @@ impl ProjectCycleCatalogReader {
         let frozen = read_frozen_authority_reporter_input(&draft, injection)?;
         let output = result
             .stage9_presentation_return()
-            .map_err(|error| integrity(format!("reporter return cannot decode: {error}")))?;
+            .map_err(|error| integrity(format!("보고 담당 반환을 디코딩할 수 없습니다: {error}")))?;
         let presentations = frozen.bind_presentations(output)?;
         frozen.project_presentation_label(&draft, presentations)?;
         Ok(())
@@ -161,17 +161,17 @@ impl ProjectCycleCatalogReader {
     ) -> CycleCatalogReadResult<()> {
         let cycle_id = &draft.cycle_id;
         let project_root =
-            project_root.to_str().ok_or_else(|| integrity("ProjectRoot is not valid UTF-8"))?;
+            project_root.to_str().ok_or_else(|| integrity("ProjectRoot가 유효한 UTF-8이 아닙니다"))?;
         let authority =
             ControlBoundaryService::recovery_authority_from_snapshot(draft.snapshot.records())
                 .map_err(|error| {
                     integrity(format!(
-                        "cycle {cycle_id:?} recovery authority cannot be reconstructed: {error}"
+                        "작업싸이클 {cycle_id:?}의 복구 권한을 재구성할 수 없습니다: {error}"
                     ))
                 })?;
         if authority.repository_root() != project_root {
             return Err(integrity(
-                "canonical cycle authority differs from the selected ProjectRoot",
+                "정본 작업싸이클 권한이 선택한 ProjectRoot와 다릅니다",
             ));
         }
         Ok(())
@@ -181,37 +181,37 @@ impl ProjectCycleCatalogReader {
         let mut databases = Vec::new();
         let entries = fs::read_dir(&self.bootstrap_cycles_root).map_err(|error| {
             unavailable(format!(
-                "project cycle directory cannot be read at {}: {error}",
+                "프로젝트 작업싸이클 디렉터리를 경로 {}에서 읽을 수 없습니다: {error}",
                 self.bootstrap_cycles_root.display()
             ))
         })?;
         for entry in entries {
             let entry = entry.map_err(|error| {
-                unavailable(format!("project cycle directory entry cannot be read: {error}"))
+                unavailable(format!("프로젝트 작업싸이클 디렉터리 항목을 읽을 수 없습니다: {error}"))
             })?;
             let directory_id = entry
                 .file_name()
                 .into_string()
-                .map_err(|_| rejected("project cycle directory name is not valid UTF-8"))?;
+                .map_err(|_| rejected("프로젝트 작업싸이클 디렉터리 이름이 유효한 UTF-8이 아닙니다"))?;
             validate_directory_identity(&directory_id)?;
             let cycle_directory = require_plain_directory(
                 &entry.path(),
-                "formal cycle entry",
+                "정식 작업싸이클 항목",
                 CycleCatalogReadErrorKind::Rejected,
             )?;
             require_direct_child(
                 &self.bootstrap_cycles_root,
                 &cycle_directory,
-                "formal cycle entry",
+                "정식 작업싸이클 항목",
             )?;
             let database_path = require_plain_file(
                 &cycle_directory.join("canonical.sqlite3"),
-                "formal cycle canonical database",
+                "정식 작업싸이클 정본 데이터베이스",
             )?;
             require_direct_child(
                 &cycle_directory,
                 &database_path,
-                "formal cycle canonical database",
+                "정식 작업싸이클 정본 데이터베이스",
             )?;
             databases.push(DiscoveredDatabase { directory_id, database_path });
         }
@@ -228,7 +228,7 @@ impl ProjectCycleCatalogReader {
             .map_err(|error| {
                 store_error(
                     format!(
-                        "canonical database {} cannot be opened read-only",
+                        "정본 데이터베이스 {}을(를) 읽기 전용으로 열 수 없습니다",
                         discovered.database_path.display()
                     ),
                     error,
@@ -237,7 +237,7 @@ impl ProjectCycleCatalogReader {
         let cycle_ids = store.read_cycle_ids().map_err(|error| {
             store_error(
                 format!(
-                    "canonical database {} cycle identities cannot be read",
+                    "정본 데이터베이스 {}의 작업싸이클 식별자를 읽을 수 없습니다",
                     discovered.database_path.display()
                 ),
                 error,
@@ -248,7 +248,7 @@ impl ProjectCycleCatalogReader {
             [cycle_id] => cycle_id,
             _ => {
                 return Err(integrity(format!(
-                    "canonical database {} must contain exactly one cycle identity; observed {}",
+                    "정본 데이터베이스 {}에는 작업싸이클 식별자가 정확히 하나 있어야 합니다; 관측된 수 {}",
                     discovered.database_path.display(),
                     cycle_ids.len()
                 )));
@@ -256,21 +256,21 @@ impl ProjectCycleCatalogReader {
         };
         if cycle_id != &discovered.directory_id {
             return Err(integrity(format!(
-                "cycle directory identity {:?} does not match stored identity {:?}",
+                "작업싸이클 디렉터리 식별자 {:?}이(가) 저장된 식별자 {:?}와 일치하지 않습니다",
                 discovered.directory_id, cycle_id
             )));
         }
 
         let service = CanonicalEvidenceService::new(store);
         let snapshot = service.read_cycle_snapshot(cycle_id).map_err(|error| {
-            integrity(format!("cycle {cycle_id:?} cannot be read and replayed: {error}"))
+            integrity(format!("작업싸이클 {cycle_id:?}을(를) 읽고 재생할 수 없습니다: {error}"))
         })?;
         let first_captured_at = snapshot
             .records()
             .first()
             .map(|record| record.source().captured_at().to_owned())
             .ok_or_else(|| {
-                integrity(format!("cycle {cycle_id:?} has an identity but no canonical records"))
+                integrity(format!("작업싸이클 {cycle_id:?}에 식별자는 있지만 정본 기록이 없습니다"))
             })?;
         Ok(Some(CycleProjectionDraft {
             database_path: discovered.database_path.clone(),
@@ -290,7 +290,7 @@ impl ProjectCycleCatalogReader {
             };
             if !identities.insert(draft.cycle_id.clone()) {
                 return Err(integrity(format!(
-                    "duplicate canonical cycle identity {:?}",
+                    "정본 작업싸이클 식별자 {:?}이(가) 중복됩니다",
                     draft.cycle_id
                 )));
             }
@@ -308,17 +308,17 @@ impl ProjectCycleCatalogReader {
         validate_directory_identity(cycle_id)?;
         let cycle_directory = require_plain_directory(
             &self.bootstrap_cycles_root.join(cycle_id),
-            "formal cycle entry",
+            "정식 작업싸이클 항목",
             CycleCatalogReadErrorKind::Unavailable,
         )?;
-        require_direct_child(&self.bootstrap_cycles_root, &cycle_directory, "formal cycle entry")?;
+        require_direct_child(&self.bootstrap_cycles_root, &cycle_directory, "정식 작업싸이클 항목")?;
         let database_path = require_plain_file(
             &cycle_directory.join("canonical.sqlite3"),
-            "formal cycle canonical database",
+            "정식 작업싸이클 정본 데이터베이스",
         )?;
-        require_direct_child(&cycle_directory, &database_path, "formal cycle canonical database")?;
+        require_direct_child(&cycle_directory, &database_path, "정식 작업싸이클 정본 데이터베이스")?;
         self.read_draft(&DiscoveredDatabase { directory_id: cycle_id.to_owned(), database_path })?
-            .ok_or_else(|| integrity(format!("cycle {cycle_id:?} has no canonical records")))
+            .ok_or_else(|| integrity(format!("작업싸이클 {cycle_id:?}에 정본 기록이 없습니다")))
     }
 }
 
@@ -332,7 +332,7 @@ impl CycleCatalogReader for ProjectCycleCatalogReader {
                     .ok()
                     .and_then(|index| index.checked_add(1))
                     .and_then(NonZeroU64::new)
-                    .ok_or_else(|| integrity("project cycle presentation sequence overflow"))?;
+                    .ok_or_else(|| integrity("프로젝트 작업싸이클 표시 순번이 오버플로했습니다"))?;
                 project_cycle(sequence, &draft)
             })
             .collect()
@@ -367,23 +367,23 @@ fn project_cycle(
             record.source().stage() == CanonicalStage::UserRequest
                 && record.source().kind() == CanonicalSourceKind::UserBoundary
         })
-        .map(|record| observed_payload(record, "Stage 1 user boundary"))
+        .map(|record| observed_payload(record, "Stage 1 사용자 경계"))
         .transpose()?
-        .unwrap_or(not_observed_evidence("no Stage 1 user-boundary source was observed")?);
+        .unwrap_or(not_observed_evidence("Stage 1의 user-boundary 출처가 관측되지 않았습니다")?);
     let final_close_record = records
         .iter()
         .rev()
         .find(|record| record.source().kind() == CanonicalSourceKind::FinalClose);
     let final_close = final_close_record
         .map(|record| observed_payload(record, if is_operational_failure_termination(record) {
-            "Ody operational failure at original stage"
+            "원래 단계에서 발생한 Ody 운영 실패"
         } else { "Stage 10 FinalClose" }))
         .transpose()?
         .unwrap_or(match draft.snapshot.state().view() {
             CycleStateView::InterruptedHandoffComplete => {
-                not_applicable_evidence("truthful interrupted terminal has no Stage 10 FinalClose")?
+                not_applicable_evidence("실제 중단 상태를 반영한 종결에는 Stage 10 FinalClose가 없습니다")?
             }
-            _ => not_observed_evidence("Stage 10 FinalClose was not observed")?,
+            _ => not_observed_evidence("Stage 10 FinalClose가 관측되지 않았습니다")?,
         });
     let final_outcome = final_close_record.map(final_close_outcome).transpose()?;
 
@@ -404,9 +404,9 @@ fn project_cycle(
     let presentation_label = project_presentation_label(&draft)?;
     let stage9_artifact_manifest_hash = project_stage9_artifact_manifest_hash(records)?;
     let row_count = NonZeroU64::new(
-        u64::try_from(records.len()).map_err(|_| integrity("canonical row count exceeds u64"))?,
+        u64::try_from(records.len()).map_err(|_| integrity("정본 행 수가 u64 범위를 초과합니다"))?,
     )
-    .ok_or_else(|| integrity("canonical cycle must contain at least one record"))?;
+    .ok_or_else(|| integrity("정본 작업싸이클에는 기록이 하나 이상 있어야 합니다"))?;
     let head_hash = records.last().expect("nonzero row count was checked").after_state().digest();
 
     CycleReportSummary::new(CycleReportSummaryInput {
@@ -481,7 +481,7 @@ fn project_presentation_label(
     let presentations = injection
         .decode_stage9_presentation_return(return_record.source().payload())
         .map_err(|error| {
-            integrity(format!("accepted V2 Stage 9 developer presentations cannot decode: {error}"))
+            integrity(format!("채택된 V2 Stage 9 개발자용 설명을 디코딩할 수 없습니다: {error}"))
         })?;
     let presentations = frozen_input.bind_presentations(presentations)?;
     frozen_input.project_presentation_label(draft, presentations)
@@ -495,7 +495,7 @@ fn accepted_authority_stage9_reporter(
     for record in draft.snapshot.records() {
         let next_state = record.validate_replay(replay_state).map_err(|error| {
             integrity(format!(
-                "record {:?} cannot replay for the historical presentation label: {error}",
+                "기록 {:?}을(를) 과거 표시 제목을 위해 재생할 수 없습니다: {error}",
                 record.source().record_id()
             ))
         })?;
@@ -508,7 +508,7 @@ fn accepted_authority_stage9_reporter(
             )
             .ok_or_else(|| {
                 integrity(format!(
-                    "Stage 9 record {:?} has no factual attempt",
+                    "Stage 9 기록 {:?}에 실제 시도가 없습니다",
                     record.source().record_id()
                 ))
             })?;
@@ -518,7 +518,7 @@ fn accepted_authority_stage9_reporter(
     }
     if replay_state != draft.snapshot.state() {
         return Err(integrity(
-            "historical presentation replay did not match the canonical snapshot",
+            "과거 설명 재생 결과가 정본 스냅샷과 일치하지 않습니다",
         ));
     }
 
@@ -553,12 +553,12 @@ fn accepted_authority_stage9_reporter(
         }
         if accepted.len() != 1 || injection_records.len() != 1 {
             return Err(integrity(
-                "accepted V2 Stage 9 attempt has duplicate acceptance or injection evidence",
+                "채택된 V2 Stage 9 시도에 채택 또는 주입 근거가 중복됩니다",
             ));
         }
         let injection = CompleteDelegatedInjection::decode(injection_records[0].source().payload())
             .map_err(|error| {
-                integrity(format!("accepted V2 Stage 9 injection cannot decode: {error}"))
+                integrity(format!("채택된 V2 Stage 9 주입을 디코딩할 수 없습니다: {error}"))
             })?;
         if injection.cycle_id() != draft.cycle_id.as_str()
             || injection.attempt().stage() != CanonicalStage::ReportClose
@@ -568,7 +568,7 @@ fn accepted_authority_stage9_reporter(
                 .is_some_and(Stage9ReporterContractVersion::uses_authority_owner)
         {
             return Err(integrity(
-                "accepted V2 Stage 9 injection differs from its canonical cycle attempt",
+                "채택된 V2 Stage 9 주입이 정본 작업싸이클 시도와 다릅니다",
             ));
         }
         let returns = delegated_followup::select_result(&records)
@@ -594,7 +594,7 @@ fn accepted_authority_stage9_reporter(
             || returns[0].order() >= accepted[0].order()
         {
             return Err(integrity(
-                "accepted V2 Stage 9 injection, return, and acceptance are not exact and ordered",
+                "채택된 V2 Stage 9 주입·반환·채택이 정확히 연결되지 않았거나 순서가 올바르지 않습니다",
             ));
         }
         accepted_v2.push((injection, returns[0]));
@@ -603,7 +603,7 @@ fn accepted_authority_stage9_reporter(
         0 => Ok(None),
         1 => Ok(accepted_v2.pop()),
         _ => {
-            Err(integrity("canonical cycle contains multiple accepted V2 Stage 9 reporter chains"))
+            Err(integrity("정본 작업싸이클에 채택된 V2 Stage 9 보고 담당 체인이 여러 개 있습니다"))
         }
     }
 }
@@ -664,22 +664,22 @@ fn stage8_check_matrix(
     attempt_lineage: &[&StoredCanonicalSource],
 ) -> CycleCatalogReadResult<Option<Stage8CheckMatrix>> {
     let lineage_returns = delegated_followup::select_result(attempt_lineage)
-        .map_err(|_| integrity("one Stage 8 attempt lineage contains multiple child returns"))?
+        .map_err(|_| integrity("하나의 Stage 8 시도 계보에 하위 에이전트 반환이 여러 개 있습니다"))?
         .into_iter()
         .collect::<Vec<_>>();
     let visible_returns = delegated_followup::select_result(visible_records)
-        .map_err(|_| integrity("one visible Stage 8 attempt contains multiple child returns"))?
+        .map_err(|_| integrity("표시되는 하나의 Stage 8 시도에 하위 에이전트 반환이 여러 개 있습니다"))?
         .into_iter()
         .collect::<Vec<_>>();
     let selected_injection = ody_application::services::delegated_lifecycle_service::initial_review::select_injection(attempt_lineage)
-        .map_err(|error| integrity(format!("one Stage 8 attempt lineage contains multiple injection bundles or invalid revisions: {error}")))?;
+        .map_err(|error| integrity(format!("하나의 Stage 8 시도 계보에 여러 주입 묶음 또는 유효하지 않은 개정이 있습니다: {error}")))?;
     if lineage_returns.len() > 1 {
-        return Err(integrity("one Stage 8 attempt lineage contains multiple child returns"));
+        return Err(integrity("하나의 Stage 8 시도 계보에 하위 에이전트 반환이 여러 개 있습니다"));
     }
     let injection = selected_injection
         .map(|record| {
             CompleteDelegatedInjection::decode(record.source().payload())
-                .map_err(|error| integrity(format!("Stage 8 injection cannot decode: {error}")))
+                .map_err(|error| integrity(format!("Stage 8 주입을 디코딩할 수 없습니다: {error}")))
         })
         .transpose()?;
     if let Some(injection) = &injection {
@@ -688,14 +688,14 @@ fn stage8_check_matrix(
             || injection_attempt.sequence() != attempt_sequence
         {
             return Err(integrity(
-                "Stage 8 attempt lineage contains an injection from another stage or attempt",
+                "Stage 8 시도 계보에 다른 단계 또는 시도의 주입이 포함되어 있습니다",
             ));
         }
     }
     if lineage_returns.is_empty() {
         if !visible_returns.is_empty() {
             return Err(integrity(
-                "a visible Stage 8 return is absent from its full attempt lineage",
+                "표시되는 Stage 8 반환이 해당 시도의 전체 계보에 없습니다",
             ));
         }
         return Ok(None);
@@ -703,13 +703,13 @@ fn stage8_check_matrix(
     let return_record = lineage_returns[0];
     let Some(injection) = injection else {
         return Err(integrity(
-            "a Stage 8 attempt return has no injection bundle in its full lineage",
+            "Stage 8 시도 반환의 전체 계보에 주입 묶음이 없습니다",
         ));
     };
     let matrix = if injection.declares_stage8_check_matrix_contract() {
         Some(
             ody_application::services::selective_verification::validate_return_with_records(&injection, return_record.source().payload(), &attempt_lineage.iter().map(|r| (*r).clone()).collect::<Vec<_>>()).map_err(
-                |error| integrity(format!("Stage 8 typed check matrix cannot decode: {error}")),
+                |error| integrity(format!("Stage 8 정형 검사 매트릭스를 디코딩할 수 없습니다: {error}")),
             )?,
         )
     } else {
@@ -720,11 +720,11 @@ fn stage8_check_matrix(
         [visible_return] if std::ptr::eq(*visible_return, return_record) => {}
         [_] => {
             return Err(integrity(
-                "the visible Stage 8 return differs from the full attempt lineage return",
+                "표시되는 Stage 8 반환이 시도 전체 계보의 반환과 다릅니다",
             ));
         }
         _ => {
-            return Err(integrity("one visible Stage 8 attempt contains multiple child returns"));
+            return Err(integrity("표시되는 하나의 Stage 8 시도에 하위 에이전트 반환이 여러 개 있습니다"));
         }
     }
     Ok(matrix)
@@ -737,12 +737,12 @@ fn read_frozen_authority_reporter_input(
     let version = injection
         .stage9_reporter_contract_version()
         .filter(|version| version.uses_authority_owner())
-        .ok_or_else(|| integrity("reporter input has no authority-aware declaration"))?;
+        .ok_or_else(|| integrity("보고 담당 입력에 권한 인식 선언이 없습니다"))?;
     let format = hierarchy::reporter_input_format_identifier(version);
     let version_wire = hierarchy::reporter_contract_version_wire_value(version);
     if injection.work_information() != format {
         return Err(integrity(
-            "accepted V2 Stage 9 injection has a different reporter input format",
+            "채택된 V2 Stage 9 주입의 보고 담당 입력 형식이 다릅니다",
         ));
     }
     let handoff = injection.stage_work_input();
@@ -752,13 +752,13 @@ fn read_frozen_authority_reporter_input(
         || historical_handoff_field(handoff, "LOGICAL_CYCLE_ID")? != draft.cycle_id.as_str()
     {
         return Err(integrity(
-            "accepted V2 Stage 9 handoff differs from its cycle or version binding",
+            "채택된 V2 Stage 9 인계가 작업싸이클 또는 버전 연결 정보와 다릅니다",
         ));
     }
     let attempt_sequence = historical_handoff_field(handoff, "STAGE9_ATTEMPT_SEQUENCE")?;
     let expected_attempt_sequence = injection.attempt().sequence().get().to_string();
     if attempt_sequence != expected_attempt_sequence.as_str() {
-        return Err(integrity("accepted V2 Stage 9 handoff has a different attempt sequence"));
+        return Err(integrity("채택된 V2 Stage 9 인계의 시도 순번이 다릅니다"));
     }
     let expected_stage8_prefix =
         historical_handoff_field(handoff, version.cutoff_field())?;
@@ -767,81 +767,81 @@ fn read_frozen_authority_reporter_input(
         historical_handoff_field(handoff, "REPORTER_INPUT_FILE_BYTE_LENGTH")?;
     let expected_length = expected_length_text
         .parse::<u64>()
-        .map_err(|_| integrity("accepted V2 reporter input byte length is invalid"))?;
+        .map_err(|_| integrity("채택된 V2 보고 담당 입력의 바이트 길이가 올바르지 않습니다"))?;
     let canonical_expected_length = expected_length.to_string();
     if expected_length_text != canonical_expected_length.as_str() {
-        return Err(integrity("accepted V2 reporter input byte length is not canonical"));
+        return Err(integrity("채택된 V2 보고 담당 입력의 바이트 길이가 정규 표기가 아닙니다"));
     }
     let requested_path =
         PathBuf::from(historical_handoff_field(handoff, "REPORTER_INPUT_FILE_PATH")?);
     let cycle_root = draft
         .database_path
         .parent()
-        .ok_or_else(|| integrity("canonical cycle database has no cycle directory"))?;
-    let canonical_path = require_plain_file(&requested_path, "accepted V2 reporter input")?;
+        .ok_or_else(|| integrity("정본 작업싸이클 데이터베이스에 작업싸이클 디렉터리가 없습니다"))?;
+    let canonical_path = require_plain_file(&requested_path, "채택된 V2 보고 담당 입력")?;
     if requested_path != canonical_path {
-        return Err(integrity("accepted V2 reporter input path is not canonical"));
+        return Err(integrity("채택된 V2 보고 담당 입력 경로가 정규 경로가 아닙니다"));
     }
-    require_direct_child(cycle_root, &canonical_path, "accepted V2 reporter input")?;
+    require_direct_child(cycle_root, &canonical_path, "채택된 V2 보고 담당 입력")?;
     let expected_file_name = format!("stage9-reporter-input-{expected_hash}.md");
     if canonical_path.file_name().and_then(|value| value.to_str())
         != Some(expected_file_name.as_str())
     {
         return Err(integrity(
-            "accepted V2 reporter input file name differs from its declared hash",
+            "채택된 V2 보고 담당 입력 파일명이 선언된 해시와 다릅니다",
         ));
     }
     let bytes = fs::read(&canonical_path).map_err(|error| {
-        unavailable(format!("accepted V2 reporter input cannot be read: {error}"))
+        unavailable(format!("채택된 V2 보고 담당 입력을 읽을 수 없습니다: {error}"))
     })?;
     let observed_length = u64::try_from(bytes.len())
-        .map_err(|_| integrity("accepted V2 reporter input length exceeds u64"))?;
+        .map_err(|_| integrity("채택된 V2 보고 담당 입력 길이가 u64 범위를 초과합니다"))?;
     if observed_length != expected_length
         || Sha256Digest::of_payload(&bytes).to_string() != expected_hash
     {
-        return Err(integrity("accepted V2 reporter input differs from its exact handoff binding"));
+        return Err(integrity("채택된 V2 보고 담당 입력이 정확한 인계 연결 정보와 다릅니다"));
     }
     let text = std::str::from_utf8(&bytes)
-        .map_err(|_| integrity("accepted V2 reporter input is not valid UTF-8"))?;
+        .map_err(|_| integrity("채택된 V2 보고 담당 입력이 유효한 UTF-8이 아닙니다"))?;
     if text.matches(STAGE9_REPORTER_JSON_BEGIN).count() != 1
         || text.matches(STAGE9_REPORTER_JSON_END).count() != 1
     {
-        return Err(integrity("accepted V2 reporter input has invalid JSON markers"));
+        return Err(integrity("채택된 V2 보고 담당 입력의 JSON 마커가 올바르지 않습니다"));
     }
     let (_, after_begin) = text
         .split_once(STAGE9_REPORTER_JSON_BEGIN)
-        .ok_or_else(|| integrity("accepted V2 reporter input lacks its JSON start marker"))?;
+        .ok_or_else(|| integrity("채택된 V2 보고 담당 입력에 JSON 시작 마커가 없습니다"))?;
     let (serialized_handoff, _) = after_begin
         .split_once(STAGE9_REPORTER_JSON_END)
-        .ok_or_else(|| integrity("accepted V2 reporter input lacks its JSON end marker"))?;
+        .ok_or_else(|| integrity("채택된 V2 보고 담당 입력에 JSON 종료 마커가 없습니다"))?;
     let encoded: serde_json::Value =
         serde_json::from_str(serialized_handoff.trim()).map_err(|error| {
-            integrity(format!("accepted V2 reporter input JSON is invalid: {error}"))
+            integrity(format!("채택된 V2 보고 담당 입력의 JSON이 올바르지 않습니다: {error}"))
         })?;
     if version == ody_domain::canonical_delegation::Stage9ReporterContractVersion::V5 {
         let rows = draft.snapshot.records();
         let position = rows.iter().position(|row| row.source().kind() == CanonicalSourceKind::InjectionBundle
-            && row.source().payload() == injection.encode()).ok_or_else(|| integrity("report injection absent"))?;
+            && row.source().payload() == injection.encode()).ok_or_else(|| integrity("보고 지시 주입이 없습니다"))?;
         let expected = ody_application::services::stage_transition::report_reentry_binding(
             &rows[..position], injection.attempt().sequence().get()).map_err(integrity)?;
         if encoded["report_reentry"] != expected {
-            return Err(integrity("report reentry selection differs from its exact injection prefix"));
+            return Err(integrity("보고 재진입 선택이 정확한 주입 이전 기록 범위와 다릅니다"));
         }
     }
     let frozen_boundary = encoded
         .get("pre_reporter_boundary")
         .and_then(|boundary| boundary.get("canonical"))
-        .ok_or_else(|| integrity("accepted V2 reporter input lacks its frozen boundary"))?;
+        .ok_or_else(|| integrity("채택된 V2 보고 담당 입력에 고정된 경계가 없습니다"))?;
     let frozen_cutoff_record_id = frozen_boundary
         .get("record_id")
         .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| integrity("accepted V2 reporter input cutoff identity is invalid"))?;
+        .ok_or_else(|| integrity("채택된 V2 보고 담당 입력의 기준점 식별자가 올바르지 않습니다"))?;
     let cutoff_record = draft
         .snapshot
         .records()
         .iter()
         .find(|record| record.source().record_id() == frozen_cutoff_record_id)
-        .ok_or_else(|| integrity("accepted V2 reporter input cutoff is not canonical"))?;
+        .ok_or_else(|| integrity("채택된 V2 보고 담당 입력의 기준점이 정본 기록에 없습니다"))?;
     let accepted_for_report = matches!(
         cutoff_record.action(),
         Some(PersistedCycleAction::Judgment(action))
@@ -851,14 +851,14 @@ fn read_frozen_authority_reporter_input(
     if matches!(cutoff_record.action(), Some(PersistedCycleAction::Judgment(action))
         if action.kind() == JudgmentKind::AcceptedIncompleteForReport)
         != (version == ody_domain::canonical_delegation::Stage9ReporterContractVersion::V6) {
-        return Err(integrity("stored reporter version differs from its Stage 8 reporting judgment"));
+        return Err(integrity("저장된 보고 담당 버전이 Stage 8 보고 판정과 다릅니다"));
     }
     let partial = version == ody_domain::canonical_delegation::Stage9ReporterContractVersion::V7;
     if partial != ody_application::services::partial_report::is_record(cutoff_record) {
-        return Err(integrity("stored reporter version differs from partial-report authority"));
+        return Err(integrity("저장된 보고 담당 버전이 부분 보고 권한과 다릅니다"));
     }
     if partial && encoded["partial_report"] != hierarchy::partial_report_binding(cutoff_record)? {
-        return Err(integrity("stored partial-report evidence differs from canonical source"));
+        return Err(integrity("저장된 부분 보고 근거가 정본 출처와 다릅니다"));
     }
     let cutoff_envelope_hash = cutoff_record.source().envelope_hash().to_string();
     let cutoff_after_state_hash = cutoff_record.after_state().digest().to_string();
@@ -876,7 +876,7 @@ fn read_frozen_authority_reporter_input(
         || frozen_boundary.get("prefix_digest").and_then(serde_json::Value::as_str)
             != Some(expected_stage8_prefix)
     {
-        return Err(integrity("accepted V2 reporter input differs from its exact Stage 8 cutoff"));
+        return Err(integrity("채택된 V2 보고 담당 입력이 정확한 Stage 8 기준점과 다릅니다"));
     }
     FrozenStage9ReporterInput::new(version, format, serialized_handoff.trim())
 }
@@ -887,7 +887,7 @@ fn historical_handoff_field<'a>(handoff: &'a str, field: &str) -> CycleCatalogRe
     let value = values.next();
     if values.next().is_some() || value.is_none_or(|value| value.is_empty()) {
         return Err(integrity(format!(
-            "accepted V2 Stage 9 handoff has invalid duplicate or blank {field}"
+            "채택된 V2 Stage 9 인계에 중복되거나 비어 있는 유효하지 않은 필드가 있습니다: {field}"
         )));
     }
     Ok(value.expect("the nonempty handoff field was checked"))
@@ -899,15 +899,15 @@ fn final_close_outcome(
     if is_failure_termination(record) {
         ody_domain::canonical_close::FailureTerminationEvidence::decode(record.source().payload())
             .map(|_| FinalReportOutcome::Failed)
-            .map_err(|error| integrity(format!("failure FinalClose cannot decode: {error}")))
+            .map_err(|error| integrity(format!("실패 FinalClose를 디코딩할 수 없습니다: {error}")))
     } else if is_user_termination(record) {
         UserTerminationEvidenceV1::decode(record.source().payload())
             .map(|_| FinalReportOutcome::Incomplete)
-            .map_err(|error| integrity(format!("user-requested FinalClose cannot decode: {error}")))
+            .map_err(|error| integrity(format!("사용자가 요청한 FinalClose를 디코딩할 수 없습니다: {error}")))
     } else {
         FinalReportEvidence::decode(record.source().payload())
             .map(|evidence| evidence.outcome())
-            .map_err(|error| integrity(format!("Stage 10 FinalClose cannot decode: {error}")))
+            .map_err(|error| integrity(format!("Stage 10 FinalClose를 디코딩할 수 없습니다: {error}")))
     }
 }
 
@@ -937,7 +937,7 @@ fn project_stages(
     for record in records {
         let next_state = record.validate_replay(replay_state).map_err(|error| {
             integrity(format!(
-                "record {:?} cannot be replayed for report projection: {error}",
+                "기록 {:?}을(를) 보고 투영을 위해 재생할 수 없습니다: {error}",
                 record.source().record_id()
             ))
         })?;
@@ -945,7 +945,7 @@ fn project_stages(
         let attempt_sequence = factual_attempt_sequence(replay_state, next_state, record, records)
             .ok_or_else(|| {
                 integrity(format!(
-                    "record {:?} cannot be assigned to its factual Stage {} attempt",
+                    "기록 {:?}을(를) 실제 Stage {} 시도에 배정할 수 없습니다",
                     record.source().record_id(),
                     record_stage.number()
                 ))
@@ -955,7 +955,7 @@ fn project_stages(
     }
     if replay_state != expected_final_state {
         return Err(integrity(
-            "report projection replay did not match the validated cycle snapshot state",
+            "보고 투영 재생 결과가 검증된 작업싸이클 스냅샷 상태와 일치하지 않습니다",
         ));
     }
 
@@ -1031,7 +1031,7 @@ fn project_exchange_with_lineage(
         })
         .map(|record| observed_for_record(record, human_payload_detail(record)))
         .transpose()?
-        .unwrap_or(not_observed_evidence("delegated injection boundary was not observed")?);
+        .unwrap_or(not_observed_evidence("위임 지시 주입 경계가 관측되지 않았습니다")?);
     let pre = find_dispatch(records, DelegatedDispatchPhase::PreToolUse);
     let post = find_dispatch(records, DelegatedDispatchPhase::PostToolUse);
     let judgment_record = records
@@ -1043,13 +1043,13 @@ fn project_exchange_with_lineage(
         .map(|record| observed_for_record(record, dispatch_detail(record)))
         .transpose()?
         .unwrap_or(not_observed_evidence(
-            "selected delegated PreToolUse boundary was not observed",
+            "선택된 위임 PreToolUse 경계가 관측되지 않았습니다",
         )?);
     let post_hook = post
         .map(|record| observed_for_record(record, dispatch_detail(record)))
         .transpose()?
         .unwrap_or(not_observed_evidence(
-            "correlated delegated PostToolUse boundary was not observed",
+            "상관관계가 확인된 위임 PostToolUse 경계가 관측되지 않았습니다",
         )?);
     let logical_task = pre
         .or(post)
@@ -1059,11 +1059,11 @@ fn project_exchange_with_lineage(
             };
             observed_for_record(
                 record,
-                format!("logical task {}", action.boundary().correlation().logical_task_name()),
+                format!("논리 작업 {}", action.boundary().correlation().logical_task_name()),
             )
         })
         .transpose()?
-        .unwrap_or(not_observed_evidence("delegated logical task identity was not observed")?);
+        .unwrap_or(not_observed_evidence("위임 논리 작업 식별자가 관측되지 않았습니다")?);
     let runtime_identity = project_runtime_identity(records)?;
     let agent_return = project_agent_return(records, attempt_lineage)?;
     let (judgment, rationale, next_decision) = if let Some(record) = judgment_record {
@@ -1077,9 +1077,9 @@ fn project_exchange_with_lineage(
         )
     } else {
         (
-            not_observed_evidence("orchestra judgment was not observed")?,
-            not_observed_evidence("orchestra rationale was not observed")?,
-            not_observed_evidence("orchestra next decision was not observed")?,
+            not_observed_evidence("오케스트라 판정이 관측되지 않았습니다")?,
+            not_observed_evidence("오케스트라 판단 근거가 관측되지 않았습니다")?,
+            not_observed_evidence("오케스트라의 다음 결정이 관측되지 않았습니다")?,
         )
     };
 
@@ -1103,7 +1103,7 @@ fn project_agent_return(
     let Some(return_record) =
         delegated_followup::select_result(records).map_err(|error| integrity(error.to_string()))?
     else {
-        return not_observed_evidence("delegated child return was not observed");
+        return not_observed_evidence("위임된 하위 에이전트의 반환이 관측되지 않았습니다");
     };
     let injection =
         ody_application::services::delegated_lifecycle_service::initial_review::select_injection(
@@ -1180,7 +1180,7 @@ fn project_runtime_identity(
         observed_for_record(
             record,
             format!(
-                "runtime agent {} type={} child_turn={}",
+                "런타임 에이전트 {} type={} child_turn={}",
                 boundary.runtime_agent_id(),
                 boundary.runtime_agent_type(),
                 boundary.child_runtime_turn_id()
@@ -1198,7 +1198,7 @@ fn project_runtime_identity(
         observed_for_record(
             record,
             format!(
-                "early Stop from runtime agent {} type={} child_turn={}",
+                "조기 Stop 발생, 런타임 에이전트 {} type={} child_turn={}",
                 boundary.runtime_agent_id(),
                 boundary.runtime_agent_type(),
                 boundary.child_runtime_turn_id()
@@ -1216,19 +1216,19 @@ fn project_unbound_runtime_identity(
     if let Some(record) = binding {
         return match record.source().runtime().runtime_agent_id() {
             ProvenanceRef::Known(value) => {
-                observed_for_record(record, format!("runtime agent {value}"))
+                observed_for_record(record, format!("런타임 에이전트 {value}"))
             }
             ProvenanceRef::Unavailable => ReportEvidence::not_provider_attested(
-                "provider did not attest a stable delegated runtime agent identity",
+                "제공자가 안정적인 위임 런타임 에이전트 식별자를 보증하지 않았습니다",
             )
             .map_err(report_model_error),
             ProvenanceRef::NotApplicable => ReportEvidence::not_applicable(
-                "runtime agent identity does not apply to this boundary",
+                "런타임 에이전트 식별자는 이 경계에 적용되지 않습니다",
             )
             .map_err(report_model_error),
         };
     }
-    ReportEvidence::not_observed("delegated runtime start was not observed")
+    ReportEvidence::not_observed("위임 런타임 시작이 관측되지 않았습니다")
         .map_err(report_model_error)
 }
 
@@ -1246,15 +1246,15 @@ fn project_attempt_disclosures(
                 };
                 let recovery = RuntimeRecoveryEvidence::decode(action.projection_payload())
                     .map_err(|error| {
-                        integrity(format!("invalid runtime recovery disclosure: {error}"))
+                        integrity(format!("런타임 복구 공개 정보가 올바르지 않습니다: {error}"))
                     })?;
                 Some(match recovery.event {
                     RuntimeRecoveryEvent::InterruptedTurn(observation) => format!(
-                        "worker turn interrupted: instruction {}, binding {}, turn {}; tool effects unresolved; no completion or retry authority",
+                        "작업자 턴이 중단됨: 지시 {}, 연결 {}, 턴 {}; 도구 영향 미확정; 완료 또는 재시도 권한 없음",
                         observation.injection_id, observation.binding_id, observation.child_turn_id
                     ),
                     RuntimeRecoveryEvent::NonExecutionProof(proof) => format!(
-                        "original creation rejected before execution: instruction {}, parent {}, turn {}, call {}, rejected {}",
+                        "원래 생성이 실행 전에 거부됨: 지시 {}, 부모 {}, 턴 {}, 호출 {}, 거부 시각 {}",
                         proof.injection_id,
                         proof.parent_session_id,
                         proof.parent_turn_id,
@@ -1262,16 +1262,16 @@ fn project_attempt_disclosures(
                         proof.rejected_at
                     ),
                     RuntimeRecoveryEvent::ReturnProof(proof) => format!(
-                        "original completed return recovered: instruction {}, child {}, turn {}, final {}, completed {}; provider type {}",
+                        "원래 완료 반환이 복구됨: 지시 {}, 하위 에이전트 {}, 턴 {}, 최종 응답 시각 {}, 완료 시각 {}; 제공자 유형 {}",
                         proof.injection_id,
                         proof.child_agent_id,
                         proof.child_turn_id,
                         proof.final_at,
                         proof.completed_at,
-                        proof.agent_type.value().unwrap_or("unavailable")
+                        proof.agent_type.value().unwrap_or("확인 불가")
                     ),
                     RuntimeRecoveryEvent::RootReview(review) => format!(
-                        "root runtime recovery {:?}: {}; source: {}; execution: {}; effects: {}; remaining: {}",
+                        "루트 런타임 복구 {:?}: {}; 출처: {}; 실행: {}; 영향: {}; 남은 작업: {}",
                         review.method,
                         review.rationale,
                         review.source_evidence,
@@ -1280,7 +1280,7 @@ fn project_attempt_disclosures(
                         review.remaining_work
                     ),
                     RuntimeRecoveryEvent::ExecutionEndProof(proof) => format!(
-                        "original execution completed without a recoverable final: instruction {}, child {}, turn {}, completed {}; {}",
+                        "복구 가능한 최종 응답 없이 원래 실행이 완료됨: 지시 {}, 하위 세션 {}, 턴 {}, 완료 시각 {}; {}",
                         proof.injection_id,
                         proof.child_session_id,
                         proof.child_turn_id,
@@ -1292,12 +1292,12 @@ fn project_attempt_disclosures(
             Some(PersistedCycleAction::Control(action))
                 if action.kind() == PersistedControlKind::PostJudgmentRecovery =>
             {
-                Some("post-judgment operational recovery was recorded".to_owned())
+                Some("판정 후 운영 복구가 기록되었습니다".to_owned())
             }
             Some(PersistedCycleAction::Judgment(action))
                 if action.next() == NextDecision::RetryCurrent =>
             {
-                Some(format!("{:?} selected RetryCurrent: {}", action.kind(), action.rationale()))
+                Some(format!("{:?}이(가) RetryCurrent를 선택함: {}", action.kind(), action.rationale()))
             }
             _ => None,
         };
@@ -1325,7 +1325,7 @@ fn append_partial_report_disclosures(
             let mut refs = vec![report_reference(record)?];
             for id in omitted.evidence {
                 let evidence = records.iter().find(|r| r.source().record_id() == id)
-                    .ok_or_else(|| integrity("partial-report omission evidence absent"))?;
+                    .ok_or_else(|| integrity("부분 보고의 생략 근거가 없습니다"))?;
                 refs.push(report_reference(evidence)?);
             }
             disclosures.push(EvidenceDisclosure::new(EvidenceDisclosureKind::Other,
@@ -1399,7 +1399,7 @@ fn project_stage9_artifact_manifest_hash(
         && final_hash != report_hash
     {
         return Err(integrity(
-            "Stage 10 artifact manifest hash does not match the latest Stage 9 close evidence",
+            "Stage 10 산출물 매니페스트 해시가 최신 Stage 9 마감 근거와 일치하지 않습니다",
         ));
     }
     Ok(final_hash.or(report_hash))
@@ -1450,13 +1450,13 @@ fn advanced_record_evidence(
     records: &[StoredCanonicalSource],
 ) -> CycleCatalogReadResult<ReportEvidence> {
     if ody_application::services::code_change_evidence::is_record(record) {
-        return observed_for_record(record, "Program-retained code snapshots and computed diff; use the exact evidence reference for selective review.".to_owned());
+        return observed_for_record(record, "프로그램이 보존한 코드 스냅샷과 계산한 차이입니다. 선택 검토에는 정확한 근거 참조를 사용하세요.".to_owned());
     }
     if let Some(evidence) = recovery_record_evidence(record, records)? {
         return Ok(evidence);
     }
     let related = if record.source().related_source_record_ids().is_empty() {
-        "none".to_owned()
+        "없음".to_owned()
     } else {
         record.source().related_source_record_ids().join(", ")
     };
@@ -1464,7 +1464,7 @@ fn advanced_record_evidence(
         "strict 상관 검증을 통과한 child 반환만 전용 원문 영역에 표시됩니다".to_owned()
     } else {
         let payload = filter(record.source().payload())
-            .map_err(|error| integrity(format!("evidence formatting failed: {error}")))?;
+            .map_err(|error| integrity(format!("근거 서식 처리 실패: {error}")))?;
         payload_detail(&payload, record.source().payload_hash())
     };
     let followup = delegated_followup::decode(record)
@@ -1522,7 +1522,7 @@ fn recovery_record_evidence(
                 return Ok(None);
             }
             let response = String::from_utf8(completed.final_payload)
-                .map_err(|_| integrity("completed followup response is not UTF-8"))?;
+                .map_err(|_| integrity("완료된 후속 응답이 UTF-8이 아닙니다"))?;
             format!(
                 "받았으나 채택되지 않은 완료 응답. 채택 규칙 판정: 같은 시도의 실제 FAIL을 후속 PASS로 대체할 수 없음. 기존 FAIL 결과를 유지함.\n응답 원문:\n{response}"
             )
@@ -1628,7 +1628,7 @@ fn prompt_from_provider_json(payload: &[u8]) -> Option<String> {
 
 fn visible_exact_text(payload: &[u8]) -> String {
     let Ok(text) = std::str::from_utf8(payload) else {
-        return format!("opaque binary payload ({} bytes)", payload.len());
+        return format!("해석할 수 없는 바이너리 페이로드 ({}바이트)", payload.len());
     };
     text.replace('\0', "\\0")
 }
@@ -1701,7 +1701,7 @@ fn find_dispatch<'a>(
 
 fn dispatch_detail(record: &StoredCanonicalSource) -> String {
     let Some(PersistedCycleAction::DelegatedDispatch(action)) = record.action() else {
-        return "untyped delegated dispatch boundary".to_owned();
+        return "정형 정보가 없는 위임 전달 경계".to_owned();
     };
     let boundary = action.boundary();
     let correlation = boundary.correlation();
@@ -1718,9 +1718,9 @@ fn dispatch_detail(record: &StoredCanonicalSource) -> String {
 
 fn action_detail(action: Option<&PersistedCycleAction>) -> String {
     match action {
-        None => "evidence-only".to_owned(),
+        None => "근거 전용".to_owned(),
         Some(PersistedCycleAction::Judgment(action)) => format!(
-            "judgment {:?}; rationale={}; next={}",
+            "판정 {:?}; rationale={}; next={}",
             action.kind(),
             action.rationale(),
             next_decision_detail(action.next())
@@ -1729,7 +1729,7 @@ fn action_detail(action: Option<&PersistedCycleAction>) -> String {
             format!("wait-resume {:?}", action.reason())
         }
         Some(PersistedCycleAction::Control(action)) => {
-            format!("control {:?}", action.kind())
+            format!("제어 {:?}", action.kind())
         }
         Some(action @ PersistedCycleAction::DelegatedDispatch(_)) => {
             dispatch_detail_from_action(action)
@@ -1749,7 +1749,7 @@ fn action_detail(action: Option<&PersistedCycleAction>) -> String {
 
 fn dispatch_detail_from_action(action: &PersistedCycleAction) -> String {
     let PersistedCycleAction::DelegatedDispatch(action) = action else {
-        return "untyped delegated dispatch boundary".to_owned();
+        return "정형 정보가 없는 위임 전달 경계".to_owned();
     };
     let boundary = action.boundary();
     format!(
@@ -1767,16 +1767,16 @@ fn next_decision_detail(next: NextDecision) -> String {
 
 fn payload_detail(payload: &[u8], payload_hash: Sha256Digest) -> String {
     let Ok(text) = std::str::from_utf8(payload) else {
-        return format!("opaque binary payload ({} bytes, sha256={payload_hash})", payload.len());
+        return format!("해석할 수 없는 바이너리 페이로드 ({}바이트, sha256={payload_hash})", payload.len());
     };
     let escaped_nul = text.replace('\0', "\\0");
     let mut characters = escaped_nul.chars();
     let preview = characters.by_ref().take(MAX_VISIBLE_PAYLOAD_CHARS).collect::<String>();
     if characters.next().is_none() {
-        format!("UTF-8 payload ({} bytes): {preview}", payload.len())
+        format!("UTF-8 페이로드 ({}바이트): {preview}", payload.len())
     } else {
         format!(
-            "UTF-8 payload ({} bytes, preview {} chars, sha256={payload_hash}): {preview}",
+            "UTF-8 페이로드 ({}바이트, 미리 보기 {}자, sha256={payload_hash}): {preview}",
             payload.len(),
             MAX_VISIBLE_PAYLOAD_CHARS
         )
@@ -1819,33 +1819,33 @@ fn require_plain_directory(
     let metadata = fs::symlink_metadata(path).map_err(|error| {
         CycleCatalogReadError::new(
             missing_kind,
-            format!("{label} is unavailable at {}: {error}", path.display()),
+            format!("{label} 사용 불가 (경로 {}): {error}", path.display()),
         )
     })?;
     if !metadata.file_type().is_dir() {
-        return Err(rejected(format!("{label} is not a plain directory: {}", path.display())));
+        return Err(rejected(format!("{label}이(가) 심볼릭 링크가 아닌 일반 디렉터리가 아닙니다: {}", path.display())));
     }
     fs::canonicalize(path).map_err(|error| {
-        unavailable(format!("{label} cannot be canonicalized at {}: {error}", path.display()))
+        unavailable(format!("{label}의 경로 {}을(를) 정규화할 수 없습니다: {error}", path.display()))
     })
 }
 
 fn require_plain_file(path: &Path, label: &str) -> CycleCatalogReadResult<PathBuf> {
     let metadata = fs::symlink_metadata(path).map_err(|error| {
-        unavailable(format!("{label} is unavailable at {}: {error}", path.display()))
+        unavailable(format!("{label} 사용 불가 (경로 {}): {error}", path.display()))
     })?;
     if !metadata.file_type().is_file() {
-        return Err(rejected(format!("{label} is not a plain regular file: {}", path.display())));
+        return Err(rejected(format!("{label}이(가) 심볼릭 링크가 아닌 일반 파일이 아닙니다: {}", path.display())));
     }
     fs::canonicalize(path).map_err(|error| {
-        unavailable(format!("{label} cannot be canonicalized at {}: {error}", path.display()))
+        unavailable(format!("{label}의 경로 {}을(를) 정규화할 수 없습니다: {error}", path.display()))
     })
 }
 
 fn require_direct_child(parent: &Path, child: &Path, label: &str) -> CycleCatalogReadResult<()> {
     if child.parent() != Some(parent) || !child.starts_with(parent) {
         return Err(rejected(format!(
-            "{label} escapes its expected parent {}; observed {}",
+            "{label}이(가) 예상 상위 경로 {}을(를) 벗어납니다; 관측된 경로 {}",
             parent.display(),
             child.display()
         )));
@@ -1856,7 +1856,7 @@ fn require_direct_child(parent: &Path, child: &Path, label: &str) -> CycleCatalo
 fn validate_directory_identity(identity: &str) -> CycleCatalogReadResult<()> {
     if identity.trim().is_empty() || identity.contains('\0') || identity == "." || identity == ".."
     {
-        return Err(rejected("formal cycle directory identity is invalid"));
+        return Err(rejected("정식 작업싸이클 디렉터리 식별자가 올바르지 않습니다"));
     }
     Ok(())
 }
@@ -1876,7 +1876,7 @@ fn store_error(context: String, error: CanonicalStoreError) -> CycleCatalogReadE
 
 #[allow(clippy::needless_pass_by_value)]
 fn report_model_error(error: ProjectReportValidationError) -> CycleCatalogReadError {
-    integrity(format!("canonical report projection is invalid: {error}"))
+    integrity(format!("정본 보고 투영이 올바르지 않습니다: {error}"))
 }
 
 fn not_observed_evidence(detail: impl Into<String>) -> CycleCatalogReadResult<ReportEvidence> {

@@ -28,16 +28,13 @@ use crate::services::canonical_evidence_service::{
 };
 use crate::services::control_boundary_service::current_formal_root_record_is_exact;
 
-pub(crate) const EXACT_USER_TERMINATION_MARKER_VALUE: &str = "1작업싸이클 종료)";
-const FORMAL_CYCLE_START_MARKER: &str = "1작업싸이클 시작)";
+pub(crate) const EXACT_USER_TERMINATION_MARKER_VALUE: &str = ody_domain::cycle_prompt::END;
+const FORMAL_CYCLE_START_MARKER: &str = ody_domain::cycle_prompt::START;
 
 /// The exact marker may have surrounding prose, but conflicting control markers
 /// must remain invalid at both ingress and durable replay.
 pub(crate) fn is_user_termination_prompt(prompt: &str) -> bool {
-    prompt.contains(EXACT_USER_TERMINATION_MARKER_VALUE)
-        && ![FORMAL_CYCLE_START_MARKER, "1작업싸이클 계속)", "1작업싸이클 복구)"]
-            .iter()
-            .any(|marker| prompt.contains(marker))
+    ody_domain::cycle_prompt::CURRENT.only(prompt, ody_domain::cycle_prompt::Action::End)
 }
 const MAX_TASK_CHARACTERS: usize = 160;
 
@@ -383,7 +380,7 @@ pub(crate) fn validate_user_termination_source(
     {
         return Err(CloseStreamValidationError::InvalidFinalLineage);
     }
-    if evidence.user_summary_input() != derive_user_termination_summary(prefix)? {
+    if !stored_termination_summary_matches(prefix, evidence.user_summary_input())? {
         return Err(CloseStreamValidationError::InvalidFinalSource);
     }
     let Ok(payload) = serde_json::from_slice::<serde_json::Value>(evidence.exact_user_request())
@@ -402,7 +399,11 @@ pub(crate) fn validate_user_termination_source(
         != Some("UserPromptSubmit")
         || !session_id.is_some_and(exact_nonblank_text)
         || !turn_id.is_some_and(exact_nonblank_text)
-        || prompt.is_none_or(|prompt| !is_user_termination_prompt(prompt))
+        || prompt.is_none_or(|prompt| {
+            !ody_domain::cycle_prompt::CURRENT.stored_only(prompt, ody_domain::cycle_prompt::Action::End)
+                && !ody_domain::cycle_prompt::STORED_PROFILES.iter()
+                    .any(|markers| markers.stored_only(prompt, ody_domain::cycle_prompt::Action::End))
+        })
         || session_id != runtime.runtime_session_ref().value()
         || turn_id != runtime.runtime_turn_ref().value()
         || runtime.logical_agent_id().value() != Some("xavi-user")
@@ -419,6 +420,32 @@ pub(crate) fn validate_user_termination_source(
 pub(crate) fn derive_user_termination_summary(
     records: &[StoredCanonicalSource],
 ) -> CloseStreamValidationResult<String> {
+    let concise = termination_task(records, FORMAL_CYCLE_START_MARKER)?;
+    Ok(format!("작업싸이클을 종료했습니다: {concise} (사용자 요청으로 미완료 종료)"))
+}
+
+fn stored_termination_summary_matches(
+    records: &[StoredCanonicalSource],
+    summary: &str,
+) -> CloseStreamValidationResult<bool> {
+    if summary == derive_user_termination_summary(records)? {
+        return Ok(true);
+    }
+    // Exact formats from published editions. Never translate these stored bytes.
+    for (start, prefix, suffix) in [
+        ("1작업싸이클 시작)", "작업싸이클을 종료했습니다: ", " (사용자 요청으로 미완료 종료)"),
+        ("작업_시작)", "작업싸이클을 종료했습니다: ", " (사용자 요청으로 미완료 종료)"),
+        ("job_cycle start)", "Job cycle ended: ", " (ended unfinished at the user’s request)"),
+    ] {
+        if summary == format!("{prefix}{}{suffix}", termination_task(records, start)?) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+
+fn termination_task(records: &[StoredCanonicalSource], start: &str) -> CloseStreamValidationResult<String> {
     let first_request = records
         .iter()
         .find(|record| {
@@ -434,17 +461,19 @@ pub(crate) fn derive_user_termination_summary(
         })
         .or_else(|| std::str::from_utf8(first_request.source().payload()).ok().map(str::to_owned))
         .ok_or(CloseStreamValidationError::InvalidFinalLineage)?;
-    let task = prompt.replacen(FORMAL_CYCLE_START_MARKER, "", 1);
+    let task = prompt.replacen(start, "", 1);
     let normalized = task.split_whitespace().collect::<Vec<_>>().join(" ");
     if normalized.is_empty() {
-        return Err(CloseStreamValidationError::InvalidFinalLineage);
+        // A bare start is admitted before clarification. Missing display text is not
+        // missing lineage, and the user can end the cycle before answering.
+        return Ok("최초 시작 입력에 작업 설명 없음".into());
     }
     let mut characters = normalized.chars();
     let mut concise = characters.by_ref().take(MAX_TASK_CHARACTERS).collect::<String>();
     if characters.next().is_some() {
         concise.push('…');
     }
-    Ok(format!("작업싸이클을 종료했습니다: {concise} (사용자 요청으로 미완료 종료)"))
+    Ok(concise)
 }
 
 /// Validates one not-yet-appended Stage 10 presentation against its trusted Stage 9 publication.

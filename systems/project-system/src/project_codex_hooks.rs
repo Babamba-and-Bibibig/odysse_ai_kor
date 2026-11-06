@@ -1,10 +1,15 @@
 //! Small repository-local setup, status, restore, and context adapter for Codex hooks.
 
+mod operational_exit;
+mod mutation_lock;
+use mutation_lock::ProjectHookMutationLock;
+pub use operational_exit::{OperationalExit, OperationalExitReceipt};
+
 use std::error::Error;
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::Arc;
 
 use ody_application::services::canonical_evidence_service::{CanonicalCycleSnapshot, CanonicalEvidenceService};
 use ody_application::services::control_boundary_service::ControlBoundaryService;
@@ -23,45 +28,11 @@ use crate::project_codex_hook_store::{
 };
 
 const PREPARED_ROOT_LOGICAL_AGENT_ID: &str = "orchestra";
-const MUTATION_LOCK_FILE_NAME: &str = ".codex-hooks-mutation.lock";
-static PROCESS_MUTATION_LOCK: Mutex<()> = Mutex::new(());
-
-struct ProjectHookMutationLock {
-    _process_guard: MutexGuard<'static, ()>,
-    path: PathBuf,
-}
-
-impl ProjectHookMutationLock {
-    fn acquire(repository_root: &Path) -> ProjectCodexHooksResult<Self> {
-        let process_guard =
-            PROCESS_MUTATION_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let path = repository_root.join(".xavi").join(MUTATION_LOCK_FILE_NAME);
-        let file = match OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                return Err(invalid_state(
-                    "another hook setup, rebind, disable, or rollback mutation is already in progress",
-                ));
-            }
-            Err(error) => return Err(unavailable(error)),
-        };
-        if let Err(error) = set_file_mode(&file, 0o600) {
-            let _ = fs::remove_file(&path);
-            return Err(error);
-        }
-        Ok(Self { _process_guard: process_guard, path })
-    }
-}
-
-impl Drop for ProjectHookMutationLock {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
-    }
-}
-
 /// Stable failure category for project-local hook configuration operations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProjectCodexHooksErrorKind {
+    /// A live mutation or an unidentifiable legacy lock still owns the installation.
+    MutationBusy,
     /// A caller input or path is invalid.
     InvalidInput,
     /// Repository-local owned state is malformed.
@@ -302,6 +273,7 @@ pub struct ProjectHookStatus {
     stable_gate_sha256: Option<String>,
     stable_gate_path: Option<PathBuf>,
     executable_sha256: Option<String>,
+    operational_exit: Option<OperationalExit>,
 }
 
 /// Exclusive hook-mutation guard for repository maintenance that requires no associated cycle.
@@ -313,6 +285,11 @@ pub struct ProjectHookMaintenanceGuard {
 }
 
 impl ProjectHookStatus {
+    /// Durable operational stop whose ordinary association cleanup is still pending.
+    pub fn operational_exit(&self) -> Option<&OperationalExit> {
+        self.operational_exit.as_ref()
+    }
+
     /// Returns the installation state.
     #[must_use]
     pub const fn state(&self) -> ProjectHookState {
@@ -560,6 +537,9 @@ impl ProjectCodexHookManager {
         ) {
             (None, None) => None,
             (Some(database), Some(cycle_id)) => {
+                if operational_exit::read(&self.repository_root, &input.installation_id, cycle_id)?.is_some() {
+                    return Err(context_mismatch("legacy repair cannot rebind an operationally ended cycle"));
+                }
                 Some(self.validate_cycle(database, cycle_id, false)?)
             }
             _ => {
@@ -615,6 +595,16 @@ impl ProjectCodexHookManager {
             ));
         }
         let mut association_changed = false;
+        if self.operational_exit_for_receipt(&receipt)?.is_some() {
+            if legacy_repair.is_some() {
+                return Err(context_mismatch("operational exit cleanup cannot introduce a legacy cycle"));
+            }
+            // A payload update must not carry a crashed cleanup's old association into
+            // a previous payload which does not understand the independent exit journal.
+            receipt.active_cycle_id = None;
+            receipt.pending_cycle_id = None;
+            write_receipt(&self.repository_root, &receipt)?;
+        }
         if let Some(context) = legacy_repair {
             if receipt.pending_cycle_id.is_some() {
                 return Err(context_mismatch(
@@ -673,6 +663,11 @@ impl ProjectCodexHookManager {
         require_identifier("cycle_id", cycle_id)?;
         let _mutation_lock = ProjectHookMutationLock::acquire(&self.repository_root)?;
         let mut receipt = self.trusted_receipt(installation_id)?;
+        if self.operational_exit_for_receipt(&receipt)?.is_some()
+            || self.read_operational_exit(installation_id, cycle_id)?.is_some()
+        {
+            return Err(context_mismatch("an operationally ended cycle cannot resume through terminal rebind"));
+        }
         match Self::association(&receipt) {
             ProjectHookAssociation::Bound(active_cycle_id) if active_cycle_id == cycle_id => {
                 self.validate_cycle(&self.database_path(cycle_id), cycle_id, true)?;
@@ -730,6 +725,9 @@ impl ProjectCodexHookManager {
         installation_id: &str,
     ) -> ProjectCodexHooksResult<ProjectHookAssociation> {
         let receipt = self.trusted_receipt(installation_id)?;
+        if self.operational_exit_for_receipt(&receipt)?.is_some() {
+            return Ok(ProjectHookAssociation::Unbound);
+        }
         Ok(Self::association(&receipt))
     }
 
@@ -826,6 +824,11 @@ impl ProjectCodexHookManager {
         require_identifier("cycle_id", cycle_id)?;
         let _mutation_lock = ProjectHookMutationLock::acquire(&self.repository_root)?;
         let mut receipt = self.trusted_receipt(installation_id)?;
+        if self.operational_exit_for_receipt(&receipt)?.is_some()
+            || self.read_operational_exit(installation_id, cycle_id)?.is_some()
+        {
+            return Err(context_mismatch("an operationally ended cycle cannot resume through first admission"));
+        }
         match Self::association(&receipt) {
             ProjectHookAssociation::Unbound => {
                 receipt.pending_cycle_id = Some(cycle_id.to_owned());
@@ -878,8 +881,11 @@ impl ProjectCodexHookManager {
                 stable_gate_sha256: None,
                 stable_gate_path: None,
                 executable_sha256: None,
+                operational_exit: None,
             });
         };
+        let operational_exit = self.operational_exit_for_receipt(&receipt)?;
+        let exited = operational_exit.is_some();
         let state = match configuration_relation(&self.repository_root, &receipt)? {
             ConfigurationRelation::Original => ProjectHookState::OriginalConfigurationWithReceipt,
             ConfigurationRelation::Drifted => ProjectHookState::ConfigurationDrifted,
@@ -887,7 +893,7 @@ impl ProjectCodexHookManager {
                 match artifact_relation(&self.repository_root, &receipt)? {
                     ArtifactRelation::Missing => ProjectHookState::ExecutableMissing,
                     ArtifactRelation::Drifted => ProjectHookState::ExecutableDrifted,
-                    ArtifactRelation::Exact => match receipt.active_cycle_id.as_deref() {
+                    ArtifactRelation::Exact => match receipt.active_cycle_id.as_deref().filter(|_| !exited) {
                         None => ProjectHookState::Configured,
                         Some(cycle_id)
                             if self
@@ -904,19 +910,21 @@ impl ProjectCodexHookManager {
         let bound_cycle_state = receipt
             .active_cycle_id
             .as_deref()
+            .filter(|_| !exited)
             .and_then(|cycle_id| self.bound_cycle_state(cycle_id).ok());
         Ok(ProjectHookStatus {
             state,
             bound_cycle_state,
             installation_id: Some(receipt.installation_id),
-            active_cycle_id: receipt.active_cycle_id,
-            pending_cycle_id: receipt.pending_cycle_id,
+            active_cycle_id: receipt.active_cycle_id.filter(|_| !exited),
+            pending_cycle_id: receipt.pending_cycle_id.filter(|_| !exited),
             installed_hooks_sha256: Some(receipt.installed_hooks_sha256),
             stable_gate_sha256: receipt.stable_gate_sha256,
             stable_gate_path: receipt
                 .stable_gate_relative_path
                 .map(|path| self.repository_root.join(path)),
             executable_sha256: Some(receipt.executable_sha256),
+            operational_exit,
         })
     }
 
@@ -940,6 +948,15 @@ impl ProjectCodexHookManager {
             return Err(context_mismatch(
                 "repository maintenance requires an unbound hook installation",
             ));
+        }
+        if status.operational_exit().is_some() {
+            let mut receipt = self.trusted_receipt(status.installation_id().ok_or_else(|| invalid_state("missing installation"))?)?;
+            if self.operational_exit_for_receipt(&receipt)?.is_none() {
+                return Err(context_mismatch("operational exit changed during maintenance admission"));
+            }
+            receipt.active_cycle_id = None;
+            receipt.pending_cycle_id = None;
+            write_receipt(&self.repository_root, &receipt)?;
         }
         Ok(ProjectHookMaintenanceGuard { _mutation_lock: mutation_lock })
     }
@@ -1104,6 +1121,9 @@ impl ProjectCodexHookManager {
         installation_id: &str,
     ) -> ProjectCodexHooksResult<ResolvedProjectHookContext> {
         let receipt = self.trusted_receipt(installation_id)?;
+        if self.operational_exit_for_receipt(&receipt)?.is_some() {
+            return Err(context_mismatch("cycle automatic execution ended after an Ody failure; original evidence is retained"));
+        }
         let cycle_id = receipt
             .active_cycle_id
             .as_deref()
@@ -1121,6 +1141,9 @@ impl ProjectCodexHookManager {
         let receipt = load_receipt(&self.repository_root)?
             .ok_or_else(|| invalid_state("project-local hook receipt is unavailable"))?;
         self.require_installed_receipt(&receipt)?;
+        if self.operational_exit_for_receipt(&receipt)?.is_some() {
+            return Err(context_mismatch("cycle automatic execution ended after an Ody failure; original evidence is retained"));
+        }
         let cycle_id = receipt
             .active_cycle_id
             .as_deref()

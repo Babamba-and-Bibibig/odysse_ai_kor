@@ -46,7 +46,7 @@ pub(super) fn retain(
             received_at: at.clone(),
         },
     )?;
-    let head = records.last().ok_or("interruption lacks canonical head")?;
+    let head = records.last().ok_or("중단에 정식 기록의 최신 지점이 없습니다")?;
     let data = RuntimeRecoveryEvidence {
         head_id: head.source().record_id().to_owned(),
         head_hash: head.source().envelope_hash(),

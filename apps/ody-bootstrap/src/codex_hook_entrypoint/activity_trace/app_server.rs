@@ -22,7 +22,7 @@ impl ActivityTrace {
         let unconfirmed_child =
             self.role == CanonicalRole::Orchestra && input.observed_runtime_agent_id().is_some();
         let thread = if unconfirmed_child {
-            let agent = input.observed_runtime_agent_id().ok_or("missing observed child")?;
+            let agent = input.observed_runtime_agent_id().ok_or("관측된 하위 담당이 없습니다")?;
             let rows = ody_application::services::raw_evidence_read_service::RawEvidenceReadService::new(
                 ody_evidence_db::development_trace::sqlite_raw_evidence_reader::SqliteRawEvidenceReader::open_read_only(&self.path)?,
             ).list_cycle(&self.cycle)?;
@@ -37,7 +37,7 @@ impl ActivityTrace {
                 });
             if !observed_start {
                 return Err(
-                    "child activity has no received Start or verified child thread binding".into(),
+                    "하위 담당 활동에 수신된 Start나 검증된 하위 담당 스레드 연결이 없습니다".into(),
                 );
             }
             agent
@@ -48,7 +48,7 @@ impl ActivityTrace {
                 .runtime()
                 .runtime_agent_id()
                 .value()
-                .ok_or("formal child activity lacks its observed Codex thread")?
+                .ok_or("정식 하위 담당 활동에 관측된 Codex 스레드가 없습니다")?
         };
         let mut replayed = None;
         let items = read(thread, turn)?;
@@ -69,7 +69,7 @@ impl ActivityTrace {
             let item_id = item["id"]
                 .as_str()
                 .filter(|id| !id.trim().is_empty())
-                .ok_or("Codex activity item has no provider identity")?;
+                .ok_or("Codex 활동 항목에 제공자 식별자가 없습니다")?;
             let filtered = ody_project_system::codex_return_source::filtered_evidence_payload(
                 item.to_string().as_bytes(),
             )?;
@@ -132,7 +132,7 @@ pub(super) fn root_collection_admission(
     Ok(Some(
         stored
             .user_prompt()
-            .ok_or("root collection boundary lacks its user prompt")?
+            .ok_or("root 수집 경계에 사용자 입력이 없습니다")?
             .prompt()
             .to_owned(),
     ))
@@ -149,9 +149,9 @@ fn items_after_admission<'a>(items: &'a [Value], prompt: Option<&str>) -> EntryR
             })
     });
     let (position, _) =
-        matching.next().ok_or("Codex snapshot lacks the exact cycle admission message")?;
+        matching.next().ok_or("Codex 스냅샷에 정확한 작업싸이클 접수 메시지가 없습니다")?;
     if matching.next().is_some() {
-        return Err("Codex snapshot has ambiguous cycle admission messages".into());
+        return Err("Codex 스냅샷의 작업싸이클 접수 메시지가 모호합니다".into());
     }
     Ok(&items[position + 1..])
 }

@@ -62,6 +62,13 @@ impl NextOperationService {
         }
         let _frame = super::delegated_lifecycle_service::DelegatedValidationMemoFrame::enter(snapshot.records());
         let mut contract = resolver::resolve(cycle_id, snapshot)?;
+        if matches!(snapshot.state().view(), ody_domain::canonical_cycle::CycleStateView::Blocked(_))
+            && super::partial_report::describe(snapshot.records(), snapshot.state())
+                .map_err(NextOperationServiceError::Unavailable)?["eligible_state"] == true {
+            // Project failure remains an explicit classification with original evidence.
+            // Only reporting is offered; this never authorizes renewed product execution.
+            contract = contract.with_blocked_partial_review();
+        }
         contract.report_only = snapshot.records().iter().any(super::partial_report::is_record);
         if contract.operation() == Some(NextOperation::FinalClose)
             || matches!(snapshot.state().view(), ody_domain::canonical_cycle::CycleStateView::FinalClose)

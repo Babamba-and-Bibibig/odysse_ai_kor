@@ -129,7 +129,7 @@ fn project_segment_entry(
     };
     if continuation.detection_mode() == ContinuationDetectionModeV1::LegacyDetectedOnNextSession {
         return SegmentEntryResultV1::unavailable(
-            "legacy continuation cannot prove an exact destination entry origin",
+            "레거시 연속 수행 기록으로는 도착 구간의 정확한 진입 유형을 입증할 수 없습니다",
         )
         .map_err(report_model_error);
     }
@@ -139,13 +139,13 @@ fn project_segment_entry(
     }
     let Some(attempt) = destination_stage_attempt(destination) else {
         return SegmentEntryResultV1::unavailable(
-            "destination entry replay has no nonterminal stage attempt",
+            "도착 구간 진입 재생에 비종결 단계 시도가 없습니다",
         )
         .map_err(report_model_error);
     };
     let Some(origin) = destination_entry_origin(destination) else {
         return SegmentEntryResultV1::unavailable(
-            "destination entry transition cannot be classified exactly",
+            "도착 구간 진입 전환을 정확히 분류할 수 없습니다",
         )
         .map_err(report_model_error);
     };
@@ -200,7 +200,7 @@ fn project_local_stage8_acceptance(
         attempt_records.iter().any(|record| delegated_followup::is_return(record));
     if !has_local_injection || !has_local_return {
         return Ok(LocalStage8Acceptance::Unavailable {
-            reason: "accepted Stage 8 attempt has no complete cutoff-local injection/return pair"
+            reason: "채택된 Stage 8 시도에 구간 기준점까지의 로컬 범위 내 완전한 주입/반환 쌍이 없습니다"
                 .to_owned(),
             judgment_order: accepted.record.order(),
         });
@@ -208,7 +208,7 @@ fn project_local_stage8_acceptance(
     let matrix = stage8_check_matrix(attempt_sequence, &attempt_records, &attempt_records)?;
     let Some(matrix) = matrix else {
         return Ok(LocalStage8Acceptance::Unavailable {
-            reason: "accepted Stage 8 attempt has no cutoff-local typed check matrix".to_owned(),
+            reason: "채택된 Stage 8 시도에 구간 기준점까지의 로컬 범위 내 정형 검사 매트릭스가 없습니다".to_owned(),
             judgment_order: accepted.record.order(),
         });
     };
@@ -315,7 +315,7 @@ fn project_segment_boundary(
     match cutoff.after.view() {
         CycleStateView::Waiting { attempt, .. } => {
             let (source, reason) = boundary_judgment.map_or(
-                (cutoff.record, "canonical attempt is waiting at the segment cutoff"),
+                (cutoff.record, "정본 시도가 구간 기준점에서 대기 중입니다"),
                 |(item, action)| (item.record, action.rationale()),
             );
             boundary_available(SegmentBoundaryKindV1::Waiting, attempt, reason, source)
@@ -325,7 +325,7 @@ fn project_segment_boundary(
                 (
                     SegmentBoundaryKindV1::Blocked,
                     cutoff.record,
-                    "canonical attempt remains blocked at the segment cutoff",
+                    "정본 시도가 구간 기준점에서 계속 차단된 상태입니다",
                 ),
                 |(item, action)| {
                     (
@@ -343,7 +343,7 @@ fn project_segment_boundary(
         }
         CycleStateView::InterruptHandoffPending(attempt) => {
             let (source, reason) = boundary_judgment.map_or(
-                (cutoff.record, "interruption handoff remains pending at the segment cutoff"),
+                (cutoff.record, "중단 인계가 구간 기준점에서 아직 대기 중입니다"),
                 |(item, action)| (item.record, action.rationale()),
             );
             boundary_available(SegmentBoundaryKindV1::Interrupted, attempt, reason, source)
@@ -351,7 +351,7 @@ fn project_segment_boundary(
         CycleStateView::InterruptedHandoffComplete => {
             let Some((item, action)) = boundary_judgment else {
                 return SegmentBoundaryResultV1::unavailable(
-                    "completed interruption has no cutoff-local judgment attempt",
+                    "완료된 중단 처리에 구간 기준점까지의 로컬 범위 내 판정 시도가 없습니다",
                 )
                 .map_err(report_model_error);
             };
@@ -372,7 +372,7 @@ fn project_segment_boundary(
             } else if let Some((item, action)) = boundary_judgment {
                 (item.record, action.rationale())
             } else {
-                (cutoff.record, "canonical work remains active at the segment cutoff")
+                (cutoff.record, "정본 작업이 구간 기준점에서 계속 진행 중입니다")
             };
             let kind = if matches!(cutoff.after.view(), CycleStateView::Active(_)) {
                 active_segment_boundary_kind(exact_recovery_restart)
@@ -398,11 +398,11 @@ fn project_segment_boundary(
             .map_err(report_model_error)
         }
         CycleStateView::FinalClose => SegmentBoundaryResultV1::unavailable(
-            "segment cutoff has no nonterminal reportable stage attempt",
+            "구간 기준점에 보고 가능한 비종결 단계 시도가 없습니다",
         )
         .map_err(report_model_error),
         _ => SegmentBoundaryResultV1::unavailable(
-            "segment cutoff state is outside the supported result projection",
+            "구간 기준점의 상태가 지원하는 결과 투영 범위를 벗어납니다",
         )
         .map_err(report_model_error),
     }
@@ -459,7 +459,7 @@ fn project_cutoff_stage8_correction_failure(
     }
     if injection_count != 1 || return_count != 1 {
         return SegmentBoundaryResultV1::unavailable(
-            "Stage 8 correction judgment has no complete cutoff-local injection/return pair",
+            "Stage 8 수정 판정에 구간 기준점까지의 로컬 범위 내 완전한 주입/반환 쌍이 없습니다",
         )
         .map(Some)
         .map_err(report_model_error);
@@ -468,7 +468,7 @@ fn project_cutoff_stage8_correction_failure(
     let Some(matrix) = stage8_check_matrix(attempt_sequence, &attempt_records, &attempt_records)?
     else {
         return SegmentBoundaryResultV1::unavailable(
-            "Stage 8 correction judgment has no cutoff-local typed matrix",
+            "Stage 8 수정 판정에 구간 기준점까지의 로컬 범위 내 정형 매트릭스가 없습니다",
         )
         .map(Some)
         .map_err(report_model_error);
@@ -504,14 +504,14 @@ fn project_segment_successor(
 ) -> CycleCatalogReadResult<(SegmentSuccessorResultV1, bool)> {
     let Some((continuation, segment_id)) = outgoing else {
         let unavailable = SegmentSuccessorResultV1::unavailable(
-            "no exact successor segment is visible at this report cutoff",
+            "이 보고 기준점에서 정확한 후속 구간이 보이지 않습니다",
         )
         .map_err(report_model_error)?;
         return Ok((unavailable, false));
     };
     if continuation.detection_mode() == ContinuationDetectionModeV1::LegacyDetectedOnNextSession {
         let unavailable = SegmentSuccessorResultV1::unavailable(
-            "legacy continuation cannot prove an exact successor attempt",
+            "레거시 연속 수행 기록으로는 정확한 후속 시도를 입증할 수 없습니다",
         )
         .map_err(report_model_error)?;
         return Ok((unavailable, false));
@@ -524,14 +524,14 @@ fn project_segment_successor(
     let (anchor, destination) = effective_continuation_destination(replayed, continuation)?;
     let Some(attempt) = destination_stage_attempt(destination) else {
         let unavailable = SegmentSuccessorResultV1::unavailable(
-            "successor destination replay has no nonterminal stage attempt",
+            "후속 도착 구간 재생에 비종결 단계 시도가 없습니다",
         )
         .map_err(report_model_error)?;
         return Ok((unavailable, false));
     };
     let Some(kind) = destination_successor_kind(destination) else {
         let unavailable = SegmentSuccessorResultV1::unavailable(
-            "successor destination transition cannot be classified exactly",
+            "후속 도착 구간의 전환을 정확히 분류할 수 없습니다",
         )
         .map_err(report_model_error)?;
         return Ok((unavailable, false));
@@ -1437,7 +1437,7 @@ fn typed_owner_evidence(
             delegated_instruction: Some(
                 DelegatedInstructionAvailabilityV1::unavailable(
                     DevelopmentEvidenceUnavailableOriginV1::Missing,
-                    "delegated injection was not observed",
+                    "위임 지시 주입이 관측되지 않았습니다",
                 )
                 .map_err(report_model_error)?,
             ),
@@ -1451,7 +1451,7 @@ fn typed_owner_evidence(
                 delegated_instruction: Some(
                     DelegatedInstructionAvailabilityV1::unavailable(
                         DevelopmentEvidenceUnavailableOriginV1::Malformed,
-                        "delegated injection could not be decoded exactly",
+                        "위임 지시 주입을 정확히 디코딩할 수 없습니다",
                     )
                     .map_err(report_model_error)?,
                 ),
@@ -1960,15 +1960,15 @@ fn developer_overview(
             record.source().stage() == CanonicalStage::UserRequest
                 && record.source().kind() == CanonicalSourceKind::UserBoundary
         })
-        .map(|record| observed_payload(record, "Stage 1 user request"))
+        .map(|record| observed_payload(record, "Stage 1 사용자 요청"))
         .transpose()?
-        .unwrap_or(not_observed_evidence("Stage 1 user request was not observed")?);
+        .unwrap_or(not_observed_evidence("Stage 1 사용자 요청이 관측되지 않았습니다")?);
     let change_result = stage_summary(timelines, 5).cloned().map_or_else(
-        || not_observed_evidence("Stage 5 implementation result was not observed"),
+        || not_observed_evidence("Stage 5 구현 결과가 관측되지 않았습니다"),
         Ok,
     )?;
     let verification = stage_summary(timelines, 8).cloned().map_or_else(
-        || not_observed_evidence("Stage 8 verification was UNRUN at this cutoff"),
+        || not_observed_evidence("이 기준점에서 Stage 8 검증은 UNRUN 상태였습니다"),
         Ok,
     )?;
     let failure = records
@@ -1986,15 +1986,15 @@ fn developer_overview(
             advanced_record_evidence(record, super::super::unchanged_evidence_payload, &[])
         })
         .transpose()?
-        .unwrap_or(not_observed_evidence("no Failed or Blocked Stage 8 judgment was observed")?);
+        .unwrap_or(not_observed_evidence("Failed 또는 Blocked인 Stage 8 판정이 관측되지 않았습니다")?);
     let unrun = if stage_summary(timelines, 8).is_none() {
-        not_observed_evidence("UNRUN: Stage 8 evidence is absent at this cutoff")?
+        not_observed_evidence("UNRUN: 이 기준점에 Stage 8 근거가 없습니다")?
     } else {
-        ReportEvidence::not_applicable("Stage 8 evidence is present; verification is not UNRUN")
+        ReportEvidence::not_applicable("Stage 8 근거가 있으므로 검증은 UNRUN 상태가 아닙니다")
             .map_err(report_model_error)?
     };
     let residual_risk = ReportEvidence::not_observed(
-        "no typed residual-risk summary was observed in Stage 1~8 evidence",
+        "Stage 1~8 근거에서 정형 잔여 위험 요약이 관측되지 않았습니다",
     )
     .map_err(report_model_error)?;
     Ok(DeveloperOverview::new(
@@ -2017,17 +2017,17 @@ fn human_stage_evidence(
     }
     match record.source().kind() {
         CanonicalSourceKind::UserBoundary => {
-            human_early_stage_payload(record, "Stage 1 user request")
+            human_early_stage_payload(record, "Stage 1 사용자 요청")
         }
         CanonicalSourceKind::OrchestraPlan => {
-            human_early_stage_payload(record, "Stage 2 orchestra plan")
+            human_early_stage_payload(record, "Stage 2 오케스트라 계획")
         }
         CanonicalSourceKind::UserApproval => {
-            human_early_stage_payload(record, "Stage 3 user approval")
+            human_early_stage_payload(record, "Stage 3 사용자 승인")
         }
         _ => {
             let detail = record.action().map_or_else(
-                || format!("{} evidence was recorded", source_kind_name(record.source().kind())),
+                || format!("{} 근거가 기록되었습니다", source_kind_name(record.source().kind())),
                 human_persisted_action_detail,
             );
             observed_for_record(record, detail)
@@ -2055,19 +2055,19 @@ fn human_persisted_action_detail(action: &PersistedCycleAction) -> String {
             human_judgment_detail(action.kind(), action.rationale(), action.next())
         }
         PersistedCycleAction::WaitResume(action) => {
-            format!("wait/resume {:?} was recorded", action.reason())
+            format!("대기/재개 {:?}이(가) 기록되었습니다", action.reason())
         }
         PersistedCycleAction::Control(action) => {
-            format!("control {:?} was recorded", action.kind())
+            format!("제어 {:?}이(가) 기록되었습니다", action.kind())
         }
         PersistedCycleAction::DelegatedDispatch(_) => {
-            "delegated dispatch boundary was recorded".to_owned()
+            "위임 전달 경계가 기록되었습니다".to_owned()
         }
         PersistedCycleAction::DelegatedRuntimeStart(_) => {
-            "delegated runtime start was recorded".to_owned()
+            "위임 런타임 시작이 기록되었습니다".to_owned()
         }
         PersistedCycleAction::DelegatedEarlyStop(_) => {
-            "delegated early Stop was recorded".to_owned()
+            "위임 실행의 조기 Stop이 기록되었습니다".to_owned()
         }
     }
 }
@@ -2077,7 +2077,7 @@ fn human_judgment_detail(
     rationale: &str,
     next: ody_domain::canonical_cycle::NextDecision,
 ) -> String {
-    format!("orchestra judgment {kind:?}; rationale={rationale}; next={next:?}")
+    format!("오케스트라 판정 {kind:?}; rationale={rationale}; next={next:?}")
 }
 
 fn stage_summary(timelines: &[StageTimelineV2], stage_code: u8) -> Option<&ReportEvidence> {

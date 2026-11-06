@@ -122,8 +122,8 @@ fn view(
     rows: &[StoredCanonicalSource],
     state: CycleState,
 ) -> Result<Option<DurableDelegatedLifecycleView>> {
-    if matches!(state.view(), CycleStateView::Active(a) if (4..=7).contains(&a.stage().number())) {
-        DelegatedLifecycleService::project_snapshot(rows, state)
+    if matches!(state.view(), CycleStateView::Active(a) | CycleStateView::Blocked(a) if (4..=8).contains(&a.stage().number())) {
+        DelegatedLifecycleService::project_reporting_snapshot(rows, state)
             .map(Some)
             .map_err(|e| e.to_string())
     } else {
@@ -337,8 +337,8 @@ pub(crate) fn validate_record_from_prefix(
     prior: &ValidatedDelegatedPrefix<'_>,
     state: CycleState,
 ) -> Result<()> {
-    let current = if state.attempt().is_some_and(|a| (4..=7).contains(&a.stage().number())) {
-        Some(prior.view().map_err(|e| e.to_string())?)
+    let current = if state.attempt().is_some_and(|a| (4..=8).contains(&a.stage().number())) {
+        Some(prior.reporting_view().map_err(|e| e.to_string())?)
     } else {
         None
     };
@@ -536,7 +536,7 @@ pub(crate) fn validate_injection(
 pub fn validate_shape(data: &PartialReport) -> Result<()> {
     require(
         data.schema == "ody.partial-report.v1"
-            && (1..=7).contains(&data.from_stage)
+            && (1..=8).contains(&data.from_stage)
             && data.from_attempt > 0
             && !data.request.reason.trim().is_empty()
             && data.request.head_record_id == data.head.record_id

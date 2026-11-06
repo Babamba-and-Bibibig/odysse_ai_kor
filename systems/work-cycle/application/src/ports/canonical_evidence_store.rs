@@ -36,6 +36,8 @@ pub struct CanonicalSourceCommit {
     before_state: CycleStateFingerprint,
     after_state: CycleStateFingerprint,
     action: Option<PersistedCycleAction>,
+    // In-memory constructor provenance only; never serialized into canonical evidence.
+    actionless_handoff: bool,
 }
 
 impl CanonicalSourceCommit {
@@ -82,6 +84,7 @@ impl CanonicalSourceCommit {
             before_state: state,
             after_state: state,
             action: None,
+            actionless_handoff: false,
         })
     }
 
@@ -98,6 +101,7 @@ impl CanonicalSourceCommit {
             before_state: state,
             after_state: state,
             action: None,
+            actionless_handoff: true,
         })
     }
 
@@ -147,6 +151,7 @@ impl CanonicalSourceCommit {
             before_state: state,
             after_state: state,
             action: None,
+            actionless_handoff: false,
         })
     }
 
@@ -509,6 +514,7 @@ impl CanonicalSourceCommit {
             before_state: CycleStateFingerprint::of(before),
             after_state: CycleStateFingerprint::of(after),
             action: Some(action),
+            actionless_handoff: false,
         })
     }
 
@@ -516,6 +522,17 @@ impl CanonicalSourceCommit {
     /// Constructing a commit from a decoded historical action never grants a new backward write.
     pub fn validate_new_progress(&self) -> Result<(), CanonicalCommitValidationError> {
         use ody_domain::canonical_cycle::validate_forward_decision;
+        if self.actionless_handoff && !exact_runtime_handoff_user_prompt_source(&self.source) {
+            return Err(lineage_mismatch("new runtime handoff requires the current edition prompt"));
+        }
+        if let Some(PersistedCycleAction::Control(action)) = self.action() {
+            if action.kind() == PersistedControlKind::UserContinuation
+                && !crate::services::control_boundary_service::current_user_continuation_source(
+                    &self.source, action.projection_payload())
+            {
+                return Err(lineage_mismatch("new continuation requires the current edition prompt"));
+            }
+        }
         let direction = match self.action() {
             Some(PersistedCycleAction::Judgment(action)) =>
                 validate_forward_decision(Some(action.expected_stage()), action.next()),
@@ -925,7 +942,7 @@ fn is_stored_runtime_handoff(record: &StoredCanonicalSource) -> bool {
         && record.source.role() == CanonicalRole::User
         && record.source.kind() == CanonicalSourceKind::UserBoundary
         && record.source.related_source_record_ids().len() == 1
-        && exact_runtime_handoff_user_prompt_source(record.source())
+        && stored_runtime_handoff_user_prompt_source(record.source())
 }
 
 fn validate_runtime_handoff_lineage(
@@ -2587,7 +2604,7 @@ fn validate_actionless_runtime_handoff_source(
         || source.role() != CanonicalRole::User
         || source.kind() != CanonicalSourceKind::UserBoundary
         || source.related_source_record_ids().len() != 1
-        || !exact_runtime_handoff_user_prompt_source(source)
+        || !stored_runtime_handoff_user_prompt_source(source)
     {
         return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
             "actionless runtime handoff requires one exact runtime user boundary",
@@ -2609,7 +2626,7 @@ fn validate_stored_actionless_runtime_handoff_source(
         || source.role() != CanonicalRole::User
         || source.kind() != CanonicalSourceKind::UserBoundary
         || source.related_source_record_ids().len() != 1
-        || !exact_runtime_handoff_user_prompt_source(source)
+        || !stored_runtime_handoff_user_prompt_source(source)
     {
         return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
             "stored actionless runtime handoff is not exact runtime evidence",
@@ -2631,16 +2648,32 @@ fn actionless_runtime_handoff_stage(state: CycleState) -> Option<CanonicalStage>
 }
 
 fn exact_runtime_handoff_user_prompt_source(source: &CanonicalSourceEnvelope) -> bool {
+    exact_runtime_handoff_with_markers(source, ody_domain::cycle_prompt::CURRENT, false)
+}
+
+fn stored_runtime_handoff_user_prompt_source(source: &CanonicalSourceEnvelope) -> bool {
+    use ody_domain::cycle_prompt::{CURRENT, STORED_PROFILES};
+    [CURRENT].into_iter().chain(STORED_PROFILES)
+        .any(|markers| exact_runtime_handoff_with_markers(source, markers, true))
+}
+
+fn exact_runtime_handoff_with_markers(
+    source: &CanonicalSourceEnvelope,
+    markers: ody_domain::cycle_prompt::PromptMarkers,
+    stored: bool,
+) -> bool {
     exact_user_prompt_source(source, |prompt| {
-        prompt.contains("1작업싸이클 복구)")
-            && !["1작업싸이클 시작)", "1작업싸이클 계속)", "1작업싸이클 종료)"]
-                .iter()
-                .any(|marker| prompt.contains(marker))
-    }) || exact_automatic_runtime_handoff_source(source)
+        if stored { markers.stored_only(prompt, ody_domain::cycle_prompt::Action::Recover) }
+        else { markers.only(prompt, ody_domain::cycle_prompt::Action::Recover) }
+    }) || exact_automatic_runtime_handoff_with_markers(source, markers, stored)
 }
 
 /// The local envelope contract; its cross-session lineage is checked by the control service.
-pub(crate) fn exact_automatic_runtime_handoff_source(source: &CanonicalSourceEnvelope) -> bool {
+pub(crate) fn exact_automatic_runtime_handoff_with_markers(
+    source: &CanonicalSourceEnvelope,
+    markers: ody_domain::cycle_prompt::PromptMarkers,
+    stored: bool,
+) -> bool {
     let hash = Sha256Digest::of_payload(source.payload());
     source.record_id() == format!("{}-codex-runtime-handoff-{hash}", source.cycle_id())
         && source.source_ref() == format!("{}:codex-runtime-handoff:{hash}", source.cycle_id())
@@ -2648,14 +2681,7 @@ pub(crate) fn exact_automatic_runtime_handoff_source(source: &CanonicalSourceEnv
             .is_ok_and(|payload| payload.get("agent_id").is_none_or(serde_json::Value::is_null))
         && exact_user_prompt_source(source, |prompt| {
             exact_nonblank_runtime_text(prompt)
-                && ![
-                    "1작업싸이클 시작)",
-                    "1작업싸이클 계속)",
-                    "1작업싸이클 복구)",
-                    "1작업싸이클 종료)",
-                ]
-                .iter()
-                .any(|marker| prompt.contains(marker))
+                && if stored { markers.stored_plain(prompt) } else { markers.plain(prompt) }
         })
 }
 

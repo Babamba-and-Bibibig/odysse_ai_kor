@@ -26,7 +26,7 @@ pub(super) fn identify(
     input: &CodexHookInput,
     records: &[StoredCanonicalSource],
 ) -> EntryResult<Option<ReturnTarget>> {
-    let stop = input.subagent_stop().ok_or("return attribution requires an actual SubagentStop")?;
+    let stop = input.subagent_stop().ok_or("반환 귀속 확인에는 실제 SubagentStop이 필요합니다")?;
     let actor = stop.observation();
     let Some(message) = stop.last_assistant_message() else { return Ok(None) };
     Ok(return_ingestion::identify(
@@ -48,8 +48,8 @@ pub(super) fn retain(
 ) -> EntryResult<Receipt> {
     let records = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(database, root.cycle_id)?.into_records();
     let target =
-        identify(input, &records)?.ok_or("Stop has no verified original delegated assignment")?;
-    let stop = input.subagent_stop().ok_or("missing actual SubagentStop")?;
+        identify(input, &records)?.ok_or("Stop에 검증된 원래 위임 배정이 없습니다")?;
+    let stop = input.subagent_stop().ok_or("실제 SubagentStop이 없습니다")?;
     let actor = stop.observation();
     let injection = target.reservation.injection();
     let raw_hash = Sha256Digest::of_payload(input.raw());
@@ -61,7 +61,7 @@ pub(super) fn retain(
     let metadata = json!({
         "producer":"codex_hook", "source_kind":"subagent_stop_receipt",
         "input_hash":raw_hash.to_string(),
-        "return_hash":Sha256Digest::of_payload(stop.last_assistant_message().ok_or("missing final")?.as_bytes()).to_string(),
+        "return_hash":Sha256Digest::of_payload(stop.last_assistant_message().ok_or("최종 메시지가 없습니다")?.as_bytes()).to_string(),
         "injection_id":target.reservation.injection_record_id(), "injection_hash":target.reservation.injection_hash().to_string(),
         "attempt":injection.attempt().sequence().get(), "pre_id":target.pre_id,
         "post_id":target.pending.as_ref().map(PendingDelegatedDispatch::post_record_id),
@@ -78,7 +78,7 @@ pub(super) fn retain(
         }
         if previous != metadata || old.body.as_bytes() != input.raw() {
             return Err(
-                "retained Stop conflicts with its original bytes or dispatch authority".into()
+                "보관된 Stop이 원래 바이트 또는 전송 권한 근거와 충돌합니다".into()
             );
         }
         old.metadata_json_raw.clone()
@@ -102,7 +102,7 @@ pub(super) fn retain(
         captured_at: received_at,
         attempted_head: records
             .last()
-            .ok_or("receipt lacks canonical head")?
+            .ok_or("수신 기록에 정식 기록의 최신 지점이 없습니다")?
             .source()
             .record_id()
             .to_owned(),

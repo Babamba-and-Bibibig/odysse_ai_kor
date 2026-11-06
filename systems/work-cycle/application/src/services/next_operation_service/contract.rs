@@ -672,6 +672,15 @@ impl NextOperationContract {
     }
 
     /// A partial report is an explicit root choice, never an automatic wait/worker escape.
+    pub(super) fn with_blocked_partial_review(mut self) -> Self {
+        self.operation = Some(NextOperation::ReviewPartialReport);
+        self.disposition = NextOperationDisposition::DecisionRequired;
+        self.effect = ExpectedEffect::JudgmentDependent;
+        self.inputs = super::resolver::inputs_for_operation(self.operation, self.current_stage, &[]);
+        self
+    }
+
+    /// A partial report is an explicit root choice, never an automatic wait/worker escape.
     #[must_use]
     pub fn partial_report_operation(&self) -> Option<Self> {
         if self.execution_constraint.is_some()

@@ -140,7 +140,7 @@ pub(super) fn codex_sessions_root() -> EntryResult<PathBuf> {
     let codex_root = std::env::var_os("CODEX_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".codex")))
-        .ok_or("cannot resolve the original Codex sessions directory")?;
+        .ok_or("원래 Codex 세션 디렉터리를 확인할 수 없습니다")?;
     Ok(codex_root.join("sessions"))
 }
 
@@ -225,10 +225,10 @@ pub(super) fn inspect_with_observer(
         if row.content_hash.as_deref()
             != Some(Sha256Digest::of_payload(row.body.as_bytes()).to_string().as_str())
         {
-            return Err("retained Stop has no exact original body hash".into());
+            return Err("보관된 Stop에 정확한 원래 본문 해시가 없습니다".into());
         }
         let input = CodexHookInput::parse(row.body.as_bytes())?;
-        let stop = input.subagent_stop().ok_or("retained Stop has another event type")?;
+        let stop = input.subagent_stop().ok_or("보관된 Stop의 이벤트 유형이 다릅니다")?;
         let actor = stop.observation();
         if records.iter().any(|r| {
             (r.source().kind() == CanonicalSourceKind::AgentReturn
@@ -363,7 +363,7 @@ fn recover_retained_post(
         if row.content_hash.as_deref()
             != Some(Sha256Digest::of_payload(row.body.as_bytes()).to_string().as_str())
         {
-            return Err("retained Post has no exact stored body hash".into());
+            return Err("보관된 Post에 정확한 저장 본문 해시가 없습니다".into());
         }
         let input = CodexHookInput::read_stored(row.body.as_bytes())?;
         let Some(post) = input.delegated_dispatch_result() else { continue };
@@ -385,11 +385,11 @@ fn recover_retained_post(
             post.opaque_tool_input_hash(),
         )?;
         if &correlation != expected {
-            return Err("retained Post differs from its selected Pre correlation".into());
+            return Err("보관된 Post가 선택된 Pre의 상관관계와 다릅니다".into());
         }
         if let Some(previous) = &selected {
             if !input.matches_stored(&previous.storage_bytes()?)? {
-                return Err("multiple retained Posts match the selected spawn".into());
+                return Err("보관된 여러 Posts가 선택된 생성 호출과 일치합니다".into());
             }
         } else {
             selected = Some(input);
@@ -436,15 +436,15 @@ fn recover_retained(
     if row.content_hash.as_deref()
         != Some(Sha256Digest::of_payload(row.body.as_bytes()).to_string().as_str())
     {
-        return Err("retained completion has no exact original body hash".into());
+        return Err("보관된 완료에 정확한 원래 본문 해시가 없습니다".into());
     }
     let metadata: serde_json::Value = serde_json::from_str(&row.metadata_json_raw)?;
     let injection_id =
-        metadata["injection_id"].as_str().ok_or("retained completion lacks instruction")?;
+        metadata["injection_id"].as_str().ok_or("보관된 완료에 지시가 없습니다")?;
     let injection = records
         .iter()
         .find(|r| r.source().record_id() == injection_id)
-        .ok_or("retained completion instruction is absent")?
+        .ok_or("보관된 완료의 지시가 존재하지 않습니다")?
         .source();
     let pre = records
         .iter()
@@ -456,7 +456,7 @@ fn recover_retained(
                     .first()
                     .is_some_and(|id| id == injection_id)
         })
-        .ok_or("retained completion has no original Pre")?
+        .ok_or("보관된 완료에 원래 Pre가 없습니다")?
         .source();
     if row.kind_raw == "NativeCreationRejected" {
         let (proof, evidence) =
@@ -466,7 +466,7 @@ fn recover_retained(
                 pre,
                 Some(row.body.as_bytes()),
             )?
-            .ok_or("retained creation rejection does not prove non-execution")?;
+            .ok_or("보관된 생성 거부는 미실행을 입증하지 않습니다")?;
         return retain_non_execution(database, root, proof, evidence).map(Some);
     }
     let post = records
@@ -476,7 +476,7 @@ fn recover_retained(
         if a.boundary().phase() == DelegatedDispatchPhase::PostToolUse)
                 && r.source().related_source_record_ids() == [pre.record_id()]
         })
-        .ok_or("retained completion has no original Post")?
+        .ok_or("보관된 완료에 원래 Post가 없습니다")?
         .source();
     use ody_application::services::delegated_lifecycle_service::followup;
     let mut followups = Vec::new();
@@ -490,11 +490,11 @@ fn recover_retained(
             continue;
         }
         let input = CodexHookInput::read_stored(record.source().payload())?;
-        let tool = input.tool_activity().ok_or("retained followup has no actual call")?;
+        let tool = input.tool_activity().ok_or("보관된 후속 지시에 실제 호출이 없습니다")?;
         if let Some(pending) = followup::for_call(
             &records,
             input.runtime_session_id(),
-            input.runtime_turn_id().ok_or("followup lacks original root turn")?,
+            input.runtime_turn_id().ok_or("후속 지시에 원래 root turn이 없습니다")?,
             tool.call_id,
         )? && pending.bound().reservation().injection_record_id() == injection_id
         {
@@ -521,7 +521,7 @@ fn recover_retained(
         }
     }
     if selected.len() != 1 {
-        return Err("retained completion cannot identify one exact original execution".into());
+        return Err("보관된 완료로 정확히 하나의 원래 실행을 식별할 수 없습니다".into());
     }
     Ok(recover_one(database, root, sessions, injection_id, None, selected.pop(), None, &[])?
         .map(|result| match result {
@@ -544,10 +544,10 @@ fn recover_one(
     let injection_source = records
         .iter()
         .find(|r| r.source().record_id() == injection_id)
-        .ok_or("original instruction is missing")?
+        .ok_or("원래 지시가 없습니다")?
         .source();
     let pre = records.iter().find(|r| matches!(r.action(), Some(PersistedCycleAction::DelegatedDispatch(a)) if a.boundary().phase() == DelegatedDispatchPhase::PreToolUse)
-        && r.source().related_source_record_ids().first().is_some_and(|id| id == injection_id)).ok_or("original selected Pre is missing")?.source();
+        && r.source().related_source_record_ids().first().is_some_and(|id| id == injection_id)).ok_or("원래 선택된 Pre가 없습니다")?.source();
     let Some(post) = records.iter().find(|r| matches!(r.action(), Some(PersistedCycleAction::DelegatedDispatch(a)) if a.boundary().phase() == DelegatedDispatchPhase::PostToolUse)
         && r.source().related_source_record_ids() == [pre.record_id()]) else {
         if let Some(stored) = records.iter().find(|row| runtime_recovery_service::decode(row).ok().flatten()
@@ -575,7 +575,7 @@ fn recover_one(
                 )?
                 .into_iter()
                 .find(|p| p.pre().map(|pre| pre.record_id()) == pending.interrupted_pre_id())
-                .ok_or("interruption lost its actual earlier followup call")?,
+                .ok_or("중단 기록에서 실제 이전 후속 지시 호출이 유실됐습니다")?,
             )
         } else {
             Some(pending)
@@ -617,7 +617,7 @@ fn recover_one(
                         })),
                         WorkerTurnObservation::Interrupted(evidence) => evidence,
                         WorkerTurnObservation::WaitingOnApproval => {
-                            let head = records.last().ok_or("approval wait lacks its canonical head")?;
+                            let head = records.last().ok_or("승인 대기에 canonical head가 없습니다")?;
                             return Ok(Some(RecoveryObservation::HostApprovalWait {
                                 notice: approval_wait_notice(rows, bound.runtime_session_id(), &agent, &turn),
                                 head: (head.order().get(), head.source().envelope_hash()),
@@ -753,7 +753,7 @@ fn incorporate(
     let injection_source = records
         .iter()
         .find(|r| r.source().record_id() == selected.proof.injection_id)
-        .ok_or("selected instruction missing")?
+        .ok_or("선택된 지시가 없습니다")?
         .source();
     let injection = CompleteDelegatedInjection::decode(injection_source.payload())?;
     let semantic = selected.proof.semantic_hash();
@@ -786,7 +786,7 @@ fn incorporate(
             "turn_id":selected.proof.child_turn_id,"return_hash":selected.proof.final_hash.to_string()}).to_string(),
         received_at: received_at.clone(),
     })?;
-    let head = records.last().ok_or("return recovery has no canonical head")?;
+    let head = records.last().ok_or("반환 복구에 canonical head가 없습니다")?;
     let payload = selected.source.encode();
     let data = RuntimeRecoveryEvidence {
         head_id: head.source().record_id().to_owned(),
@@ -855,7 +855,7 @@ fn retain_non_execution(
     let injection_source = records
         .iter()
         .find(|r| r.source().record_id() == proof.injection_id)
-        .ok_or("creation rejection instruction is absent")?
+        .ok_or("생성 거부의 지시가 존재하지 않습니다")?
         .source();
     let injection = CompleteDelegatedInjection::decode(injection_source.payload())?;
     let trace = Path::new(root.bootstrap_root).join(".xavi/development_trace.sqlite3");
@@ -882,7 +882,7 @@ fn retain_non_execution(
         metadata_json: json!({"injection_id":proof.injection_id,"pre_id":proof.pre_id}).to_string(),
         received_at: received_at.clone(),
     })?;
-    let head = records.last().ok_or("rejection lacks canonical head")?;
+    let head = records.last().ok_or("거부에 canonical head가 없습니다")?;
     let authority = RecoveryAuthority::new(
         root.project_root,
         &proof.parent_session_id,
@@ -943,7 +943,7 @@ fn retain_execution_end(
         records
             .iter()
             .find(|r| r.source().record_id() == proof.injection_id)
-            .ok_or("execution proof has no original instruction")?
+            .ok_or("실행 증거에 원래 지시가 없습니다")?
             .source()
             .payload(),
     )?;
@@ -966,7 +966,7 @@ fn retain_execution_end(
             role_name: format!("{:?}", injection.target_role()), summary: "반환 회수 불가인 원래 실행의 실제 종료".to_owned(),
             body: std::str::from_utf8(retained_body)?.to_owned(), metadata_json: json!({"injection_id":proof.injection_id,
                 "agent_id":proof.child_session_id,"turn_id":proof.child_turn_id,"source_issue":proof.source_issue}).to_string(), received_at: received_at.clone() })?;
-    let head = records.last().ok_or("execution proof lacks canonical head")?;
+    let head = records.last().ok_or("실행 증거에 canonical head가 없습니다")?;
     let authority = RecoveryAuthority::new(
         root.project_root,
         &proof.parent_session_id,
@@ -1050,7 +1050,7 @@ pub(super) fn prepare_recovery(database: &Path, root: &RootContext<'_>) -> Entry
                 matches!(r.action(), Some(PersistedCycleAction::Control(a))
             if a.kind() == PersistedControlKind::PreCompact)
             })
-            .ok_or("pending compact lacks its original Pre")?;
+            .ok_or("대기 중인 압축에 원래 Pre가 없습니다")?;
         let mut selected = Vec::new();
         for row in rows.iter().filter(|r| r.kind_raw == "PostCompact") {
             let input = CodexHookInput::parse(row.body.as_bytes())?;

@@ -5,7 +5,7 @@ pub mod root_turn_recovery;
 
 pub(crate) use user_continuation::{
     record_matches_authority as continuation_record_matches_authority,
-    user_continuation_record_is_exact, validate_user_continuation_source,
+    user_continuation_record_is_exact, validate_user_continuation_source, current_user_continuation_source,
 };
 
 use std::collections::BTreeSet;
@@ -1120,8 +1120,14 @@ impl ControlBoundaryService {
     pub fn operational_failure_pending_boundary(records: &[StoredCanonicalSource], state: CycleState)
         -> Result<Option<&'static str>, String> {
         if pending_permission(records).map_err(|e| e.to_string())?.is_some() { return Ok(Some("실제 호스트/범위 승인 대기를 보존합니다.")); }
-        if state.attempt().is_some_and(|a| (4..=9).contains(&a.stage().number())) {
-            let view = crate::services::delegated_lifecycle_service::DelegatedLifecycleService::project_snapshot(records, state).map_err(|e| e.to_string())?;
+        if matches!(state.view(), CycleStateView::ReportCloseOperations(_)) {
+            // Close operations retain Stage 9's attempt after its reporter was accepted.
+            // Validate that completed chain instead of requiring an active delegate again.
+            crate::services::delegated_lifecycle_service::validate_current_accepted_stage9_reporter(
+                records, state,
+            ).map_err(|e| e.to_string())?;
+        } else if state.attempt().is_some_and(|a| (4..=9).contains(&a.stage().number())) {
+            let view = crate::services::delegated_lifecycle_service::DelegatedLifecycleService::project_reporting_snapshot(records, state).map_err(|e| e.to_string())?;
             if view.awaiting_final_return()
                 && crate::services::runtime_recovery_service::non_execution_proof_for(records, &view)
                     .map_err(|e| e.to_string())?
@@ -2398,6 +2404,8 @@ enum FormalOwnerPromptGrammar {
     Recovery,
     AutomaticContinuation,
     StoredCompatibility,
+    StoredRecovery,
+    StoredAutomaticContinuation,
 }
 
 fn incoming_plan_decision_source_is_exact(
@@ -2419,6 +2427,14 @@ fn incoming_runtime_handoff_source_is_exact(
         )
 }
 
+fn stored_runtime_handoff_source_is_exact(
+    prefix: &[StoredCanonicalSource],
+    source: &CanonicalSourceEnvelope,
+) -> bool {
+    formal_owner_source_is_exact(prefix, source, FormalOwnerPromptGrammar::StoredRecovery)
+        || formal_owner_source_is_exact(prefix, source, FormalOwnerPromptGrammar::StoredAutomaticContinuation)
+}
+
 /// Returns whether one stored user boundary carries the exact recovery prompt provenance.
 #[must_use]
 pub fn stored_recovery_source_is_exact(records: &[StoredCanonicalSource], position: usize) -> bool {
@@ -2428,7 +2444,7 @@ pub fn stored_recovery_source_is_exact(records: &[StoredCanonicalSource], positi
     let Some(prefix) = records.get(..position) else {
         return false;
     };
-    formal_owner_source_is_exact(prefix, record.source(), FormalOwnerPromptGrammar::Recovery)
+    formal_owner_source_is_exact(prefix, record.source(), FormalOwnerPromptGrammar::StoredRecovery)
 }
 
 /// Returns whether a manual or automatic runtime handoff has the exact state-appropriate action.
@@ -2443,7 +2459,7 @@ pub fn recovery_handoff_record_is_exact(
     let Some(prefix) = records.get(..position) else {
         return false;
     };
-    if !incoming_runtime_handoff_source_is_exact(prefix, record.source()) {
+    if !stored_runtime_handoff_source_is_exact(prefix, record.source()) {
         return false;
     }
     let Ok(previous) = exact_recovery_authority(prefix) else {
@@ -2504,6 +2520,24 @@ fn formal_owner_source_is_exact(
     source: &CanonicalSourceEnvelope,
     grammar: FormalOwnerPromptGrammar,
 ) -> bool {
+    use ody_domain::cycle_prompt::{CURRENT, STORED_PROFILES};
+    match grammar {
+        FormalOwnerPromptGrammar::StoredCompatibility
+        | FormalOwnerPromptGrammar::StoredRecovery
+        | FormalOwnerPromptGrammar::StoredAutomaticContinuation => [CURRENT].into_iter()
+            .chain(STORED_PROFILES)
+            .any(|markers| formal_owner_source_with_markers(prefix, source, grammar, markers)),
+        _ => formal_owner_source_with_markers(prefix, source, grammar, CURRENT),
+    }
+}
+
+fn formal_owner_source_with_markers(
+    prefix: &[StoredCanonicalSource],
+    source: &CanonicalSourceEnvelope,
+    grammar: FormalOwnerPromptGrammar,
+    markers: ody_domain::cycle_prompt::PromptMarkers,
+) -> bool {
+    use ody_domain::cycle_prompt::Action;
     // Reject unrelated records before parsing their potentially large code/return payloads.
     // These are the same mandatory owner predicates checked below, not a new authority rule.
     if source.role() != CanonicalRole::User
@@ -2511,11 +2545,6 @@ fn formal_owner_source_is_exact(
     {
         return false;
     }
-    const FORMAL_CYCLE_START_MARKER: &str = "1작업싸이클 시작)";
-    const FORMAL_CYCLE_PLAN_DECISION_MARKER: &str = "1작업싸이클 계속)";
-    const FORMAL_CYCLE_RECOVERY_MARKER: &str = "1작업싸이클 복구)";
-    const FORMAL_CYCLE_END_MARKER: &str = "1작업싸이클 종료)";
-
     let Some(predecessor) = prefix.last() else { return false };
     let Ok(payload) = serde_json::from_slice::<serde_json::Value>(source.payload()) else {
         return false;
@@ -2526,18 +2555,16 @@ fn formal_owner_source_is_exact(
     let Some(prompt) = payload.get("prompt").and_then(serde_json::Value::as_str) else {
         return false;
     };
-    let has_start = prompt.contains(FORMAL_CYCLE_START_MARKER);
-    let has_plan_decision = prompt.contains(FORMAL_CYCLE_PLAN_DECISION_MARKER);
-    let has_recovery = prompt.contains(FORMAL_CYCLE_RECOVERY_MARKER);
-    let has_end = prompt.contains(FORMAL_CYCLE_END_MARKER);
-    let exact_recovery =
-        exact_nonblank_text(prompt) && has_recovery && !has_start && !has_plan_decision && !has_end;
-    let exact_plan_decision =
-        exact_nonblank_text(prompt) && has_plan_decision && !has_start && !has_recovery && !has_end;
+    let stored = matches!(grammar, FormalOwnerPromptGrammar::StoredCompatibility
+        | FormalOwnerPromptGrammar::StoredRecovery | FormalOwnerPromptGrammar::StoredAutomaticContinuation);
+    let matches_command = |action| if stored { markers.stored_only(prompt, action) }
+        else { markers.only(prompt, action) };
+    let exact_recovery = exact_nonblank_text(prompt) && matches_command(Action::Recover);
+    let exact_plan_decision = exact_nonblank_text(prompt) && matches_command(Action::Continue);
     // Automatic handoff retains the first actual root prompt from a different session.
     // Its identity is derived from that raw input; plain text alone grants no authority.
     let exact_automatic =
-        crate::ports::canonical_evidence_store::exact_automatic_runtime_handoff_source(source)
+        crate::ports::canonical_evidence_store::exact_automatic_runtime_handoff_with_markers(source, markers, stored)
             && !prefix.iter().any(|record| {
                 record
                     .source()
@@ -2558,20 +2585,19 @@ fn formal_owner_source_is_exact(
                 });
     let prompt_matches = match grammar {
         FormalOwnerPromptGrammar::PlanDecision => exact_plan_decision,
-        FormalOwnerPromptGrammar::Recovery => exact_recovery,
-        FormalOwnerPromptGrammar::AutomaticContinuation => exact_automatic,
+        FormalOwnerPromptGrammar::Recovery | FormalOwnerPromptGrammar::StoredRecovery => exact_recovery,
+        FormalOwnerPromptGrammar::AutomaticContinuation | FormalOwnerPromptGrammar::StoredAutomaticContinuation => exact_automatic,
         FormalOwnerPromptGrammar::StoredCompatibility => {
             exact_recovery
                 || exact_automatic
                 || (exact_nonblank_text(prompt)
-                    && !has_recovery
-                    && !has_end
-                    && ((!has_start && has_plan_decision) || (has_start && !has_plan_decision)))
+                    && (matches_command(Action::Start) || matches_command(Action::Continue)))
         }
     };
     let lineage_matches = match grammar {
         FormalOwnerPromptGrammar::PlanDecision => plan_decision_lineage_is_exact(prefix, source),
-        FormalOwnerPromptGrammar::Recovery | FormalOwnerPromptGrammar::AutomaticContinuation => {
+        FormalOwnerPromptGrammar::Recovery | FormalOwnerPromptGrammar::AutomaticContinuation
+        | FormalOwnerPromptGrammar::StoredRecovery | FormalOwnerPromptGrammar::StoredAutomaticContinuation => {
             source.related_source_record_ids() == [predecessor.source().record_id().to_owned()]
         }
         FormalOwnerPromptGrammar::StoredCompatibility
@@ -2937,7 +2963,7 @@ fn exact_runtime_handoff_record(
             record.action().is_none()
         }
         CycleStateView::Waiting { reason: WaitReason::UserClarification, .. }
-            if incoming_runtime_handoff_source_is_exact(prefix, record.source()) =>
+            if stored_runtime_handoff_source_is_exact(prefix, record.source()) =>
         {
             record.action().is_none()
         }

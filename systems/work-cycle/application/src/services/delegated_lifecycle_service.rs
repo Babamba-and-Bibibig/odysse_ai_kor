@@ -1,6 +1,19 @@
 //! Typed application gate for the delegated Stage 4 through Stage 9 lifecycle.
 
 use std::fmt;
+
+fn reporting_attempt_state(records: &[StoredCanonicalSource], state: CycleState) -> DelegatedLifecycleResult<CycleState> {
+    let CycleStateView::Blocked(attempt) = state.view() else { return Ok(state); };
+    let position = records.iter().rposition(|row|
+        row.after_state() == CycleStateFingerprint::of(state)
+        && matches!(row.action(), Some(PersistedCycleAction::Judgment(a)) if a.next() == NextDecision::RemainBlocked))
+        .ok_or(DelegatedLifecycleError::PersistedLifecycleInvalid("report-only review lacks its original blocking judgment"))?;
+    let original = validate_records(&records[..position])?.final_state;
+    if !matches!(original.view(), CycleStateView::Active(before) if before == attempt) {
+        return Err(DelegatedLifecycleError::PersistedLifecycleInvalid("report-only review cannot replace an earlier wait or another attempt"));
+    }
+    Ok(original)
+}
 use std::num::NonZeroU64;
 use std::rc::Rc;
 
@@ -337,6 +350,16 @@ impl DelegatedLifecycleService {
             return Err(DelegatedLifecycleError::PersistedStateMismatch);
         }
         validated.view(state)
+    }
+
+    /// Observes the original attempt for report-only review after a blocking judgment.
+    /// The complete validated stream is retained, including late/unsettled worker facts.
+    pub(crate) fn project_reporting_snapshot(
+        records: &[StoredCanonicalSource], state: CycleState,
+    ) -> DelegatedLifecycleResult<DurableDelegatedLifecycleView> {
+        let validated = validate_records(records)?;
+        if validated.final_state != state { return Err(DelegatedLifecycleError::PersistedStateMismatch); }
+        validated.view(reporting_attempt_state(records, state)?)
     }
 
     /// Validates retained delegated history even after a judgment leaves a delegated stage.
@@ -1270,6 +1293,14 @@ impl<'a> ValidatedDelegatedPrefix<'a> {
             ..self.stream.clone()
         };
         stream.view(stream.final_state)
+    }
+
+    pub(crate) fn reporting_view(&self) -> DelegatedLifecycleResult<DurableDelegatedLifecycleView> {
+        let stream = ValidatedDelegatedStream {
+            replaced_injections: initial_review::replaced_injection_ids(self.records)?,
+            ..self.stream.clone()
+        };
+        stream.view(reporting_attempt_state(self.records, stream.final_state)?)
     }
 
     pub(crate) fn executing_binding(&self, injection_id: &str) -> DelegatedLifecycleResult<&'a StoredCanonicalSource> {

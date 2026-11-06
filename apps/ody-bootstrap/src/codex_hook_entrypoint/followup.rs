@@ -118,13 +118,13 @@ fn replay(
             == input
                 .subagent_stop()
                 .and_then(|s| s.last_assistant_message())
-                .ok_or("return replay lacks final answer")?
+                .ok_or("반환 재전달에 최종 답변이 없습니다")?
                 .as_bytes()
     } else {
         input.matches_stored(record.source().payload())?
     };
     if !matches {
-        return Err("followup replay changed its raw event".into());
+        return Err("후속 지시 재전달의 원시 이벤트가 변경됐습니다".into());
     }
     lifecycle::validate_record(record, &records[..position])?;
     Ok(true)
@@ -146,8 +146,8 @@ fn pending(
 
 fn same_call(source: &CanonicalSourceEnvelope, input: &CodexHookInput) -> EntryResult<bool> {
     let stored = CodexHookInput::read_stored(source.payload())?;
-    let left = stored.tool_activity().ok_or("stored followup lacks its tool observation")?;
-    let right = input.tool_activity().ok_or("followup replay lacks its tool observation")?;
+    let left = stored.tool_activity().ok_or("저장된 후속 지시에 도구 관측이 없습니다")?;
+    let right = input.tool_activity().ok_or("후속 지시 재전달에 도구 관측이 없습니다")?;
     Ok(stored.runtime_session_id() == input.runtime_session_id()
         && stored.runtime_turn_id() == input.runtime_turn_id()
         && left.kind == right.kind
@@ -217,7 +217,7 @@ pub(super) fn pre_with_observer(
     observer: &dyn Fn(&str, &str, &str) -> EntryResult<Option<Vec<u8>>>,
 ) -> EntryResult<CodexHookResponse> {
     let result = (|| -> EntryResult<Option<&'static str>> {
-        let tool = input.tool_activity().ok_or("followup Pre requires its actual tool call")?;
+        let tool = input.tool_activity().ok_or("후속 지시 Pre에는 실제 도구 호출이 필요합니다")?;
         if tool.kind != ToolActivityKind::TriggerTurn {
             return Err(
                 "최신 최종 반환에 대한 검토 후 후속 작업은 followup_task로 시작해야 합니다".into(),
@@ -233,10 +233,10 @@ pub(super) fn pre_with_observer(
             input.runtime_turn_id().unwrap_or(""),
             tool.call_id,
         )? {
-            if same_call(execution.pre().ok_or("followup replay lacks its Pre")?, input)? {
+            if same_call(execution.pre().ok_or("후속 지시 재전달에 Pre가 없습니다")?, input)? {
                 return Ok(None);
             }
-            return Err("followup replay changed the original call input".into());
+            return Err("후속 지시 재전달의 원래 호출 입력이 변경됐습니다".into());
         }
         if withdrawal::notice(input, &records, state)? || input_review_notice(input, &records, state)? { return Ok(None); }
         let pending = pending(&records, state)?;
@@ -245,18 +245,18 @@ pub(super) fn pre_with_observer(
                 &records, state,
             )?.is_some()
         {
-            return Err("the interrupted execution has completed; review its actual completion before a new call".into());
+            return Err("중단됐던 실행이 완료됐습니다. 새 호출 전에 실제 완료를 검토하세요".into());
         }
         if !pending.owner_is_current(&records) {
-            return Err("the current root turn must review this continuation again".into());
+            return Err("현재 root turn에서 이 계속 작업을 다시 검토해야 합니다".into());
         }
         let authority = open_control(database)?.recovery_authority(root.cycle_id)?;
         validate_root_authority(root, &authority)?;
         if input.runtime_session_id() != authority.runtime_session_id() {
-            return Err("followup caller is not the current formal root".into());
+            return Err("후속 지시 호출자가 현재 정식 root가 아닙니다".into());
         }
         let target =
-            tool.input.get("target").and_then(Value::as_str).ok_or("followup target is missing")?;
+            tool.input.get("target").and_then(Value::as_str).ok_or("후속 지시 대상이 없습니다")?;
         let bound = pending.bound();
         if !bound.matches_runtime_agent_id(target)
             && !delegation_control::target_matches(
@@ -264,11 +264,11 @@ pub(super) fn pre_with_observer(
                 target,
             )
         {
-            return Err("followup target differs from the reviewed worker".into());
+            return Err("후속 지시 대상이 검토한 담당과 다릅니다".into());
         }
         if let Some(observation_id) = pending.interruption_id() {
             let body = observer(bound.runtime_agent_id(), bound.runtime_session_id(), pending.predecessor_turn_id())?
-                .ok_or("the worker is no longer interrupted; refresh its original return and state before continuing")?;
+                .ok_or("담당이 더 이상 중단 상태가 아닙니다. 계속하기 전에 원래 반환과 상태를 새로 확인하세요")?;
             use ody_application::services::raw_evidence_read_service::RawEvidenceReadService;
             use ody_application::services::raw_evidence_write_service::RawEvidenceWriteService;
             use ody_domain::raw_evidence::RawEvidenceInput;
@@ -307,7 +307,7 @@ pub(super) fn pre_with_observer(
             CanonicalRole::Orchestra,
             root_boundary_provenance(
                 &authority,
-                input.runtime_turn_id().ok_or("followup caller turn is missing")?,
+                input.runtime_turn_id().ok_or("후속 지시 호출자의 turn이 없습니다")?,
             )?,
             vec![pending.review().record_id().to_owned()],
             &input.storage_bytes()?,
@@ -342,7 +342,7 @@ pub(super) fn post(
     database: &Path,
     root: &RootContext<'_>,
 ) -> EntryResult<CodexHookResponse> {
-    let tool = input.tool_activity().ok_or("followup Post requires its actual response")?;
+    let tool = input.tool_activity().ok_or("후속 지시 Post에는 실제 응답이 필요합니다")?;
     let (records, state) = read_cycle_snapshot(database, root.cycle_id)?;
     if replay(&records, &id(root.cycle_id, "post", input), input)? {
         return Ok(CodexHookResponse::Continue.without_notice());
@@ -357,19 +357,19 @@ pub(super) fn post(
         if withdrawal::notice(input, &records, state)? || input_review_notice(input, &records, state)? {
             return Ok(CodexHookResponse::Continue.without_notice());
         }
-        return Err("followup Post has no matching actual Pre or stored input-review observation".into());
+        return Err("후속 지시 Post에 일치하는 실제 Pre나 저장된 입력 검토 관측이 없습니다".into());
     };
-    let pre = pending.pre().ok_or("followup Post has no selected Pre")?;
+    let pre = pending.pre().ok_or("후속 지시 Post에 선택된 Pre가 없습니다")?;
     if let Some(post) = pending.post() {
         if same_call(post, input)? {
             return Ok(CodexHookResponse::Continue.without_notice());
         }
-        return Err("followup Post replay changed its original response".into());
+        return Err("후속 지시 Post 재전달의 원래 응답이 변경됐습니다".into());
     }
     if input.runtime_session_id() != pre.runtime().runtime_session_ref().value().unwrap_or("")
         || input.runtime_turn_id() != pre.runtime().runtime_turn_ref().value()
     {
-        return Err("followup Post caller differs from its Pre".into());
+        return Err("후속 지시 Post 호출자가 해당 Pre의 호출자와 다릅니다".into());
     }
     let failed =
         tool.response.is_some_and(|r| r.get("isError").and_then(Value::as_bool) == Some(true));
@@ -409,7 +409,7 @@ pub(super) fn stop(
     if replay(records, &id(root.cycle_id, "return", input), input)? {
         return Ok(true);
     }
-    let stop = input.subagent_stop().ok_or("followup return requires SubagentStop")?;
+    let stop = input.subagent_stop().ok_or("후속 지시 반환에는 SubagentStop이 필요합니다")?;
     let observation = stop.observation();
     if let Some(stored) = records.iter().find(|r| {
         lifecycle::is_return(r)
@@ -420,7 +420,7 @@ pub(super) fn stop(
         if stored.source().payload() == stop.last_assistant_message().unwrap_or("").as_bytes() {
             return Ok(true);
         }
-        return Err("final-return replay changed the observed answer".into());
+        return Err("최종 반환 재전달의 관측된 답변이 변경됐습니다".into());
     }
     // A delayed delivery of the original Stop cannot satisfy a newly reserved followup.
     let original_id =
@@ -433,17 +433,17 @@ pub(super) fn stop(
         {
             return Ok(true);
         }
-        return Err("original Stop replay differs from the stored return".into());
+        return Err("원래 Stop 재전달이 저장된 반환과 다릅니다".into());
     }
     let Some(pending) =
         retained_returns::identify(input, records)?.and_then(|target| target.followup)
     else {
         return Ok(false);
     };
-    let pre = pending.pre().ok_or("followup Stop arrived without an actual followup call")?;
+    let pre = pending.pre().ok_or("실제 후속 지시 호출 없이 후속 지시 Stop이 도착했습니다")?;
     let injection = pending.bound().reservation().injection();
     if pending.bound().runtime_agent_type().is_some_and(|value| value != observation.agent_type()) {
-        return Err("followup Stop changed the bound worker type".into());
+        return Err("후속 지시 Stop의 연결된 담당 유형이 변경됐습니다".into());
     }
     let authority = RecoveryAuthority::new(
         root.project_root,
@@ -467,7 +467,7 @@ pub(super) fn stop(
             pending.bound().reservation().injection_record_id().to_owned(),
             pre.record_id().to_owned(),
         ],
-        stop.last_assistant_message().ok_or("followup Stop lacks the final message")?.as_bytes(),
+        stop.last_assistant_message().ok_or("후속 지시 Stop에 최종 메시지가 없습니다")?.as_bytes(),
     )?;
     let data = evidence(&source, &pending, Event::Returned { pre_id: pre.record_id().to_owned() });
     open_delegated(database)?.append_followup(state, records.len() as u64, source, data)?;

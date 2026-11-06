@@ -48,7 +48,7 @@ pub(super) fn root_case_or_dialogue(
         delegation_control::wait_input(input, cycle_id, &snapshot, bootstrap_root)
             ?.unwrap_or(CodexHookResponse::Continue)
     } else {
-        CodexHookResponse::DenyPreTool { reason: "Ody case recording and user dialogue require the durable current root; no project execution authority is granted".to_owned() }
+        CodexHookResponse::DenyPreTool { reason: "Ody Case 기록과 사용자 대화에는 영속적으로 확인된 현재 root가 필요하며 프로젝트 실행 권한은 부여되지 않습니다".to_owned() }
     }))
 }
 
@@ -159,7 +159,7 @@ pub(super) fn pre(
             if scope_denial.is_some() {
                 runtime = verification_runtime_directories(
                     injection.stage_work_input(),
-                    bootstrap_root.to_str().ok_or("BootstrapRoot is not valid UTF-8")?,
+                    bootstrap_root.to_str().ok_or("BootstrapRoot가 유효한 UTF-8이 아닙니다")?,
                     cycle_id,
                     injection.attempt().sequence().get(),
                 );
@@ -193,7 +193,7 @@ pub(super) fn pre(
             let injection = records.iter().find(|record|
                 record.source().kind() == CanonicalSourceKind::InjectionBundle
                     && record.source().payload() == encoded)
-                .ok_or("code write injection is missing")?;
+                .ok_or("코드 쓰기 주입이 없습니다")?;
             let binding = DelegatedLifecycleService::executing_code_binding(records, injection.source().record_id())?;
             let (before, _) = ody_application::services::code_change_evidence::before_files(
                 records, injection.source().record_id(), binding.source().record_id(),

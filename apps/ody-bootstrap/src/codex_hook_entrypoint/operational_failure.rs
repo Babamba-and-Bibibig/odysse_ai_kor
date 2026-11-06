@@ -76,10 +76,11 @@ pub(super) fn route(
                 &error.to_string(),
                 FailureEffect::Unknown,
             );
-            Ok(Some(terminal::StopBoundaryOutcome::new(
-                CodexHookResponse::Continue.with_notice(notice),
-                None,
-            )))
+            let mut outcome = super::operational_exit::after_failed_stop(
+                root, input, snapshot, "operational-failure-close", &error.to_string(),
+            );
+            outcome.append_notice(notice);
+            Ok(Some(outcome))
         }
     }
 }
@@ -92,9 +93,14 @@ fn close(
     let no_close = |reason: String| {
         terminal::StopBoundaryOutcome::new(CodexHookResponse::Block { reason }, None)
     };
-    let stop = input.stop().ok_or("operational failure requires actual Stop")?;
+    let stop = input.stop().ok_or("운영 장애 처리에는 실제 Stop이 필요합니다")?;
     let store = BashAdmissionStore::new(root.bootstrap_root, root.cycle_id)?;
-    let guard = store.try_cycle_control_lock()?;
+    let guard = match store.try_cycle_control_lock() {
+        Ok(guard) => guard,
+        Err(ody_project_system::codex_hook::BashAdmissionError::ControlBusy) =>
+            return Ok(no_close("현재 실행 중인 제어 작업이 잠금을 보유하고 있습니다. 기존 작업의 반환을 기다립니다.".into())),
+        Err(error) => return Err(error.into()),
+    };
     let snapshot =
         ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(database, root.cycle_id)?;
     if snapshot.records().last().map(|r| r.source().envelope_hash())
@@ -145,8 +151,10 @@ fn close(
             match observe(Path::new(root.bootstrap_root), &snapshot, FailurePoint::DocumentCloseout,
                 "project-documents-closeout", &review.source().record_id(), &error.to_string(), FailureEffect::Unknown) {
                 Ok((observation_id, observation_sha256)) => FailureDocumentOutcome::Unavailable { observation_id, observation_sha256 },
-                Err(record_error) => return Ok(terminal::StopBoundaryOutcome::new(CodexHookResponse::Continue.with_notice(format!(
-                    "원래 장애: {}. 문서 마감 실패: {error}. 마감 실패 관측 미저장/미확정: {record_error}. canonical 실패 종료·해제는 하지 않았습니다.", data.reason)), None)),
+                Err(record_error) => return Ok(super::operational_exit::after_failed_stop(
+                    root, input, &snapshot, "document-closeout-observation",
+                    &format!("원래 장애: {}. 문서 마감 실패: {error}. 마감 실패 관측 저장 실패: {record_error}", data.reason),
+                )),
             }
         }
     };
@@ -154,7 +162,7 @@ fn close(
         "Ody 작업싸이클 실패 / Stage {} 수행 미완료. {}\n남은 작업: {}\n문서 마감: {:?}. 원래 실행·FAIL/UNRUN을 보존했습니다.",
         data.observation.stage, data.reason, data.unfinished, documents
     );
-    let attempt = snapshot.state().attempt().ok_or("failure attempt absent")?;
+    let attempt = snapshot.state().attempt().ok_or("실패한 시도가 없습니다")?;
     let evidence = FailureTerminationEvidenceV2 {
         cycle_id: root.cycle_id.into(),
         stage: attempt.stage().number(),
@@ -211,7 +219,7 @@ fn close(
                 let error = match &response {
                     CodexHookResponse::WithNotice { notice: Some(notice), .. } => notice.clone(),
                     _ => format!(
-                        "terminal reconciliation has no release authority: {:?}",
+                        "종료 정합성 처리에 연결 해제 권한이 없습니다: {:?}",
                         response.control_response()
                     ),
                 };

@@ -67,7 +67,7 @@ pub(super) fn observe_unconfirmed_decision_in_phase(
     }
     let Ok(command) = parse_single_shell_command(tool.command()) else { return Ok(None) };
     let executable = current_hook_executable()?;
-    if bash_command_target(&command, path_text(&executable, "installed executable")?)
+    if bash_command_target(&command, path_text(&executable, "설치된 실행 파일")?)
         != BashCommandTarget::PublicMutation
     {
         return Ok(None);
@@ -134,6 +134,7 @@ pub(super) struct ActivityTrace {
     actor: CanonicalSourceEnvelope,
     role: CanonicalRole,
     scope_only: bool,
+    operationally_ended: bool,
     root_logical_id: String,
     admission_prompt: Option<String>,
     pub(super) report_started_at: Option<u128>,
@@ -451,14 +452,16 @@ fn record_unlinked_conversation(path: &Path, mut event: RawEvidenceInput) -> Ent
         if let Some(old) = writer.observed_event(&event.cycle_id, &event.event_id)? {
             let mut legacy: Value = serde_json::from_str(&event.metadata_json)?;
             for key in ["actor_status", "authority_source_id", "cwd", "runtime_agent_id"] {
-                legacy.as_object_mut().ok_or("receipt metadata is not an object")?.remove(key);
+                legacy.as_object_mut().ok_or("수신 기록 메타데이터가 객체가 아닙니다")?.remove(key);
             }
             let old_metadata: Value = serde_json::from_str(&old.metadata_json_raw)?;
             let old_role = if event.kind == "UserPromptSubmit" { "User" } else { "Orchestra" };
             if old.body == event.body && old.kind_raw == event.kind
                 && old.user_turn_id == event.user_turn_id
                 && old.role_name.as_deref() == Some(old_role)
-                && old.summary == format!("{} 정식 대화 수신", event.kind)
+                // These are known stored formats, not this edition's display text.
+                && matches!(old.summary.as_str(),
+                    "UserPromptSubmit 정식 대화 수신" | "UserPromptSubmit formal message received")
                 && old_metadata == legacy
             {
                 event.role_name = old_role.to_owned();
@@ -539,6 +542,24 @@ impl ActivityTrace {
         if manager.cached_command_is_exactly_disabled(installation)? {
             return Ok(None);
         }
+        if input.is_post_tool_use() || input.subagent_stop().is_some() || input.stop().is_some() {
+            let mut archived = None;
+            for exit in manager.operational_exits(installation)? {
+                let database = bootstrap_root.as_path().join(".xavi/cycles").join(exit.cycle_id()).join("canonical.sqlite3");
+                let Ok(snapshot) = reads.snapshot(&database, exit.cycle_id()) else { continue; };
+                let Some((actor, role)) = formal_activity_source(snapshot.records(), input)? else { continue; };
+                if archived.is_some() { return Err("늦게 도착한 활동이 둘 이상의 연결 해제된 작업싸이클과 일치합니다".into()); }
+                let authority = ControlBoundaryService::recovery_authority_from_snapshot(snapshot.records())?;
+                archived = Some(Self {
+                    path: bootstrap_root.as_path().join(".xavi/development_trace.sqlite3"),
+                    database, cycle: exit.cycle_id().to_owned(), actor: actor.clone(), role,
+                    scope_only: true, operationally_ended: true,
+                    root_logical_id: authority.root_logical_agent_id().to_owned(),
+                    admission_prompt: None, report_started_at: None,
+                });
+            }
+            if archived.is_some() { return Ok(archived); }
+        }
         let ProjectHookAssociation::Bound(active_cycle) =
             manager.resolve_installed_association(installation)?
         else {
@@ -596,6 +617,7 @@ impl ActivityTrace {
             actor: actor.clone(),
             role,
             scope_only: exact.is_none(),
+            operationally_ended: false,
             root_logical_id: context.root_logical_agent_id().to_owned(),
             admission_prompt: root_collection_admission(snapshot.records(), input)?,
             report_started_at: snapshot.records().first().and_then(|row| {
@@ -615,12 +637,12 @@ impl ActivityTrace {
     }
 
     fn closeout_observation(&self, input: &CodexHookInput, reads: &mut HookReadPhase) -> EntryResult<Option<String>> {
-        if !self.scope_only || self.role != CanonicalRole::Orchestra
+        if self.operationally_ended || !self.scope_only || self.role != CanonicalRole::Orchestra
             || input.observed_runtime_agent_id().is_some() {
             return Ok(None);
         }
         let bootstrap = self.path.parent().and_then(Path::parent)
-            .ok_or("activity trace lacks BootstrapRoot")?;
+            .ok_or("활동 추적에 BootstrapRoot가 없습니다")?;
         let project = bootstrap.join("project");
         let snapshot = reads.snapshot(&self.database, &self.cycle)?;
         project_documents::closeout_observation(&RootContext {
@@ -669,6 +691,7 @@ impl ActivityTrace {
             "progress_scope": if reportable { input.progress_evidence_scope().map(|hash| hash.to_string()) } else { None },
             "progress_delivery": if reportable { input.progress_evidence_delivery().map(|hash| hash.to_string()) } else { None },
         });
+        if self.operationally_ended { metadata["operationally_ended"] = json!(true); }
         if self.scope_only {
             metadata["actor_status"] = json!("scope_only");
             metadata["scope_source_id"] = json!(self.actor.record_id());
@@ -729,6 +752,7 @@ impl ActivityTrace {
             "project_closeout_id": closeout,
             "progress_evidence": if reportable { input.progress_evidence_identity().map(|hash| hash.to_string()) } else { None },
         });
+        if self.operationally_ended { metadata["operationally_ended"] = json!(true); }
         if self.scope_only {
             metadata["actor_status"] = json!("scope_only");
             metadata["scope_source_id"] = json!(self.actor.record_id());
@@ -787,6 +811,22 @@ impl ActivityTrace {
     // Ordinary tools have no canonical effects; protected command submissions use their admission.
     // None means no observation was selected; otherwise every write must replay to return true.
     pub(super) fn observe_boundary_in_phase(&self, input: &CodexHookInput, reads: &mut HookReadPhase) -> EntryResult<Option<bool>> {
+        if self.operationally_ended {
+            if input.subagent_stop().is_none() { return Ok(None); }
+            let hash = Sha256Digest::of_payload(input.raw());
+            let receipt = self.record(RawEvidenceInput {
+                event_id: format!("{}-late-subagent-stop-{hash}", self.cycle),
+                cycle_id: self.cycle.clone(), user_turn_id: input.runtime_turn_id().map(str::to_owned),
+                kind: input.event_name().into(), role_name: "Unconfirmed".into(),
+                summary: "오류 종료 후 늦게 도착한 담당 반환".into(),
+                body: std::str::from_utf8(input.raw())?.into(),
+                metadata_json: json!({"producer":"codex_hook", "source_kind":"runtime_observation",
+                    "operationally_ended":true, "actor_status":"scope_only", "authority_source_id":null,
+                    "scope_source_id":self.actor.record_id(), "raw_hash":hash.to_string()}).to_string(),
+                received_at: captured_at(),
+            })?;
+            return Ok(Some(matches!(receipt, RawEvidenceAppend::Replayed(_))));
+        }
         if input.stop().is_some() || input.is_observation_only() {
             return Ok(None);
         }
@@ -886,7 +926,7 @@ impl ActivityTrace {
                         "{:?}",
                         if input.user_prompt().is_some() { CanonicalRole::User } else { self.role }
                     ),
-                    summary: format!("{} observed", input.event_name()),
+                    summary: format!("{} 관측됨", input.event_name()),
                     body: std::str::from_utf8(input.raw())?.to_owned(),
                     metadata_json: metadata.to_string(),
                     received_at: captured_at(),
@@ -945,7 +985,7 @@ impl ActivityTrace {
             user_turn_id: source.runtime().runtime_turn_ref().value().map(str::to_owned),
             kind: format!("{:?}", source.kind()),
             role_name: format!("{:?}", source.role()),
-            summary: format!("{:?} source", source.kind()),
+            summary: format!("{:?} 출처", source.kind()),
             body,
             metadata_json: metadata.to_string(),
             received_at: captured_at(),
@@ -987,6 +1027,7 @@ pub(super) fn record_command_sources(
         actor: root.clone(),
         role: CanonicalRole::Orchestra,
         scope_only: false,
+        operationally_ended: false,
         root_logical_id: context.root_logical_agent_id().to_owned(),
         admission_prompt: None,
         report_started_at: None,

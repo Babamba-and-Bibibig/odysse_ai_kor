@@ -55,7 +55,7 @@ fn now() -> String {
         .as_nanos()
         .to_string()
 }
-fn write(
+pub(crate) fn write(
     root: &Path,
     cycle: &str,
     turn: Option<String>,

@@ -4,6 +4,7 @@
 //! rendering from inward report data. It does not read `SQLite`, walk repositories, publish files,
 //! open sockets, or start browsers.
 
+
 mod renderer;
 
 pub use renderer::{

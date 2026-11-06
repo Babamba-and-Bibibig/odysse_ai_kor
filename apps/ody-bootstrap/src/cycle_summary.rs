@@ -10,7 +10,7 @@ use ody_domain::canonical_evidence::{CanonicalRole, CanonicalSourceKind, Persist
 use ody_evidence_db::CanonicalEvidenceStoreFactory;
 use ody_project_system::codex_hook::CodexHookInput;
 
-use crate::codex_hook_entrypoint::FORMAL_CYCLE_START_MARKER;
+use ody_domain::cycle_prompt::{Action, CURRENT, STORED_PROFILES};
 use crate::json_string;
 
 type SummaryResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
@@ -132,10 +132,25 @@ fn concise_initial_task(payload: &[u8]) -> SummaryResult<String> {
         .and_then(|input| input.user_prompt().map(|prompt| prompt.prompt().to_owned()))
         .or_else(|| std::str::from_utf8(payload).ok().map(str::to_owned))
         .ok_or("싸이클 최초 사용자 요청을 UTF-8로 읽을 수 없습니다")?;
-    let task = prompt.replacen(FORMAL_CYCLE_START_MARKER, "", 1);
+    // Keep stored prose intact when more than one published start spelling occurs.
+    let mut identified = None;
+    let mut ambiguous = false;
+    for profile in [CURRENT].into_iter().chain(STORED_PROFILES) {
+        let marker = profile.marker(Action::Start);
+        if prompt.contains(marker) {
+            if identified.is_some_and(|previous| previous != marker) {
+                ambiguous = true;
+            }
+            identified = Some(marker);
+        }
+    }
+    let task = match identified.filter(|_| !ambiguous) {
+        Some(marker) => prompt.replacen(marker, "", 1),
+        None => prompt,
+    };
     let normalized = task.split_whitespace().collect::<Vec<_>>().join(" ");
     if normalized.is_empty() {
-        return Err("싸이클 최초 사용자 요청에 표시할 작업 내용이 없습니다".into());
+        return Ok("최초 시작 입력에 작업 설명 없음".into());
     }
     let mut characters = normalized.chars();
     let mut concise = characters.by_ref().take(MAX_TASK_CHARACTERS).collect::<String>();
@@ -144,6 +159,7 @@ fn concise_initial_task(payload: &[u8]) -> SummaryResult<String> {
     }
     Ok(concise)
 }
+
 
 const fn final_outcome_name(outcome: FinalReportOutcome) -> &'static str {
     match outcome {

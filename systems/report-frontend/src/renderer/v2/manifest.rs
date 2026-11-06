@@ -1048,7 +1048,7 @@ fn write_bounded_human_evidence_field(
     let detail = evidence.detail();
     let bounded_detail = match detail.char_indices().nth(MAX_HUMAN_SUMMARY_DETAIL_CHARS) {
         Some((end, _)) => format!(
-            "{} [truncated to {} characters]",
+            "{} [최대 {}자로 잘림]",
             &detail[..end],
             MAX_HUMAN_SUMMARY_DETAIL_CHARS,
         ),
@@ -1104,7 +1104,7 @@ fn write_attempt_human_field(
         Some(detail) => output.push_str(&json_string(detail)),
         None => match matrix {
             Some(matrix) => output.push_str(&json_string(&format!(
-                "Stage 8 check matrix outcome: {}",
+                "Stage 8 검사 매트릭스 결과: {}",
                 matrix_outcome_code(matrix.outcome()),
             ))),
             None => output.push_str("null"),
@@ -1713,12 +1713,12 @@ fn write_bounded_agent_return(
     let bounded_detail = attempt
         .code_change_set()
         .filter(|changes| evidence.reference() == Some(changes.source_reference()))
-        .map(|_| "typed code-change return is represented once in code_changes")
+        .map(|_| "정형 코드 변경 반환은 code_changes에 한 번만 표시됩니다")
         .or_else(|| {
             attempt
                 .review_finding_set()
                 .filter(|findings| evidence.reference() == Some(findings.source_reference()))
-                .map(|_| "typed review return is represented once in review_findings")
+                .map(|_| "정형 검토 반환은 review_findings에 한 번만 표시됩니다")
         });
     let Some(detail) = bounded_detail else {
         return write_evidence(output, evidence);

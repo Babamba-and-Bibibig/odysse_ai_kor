@@ -127,7 +127,7 @@ impl Ledger {
         );
     }
     fn approve(&self) {
-        let raw=serde_json::to_vec(&serde_json::json!({"hook_event_name":"UserPromptSubmit","session_id":"case3-session","turn_id":"case3-turn","prompt":"1작업싸이클 계속) Approve this assessment"})).unwrap();
+        let raw=serde_json::to_vec(&serde_json::json!({"hook_event_name":"UserPromptSubmit","session_id":"case3-session","turn_id":"case3-turn","prompt":&format!("{case3_continue} Approve this assessment", case3_continue = ody_domain::cycle_prompt::CONTINUE)})).unwrap();
         self.control()
             .capture_plan_decision(
                 CYCLE,
@@ -281,7 +281,9 @@ fn bind_reporter(case: &Ledger) -> CompleteDelegatedInjection {
         RuntimeIdentityCandidate,
     };
     use ody_domain::canonical_evidence::Sha256Digest;
-    let state = case.snapshot().state();
+    let snapshot = case.snapshot();
+    let state = snapshot.state();
+    let previous_order = snapshot.records().len() as u64;
     let instruction =
         CompleteDelegatedInjection::new_with_authority(state, report_input(case)).unwrap();
     let service = DelegatedLifecycleService::new(
@@ -290,7 +292,7 @@ fn bind_reporter(case: &Ledger) -> CompleteDelegatedInjection {
     service
         .reserve_dispatch(
             state,
-            2,
+            previous_order + 0,
             source(
                 "instruction",
                 Stage::ReportClose,
@@ -318,7 +320,7 @@ fn bind_reporter(case: &Ledger) -> CompleteDelegatedInjection {
     service
         .observe_pre_tool_use(
             state,
-            3,
+            previous_order + 1,
             source(
                 "pre",
                 Stage::ReportClose,
@@ -339,7 +341,7 @@ fn bind_reporter(case: &Ledger) -> CompleteDelegatedInjection {
     service
         .observe_post_tool_use(
             state,
-            4,
+            previous_order + 2,
             source(
                 "post",
                 Stage::ReportClose,
@@ -394,7 +396,7 @@ fn bind_reporter(case: &Ledger) -> CompleteDelegatedInjection {
     service
         .bind_runtime(
             state,
-            5,
+            previous_order + 3,
             worker(
                 "binding",
                 K::RuntimeIdentityBinding,
