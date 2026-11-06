@@ -8,14 +8,11 @@ use ody_domain::canonical_close::{FinalReportOutcome, NonSuccessTerminalOutcomeV
 use ody_domain::canonical_cycle::{CycleStateView, JudgmentKind};
 use ody_domain::canonical_evidence::{CanonicalRole, CanonicalSourceKind, PersistedCycleAction};
 use ody_evidence_db::CanonicalEvidenceStoreFactory;
-use ody_project_system::codex_hook::CodexHookInput;
 
-use ody_domain::cycle_prompt::{Action, CURRENT, STORED_PROFILES};
+use ody_domain::cycle_prompt::stored_task_description;
 use crate::json_string;
 
 type SummaryResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
-
-const MAX_TASK_CHARACTERS: usize = 160;
 
 /// Facts read back from the canonical database for one user-facing cycle summary.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -127,37 +124,12 @@ pub(crate) fn print(database: &str, cycle_id: &str) -> SummaryResult<()> {
 }
 
 fn concise_initial_task(payload: &[u8]) -> SummaryResult<String> {
-    let prompt = CodexHookInput::parse(payload)
+    let prompt = serde_json::from_slice::<serde_json::Value>(payload)
         .ok()
-        .and_then(|input| input.user_prompt().map(|prompt| prompt.prompt().to_owned()))
+        .and_then(|input| input.get("prompt").and_then(serde_json::Value::as_str).map(str::to_owned))
         .or_else(|| std::str::from_utf8(payload).ok().map(str::to_owned))
-        .ok_or("싸이클 최초 사용자 요청을 UTF-8로 읽을 수 없습니다")?;
-    // Keep stored prose intact when more than one published start spelling occurs.
-    let mut identified = None;
-    let mut ambiguous = false;
-    for profile in [CURRENT].into_iter().chain(STORED_PROFILES) {
-        let marker = profile.marker(Action::Start);
-        if prompt.contains(marker) {
-            if identified.is_some_and(|previous| previous != marker) {
-                ambiguous = true;
-            }
-            identified = Some(marker);
-        }
-    }
-    let task = match identified.filter(|_| !ambiguous) {
-        Some(marker) => prompt.replacen(marker, "", 1),
-        None => prompt,
-    };
-    let normalized = task.split_whitespace().collect::<Vec<_>>().join(" ");
-    if normalized.is_empty() {
-        return Ok("최초 시작 입력에 작업 설명 없음".into());
-    }
-    let mut characters = normalized.chars();
-    let mut concise = characters.by_ref().take(MAX_TASK_CHARACTERS).collect::<String>();
-    if characters.next().is_some() {
-        concise.push('…');
-    }
-    Ok(concise)
+        .ok_or("작업 사이클의 최초 사용자 요청을 UTF-8로 읽을 수 없습니다")?;
+    Ok(stored_task_description(&prompt))
 }
 
 

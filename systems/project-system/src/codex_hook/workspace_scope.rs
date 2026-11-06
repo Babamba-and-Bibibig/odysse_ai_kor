@@ -6,6 +6,8 @@ use super::product_effect::{Token, Word, patch_targets, tokenize};
 use super::{CodexHookInput, CodexHookResponse};
 use super::shell_directory::{ShellDirectory, validate_cd_flow};
 
+mod copy_paths;
+
 
 const PATH_KEYS: &[&str] = &[
     "file_path",
@@ -128,7 +130,7 @@ pub fn managed_read_only(input: &CodexHookInput, bootstrap_root: &Path) -> bool 
         }
         // Reuse the same exact-purpose readers as Scope::command. The later scope and
         // actor gates still check every target; recognizing a reader grants no path access.
-        if management_git_read(words, cwd, bootstrap_root).is_some()
+        if management_git_read(words, cwd, bootstrap_root, &bootstrap_root.join("project")).is_some()
             || name == "sqlite3" && readonly_sqlite_database(&words[1..]).is_some() {
             return true;
         }
@@ -456,7 +458,9 @@ impl Scope<'_> {
         let words = arguments.as_slice();
         // A narrow root Git read must not grant authority to an opaque shell tail.
         let management_read = if fully_parsed {
-            management_git_read(words, cwd, self.bootstrap_root)
+            management_git_read(words, cwd, self.bootstrap_root, self.project_root).filter(|_|
+                words.first().is_some_and(|program| super::product_effect::known_tool(
+                    program, &[], Some(cwd), self.project_root, inherited_path)))
         } else { None };
         let index = super::product_effect::command_start(words, Some(cwd), self.project_root, inherited_path);
         let executable_position = (index < words.len()).then_some(index);
@@ -540,6 +544,16 @@ impl Scope<'_> {
         {
             if let Some(body) = args.get(1).filter(|word| word.literal) {
                 return self.shell_with_path(&body.value, cwd, search_path.as_deref());
+            }
+        }
+        if name == "cp" && fully_parsed
+            && super::product_effect::known_tool(executable, &words[..index], Some(cwd), self.project_root, inherited_path)
+        {
+            if let Some(result) = self.copy_paths(args, cwd) {
+                result?;
+                // Copy remains a write/execution operation; only its operands differ.
+                self.observe_access(cwd, ".");
+                return self.check(cwd, ".", false).map(|_| ());
             }
         }
         // Git -C changes only Git's working directory, not the shell's or its redirects.
@@ -813,15 +827,16 @@ impl Scope<'_> {
     }
 }
 
-/// Only explicit management-document reads can select the Bootstrap Git root.
+/// Only exact document reads can select their Bootstrap or project Git root.
 /// The returned separator is in `words` (including git), while command operands
 /// are indexed after git. No configuration injection, revisions or output files.
-fn management_git_read(words: &[Word], cwd: &Path, root: &Path) -> Option<usize> {
+fn management_git_read(words: &[Word], cwd: &Path, root: &Path, project_root: &Path) -> Option<usize> {
     if !words.iter().all(|word| word.literal)
         || !matches!(words.first()?.value.as_str(), "git" | "/usr/bin/git")
     { return None; }
     let mut position = 1;
     let mut git_cwd = cwd.to_path_buf();
+    let mut selected_directory = None;
     while let Some(option) = words.get(position) {
         if option.value == "--no-pager" { position += 1; continue; }
         let target = if option.value == "-C" {
@@ -846,17 +861,21 @@ fn management_git_read(words: &[Word], cwd: &Path, root: &Path) -> Option<usize>
                     }
                 }
             }
-            if exact != root || !exact.is_dir() { return None; }
+            if (exact != root && exact != project_root) || !exact.is_dir()
+                || selected_directory.as_ref().is_some_and(|selected| selected != &exact)
+            { return None; }
+            selected_directory = Some(exact.clone());
             git_cwd = exact;
         }
         position += 1;
     }
-    if git_cwd != root { return None; }
+    if git_cwd != root && git_cwd != project_root { return None; }
     let command = words.get(position)?.value.as_str();
     let separator = words.iter().position(|word| word.value == "--")?;
     if separator <= position || separator + 1 == words.len() { return None; }
     let options = &words[position + 1..separator];
     let allowed = match command {
+        "ls-files" => options.len() == 1 && options[0].value == "--error-unmatch",
         "status" => options.iter().all(|word| matches!(word.value.as_str(),
             "-s" | "--short" | "-b" | "--branch" | "--porcelain" | "--porcelain=v1" | "--porcelain=v2")),
         "diff" => options.iter().all(|word| matches!(word.value.as_str(),
@@ -868,7 +887,8 @@ fn management_git_read(words: &[Word], cwd: &Path, root: &Path) -> Option<usize>
         _ => false,
     };
     (allowed && words[separator + 1..].iter().all(|word|
-        super::product_effect::exact_management_document_path(&git_cwd, root, &word.value)))
+        (git_cwd == root && super::product_effect::exact_management_document_path(&git_cwd, root, &word.value))
+            || super::product_effect::exact_project_document_read_path(&git_cwd, project_root, &word.value)))
         .then_some(separator)
 }
 

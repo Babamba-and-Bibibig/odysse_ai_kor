@@ -1111,8 +1111,12 @@ fn project_agent_return(
         )
         .map_err(|error| integrity(error.to_string()))?
         .and_then(|record| CompleteDelegatedInjection::decode(record.source().payload()).ok());
-    if let Some(detail) = injection.as_ref().and_then(strict_typed_agent_return_detail) {
-        return observed_for_record(return_record, detail);
+    if let Some(injection) = injection.as_ref() {
+        if let Some(detail) = strict_typed_agent_return_detail(injection) {
+            if !hierarchy::reviewed_untyped_return(injection, attempt_lineage)? {
+                return observed_for_record(return_record, detail);
+            }
+        }
     }
     let detail = human_agent_return_detail(injection.as_ref(), return_record.source().payload());
     let Some(detail) = detail else {

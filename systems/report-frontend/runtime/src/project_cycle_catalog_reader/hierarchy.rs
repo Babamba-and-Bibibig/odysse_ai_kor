@@ -31,6 +31,7 @@ use super::{
 
 pub(super) mod assembly;
 mod projection;
+pub(super) use projection::reviewed_untyped_return;
 mod token_interval_codec;
 
 const STAGE9_REPORTER_INPUT_FORMAT_V1: &str = "xavi.stage9-reporter-evidence.v1";

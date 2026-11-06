@@ -107,6 +107,8 @@
 
 ## 05-04. 실제 Stop·종료 근거·연결 해제를 구분한다
 
+새 종료 요약과 목록의 작업명은 `cycle_prompt::stored_task_description`으로 최초 입력의 첫 시작 위치에서만 현재/저장 언어판 표식 하나를 제거한다. 일반 설명 속 인용과 남은 표식은 보존하며 설명 없음과 원본 누락/비UTF8 오류를 구별한다. 이는 표시 규칙이며 `CURRENT`의 신규 명령 문법을 넓히지 않는다. `close_stream_validation`은 과거 종료 요약의 당시 `replacen`·정규화·길이 제한·언어별 정확 형식도 별도로 검증한다. 새 append는 새 요약을 요구하고 과거 payload/hash/종료 행·History는 다시 쓰지 않는다. 해독은 같은 검증 안에서 한 번 수행하고 원문 계보·현재 Stop·문서 완료/소유권의 기존 검증을 유지한다.
+
 운영 오류 종료의 `ControlBoundaryService::operational_failure_pending_boundary`는 **단계 번호와 실제 상태를 함께 구분**한다. `ReportCloseOperations`는 보고 담당의 반환을 채택한 뒤에도 Stage9 attempt를 보존하므로 Active 전용 위임 조회에 넣지 않는다. 기존 `validate_current_accepted_stage9_reporter`로 현재 시도의 정확한 injection·실제 반환·채택 판단을 확인한다. Active의 실제 실행/반환·미실행 증명, 선행 permission 대기, 최신 root/head와 보호 명령의 Pending/Executing/Unknown은 유지한다. 이 공통 검사를 실제 Stop 준비와 최종 실패 증거 검증이 함께 소비한다. Waiting/Blocked를 무조건 통과시키거나 `DelegatedAttempt::from_active`의 제한을 풀지 않는다.
 
 `terminal::close_unresolved_protected_effect`→`close_failed_cycle`의 알림 검증은 `CodexHookResponse::encode`가 실제 전달하는 `systemMessage`와 `FailureTerminationEvidenceV1`의 고정 이유·요약을 함께 확인한다. Debug 출력의 옛 부분 문자열이나 실행 전 next-operation 안내를 Stop 알림의 계약으로 쓰지 않는다. 표시 일치만으로 완료하지 않고 Pending/Executing 대기, 원래 미확정 효과·Stop·단계/시도·이전 기록, 실패 종료·History·해제의 각 근거를 보존한다.
@@ -169,13 +171,15 @@ Ody 조사에 필요한 외부 자료 읽기·작업 폴더를 루트 prefix로 
 
 Ody DB의 현재·과거·종료 기록과 저장 원문은 두 모드 모두 원래 위치에서 읽는다. DB·WAL/SHM/journal의 직접 쓰기는 금지하고 Ody 정식 저장 경로는 유지한다. 파일 변경의 디렉터리 대상에 Ody DB가 포함되는지도 검사하되 이를 cwd 선택·mkdir 제한이나 제품 검사용 `validation` DB 보호로 확대하지 않는다. SQLite 읽기는 `-readonly -safe -init /dev/null`과 단일 DB·query 인수를 요구한다. `-readonly`만으로 충분하지 않으며 `-nonce`·`-cmd`·다른 init 파일·query 위치의 CLI 옵션은 읽기 예외가 아니다. SQL·dot command의 실제 쓰기·파일 I/O는 SQLite가 제한한다. SQL 본문을 경로로 오인하거나 SQL 문자열 속 점으로 시작하는 줄을 자체 규칙으로 거절하지 않는다. 실행파일·redirect·후속 명령 검사는 유지하며 임의 프로그램 내부 격리라고 설명하지 않는다. 따옴표 안의 비확장 `$.`는 literal로 보존하고 실제 변수·명령 치환과 구분한다.
 
-정확한 프로젝트 prefix 뒤의 단일 공개 cycle 조회·trace list/show·`code-evidence read`는 각각 기존 권위·workspace·cycle 검사를 따른다. 이 예외를 mutation·capture/seal·파이프·redirect·추가 명령에 확대하지 않는다. 공식 mutation은 제공된 executable·argv의 단독 제출을 안내하며 DB 직접 쓰기나 복합 명령 admission을 허용하지 않는다. 공통 문서·지시·근거는 절대 경로로 읽는다. 공식 문서 Git 조회는 `-C <BootstrapRoot>`와 `--` 뒤의 정확한 문서만 사용한다. 본문 diff는 `--no-ext-diff --no-textconv`를 요구한다. 미해석 shell 본문·설정 주입·symlink·임의 루트 Git·혼합 쓰기는 예외가 아니다. tokenizer는 빈 인수와 큰따옴표 안의 일반 역슬래시를 실제 shell argv대로 보존한다.
+정확한 프로젝트 prefix 뒤의 단일 공개 cycle 조회·trace list/show·`code-evidence read`는 각각 기존 권위·workspace·cycle 검사를 따른다. 이 예외를 mutation·capture/seal·파이프·redirect·추가 명령에 확대하지 않는다. 공식 mutation은 제공된 executable·argv의 단독 제출을 안내하며 DB 직접 쓰기나 복합 명령 admission을 허용하지 않는다. 공통 문서·지시·근거는 절대 경로로 읽는다. 공식 문서 Git 조회는 `-C`로 실제 추적 저장소를 선택하고 `--` 뒤의 정확한 문서만 사용한다. Ody 문서는 BootstrapRoot, `PROJECT_DOCUMENT_FILES`의 제품9문서는 BootstrapRoot의 `project/doc/<파일>` 또는 실제 ProjectRoot의 `doc/<파일>`이다. 읽기용 제품 목록은 patch 권한을 넓히지 않는다. 정확한 문서만 지정한 `ls-files --error-unmatch`로 추적을 확인하며 빈 diff만으로 PASS를 판단하지 않는다. 두 저장소가 추적하면 양쪽 기준을 보고한다. 본문 diff는 `--no-ext-diff --no-textconv`를 요구한다. 미해석 shell 본문·설정 주입·symlink·임의 루트 Git·혼합 쓰기는 예외가 아니다. tokenizer는 빈 인수와 큰따옴표 안의 일반 역슬래시를 실제 shell argv대로 보존한다.
 
 `main.rs::is_help_request`는 CLI와 훅의 정적 도움말 분류를 함께 소유한다. `code-evidence --help/-h/help`는 기존 사용법 출력만 수행하며 상태를 만들지 않는다. 훅은 정확한 설치 실행파일의 단일 명령만 이 경로로 보내고 이미 확인된 FinalClose 턴의 실행 금지는 유지한다. 추가 인수·복합 명령·`capture/seal/read/context`를 도움말 권한으로 허용하지 않으며 `.xavi` 실행 범위를 넓혀 누락을 우회하지 않는다.
 
 <a id="guard-05-05-runtime"></a>
 
 ### 실행 도구와 명령 인수
+
+`workspace_scope::copy_paths`는 확인된 실제 `cp`의 일반 파일 문법에서 원본 읽기와 목적지 쓰기를 구분한다. `cp [-f | -i | -n] [-p] [--] SOURCE... DEST`의 마지막 목적지와 디렉터리 내부의 실제 출력 파일 각각을 검사한다. 숫자·옵션 모양 파일명도 경로이며 다중 원본에는 기존 디렉터리가 필요하다. 출력의 symlink 해석·hardlink 공유 파일·Ody DB/디렉터리 보호를 유지한다. 미지원 옵션·재귀·특수 파일·실행파일 위장에는 새 읽기 예외를 부여하지 않는다. `mv`의 원본 삭제, `ln`, `install`, `rsync`, redirect를 cp의 읽기 예외로 확대하지 않는다. 복사는 기존 BuildOrRun 효과와 실제 담당/단계, `explicit_code_write_paths`의 개별 목적지 최초 원본 기록을 계속 요구한다. 설치·수신자 제품 복구는 격리 검사와 별도다.
 
 최초 PASS를 후속 경계 검증의 대체 근거로 사용하지 않는다.
 
@@ -244,6 +248,8 @@ Git의 명시적 `-C`는 해당 Git 명령의 작업 폴더와 상대 인수에�
 **승인 전·부분 수행 보고의 별도 권위:** `services/partial_report.rs`의 전용 검토/append와 tag36 `PartialWorkForReport`만 Active Stage1~7 또는 원래 실행 사실을 검토한 Blocked Stage1~8에서 보고를 연다. Blocked라는 이름만으로 Ody 장애 종료를 선택하지 않는다. Blocked의 담당 상태는 차단 직전의 같은 Active attempt와 전체 검증된 기록에서 조회하며 새 제품 실행권을 만들지 않는다. 실제 intake·현재 root/head·cycle/attempt·선택 원문·현재 반환 검토·현재 단계부터 Stage8까지의 미수행 이유/참조를 검증한다. Waiting·권한 대기·예약/실행·미정리 followup·철회·운영 장애 검토를 우회하지 않는다. 일반 judgment/위임 append로 이 판단을 저장하지 않으며 commit/replay가 같은 근거를 대조한다. `DelegatedInjectionAuthority::ReportOnly`/XDI2는 Stage9 V7 전용이고 존재하는 실제 승인/계획만 선택적으로 보존한다. 일반 Approved/XDI1의 Stage3 승인·scope/plan 비교를 약화하거나 빈 값·가짜 ID로 채우지 않는다. 승인 전 dispatch는 검증된 부분 보고가 있을 때 실제 접수/현재 root를 사용한다. 보고 소유자·시도·부모/turn·이전 판단 계보를 재검증하고 같은 보고 보완/RetryReport와 제품 단계 실행권을 구별한다.
 
 **V7 기준점과 부재:** `stage_transition::report_verification_basis`가 선택한 부분 수행 판단과 `PARTIAL_REPORT_CUTOFF_PREFIX_SHA256`를 파일 인계·동결/재조회·close proof가 함께 소비한다. 버전·cycle/attempt·실제 decision의 `record_order`·payload/envelope hash·원본 부분 수행 데이터를 대조한다. V7이 채택한 검증 기준점의 Stage8 matrix는 None이며 V6·tag35 또는 가짜 PASS로 대체하지 않는다. 이미 존재하는 Stage8 반환·실제 matrix는 원래 단계/시도와 근거에서 보존·표시하고 미수행 이유와 구분한다. 과거 V1~V6 입력/바이트는 보존한다. Stage3 실제 정정은 이 기반으로 보고하며 정상 승인/권한 대기·실행을 보고로 우회하지 않는다.
+
+**부분 반환의 선택과 해독:** `hierarchy/projection::typed_evidence_disposition`은 검증된 `PartialWorkForReport`/Stage9 전환을 Accepted·Retry·Other와 구분한다. `typed_owner_evidence`는 주입/반환 연결과 부분 판단의 cycle/stage/attempt·정확한 reviewed_return·순서/payload/envelope hash가 있는 SourceRef를 확인한 뒤 해당 미완료 반환에 성공 모델을 요구하지 않는다. 타임라인과 보고 담당자 입력이 같은 판단을 소비한다. 모든 Other나 모든 해독 오류를 무시하거나 정상 승인된 CodeChange/ReviewFinding 검사를 약화하지 않는다. 없는 검사표·변경 모델을 PASS·빈 성공 객체로 만들지 않는다.
 
 정확한 첫 상관관계 줄·확정 계약 버전·입력 파일 경로/해시/길이·싸이클/시도/기준점·출력 개수를 검증한다. 기존 *_KO 필드명은 통신 규약 식별자이며 값과 고정 언어 설정은 배포판을 따른다. 원본 근거와 번역 설명을 분리해 보존한다. 봉투 형식이 맞아도 내용 충실성·검증 범위·채택·게시·마감을 입증하지 않는다. 검토 후 보완에서도 원래 거부된 반환을 보존한다.
 
@@ -388,6 +394,8 @@ cycle/attempt/check의 새 예약 커밋 성공자만 시작한다. 재전달·�
 Stage 5/7 코드 변경·Stage 6 지적·Stage 8 검사표·순서 있는 루트 결정이 각 사실의 권위를 가진다. 보고 요약은 이를 설명하며 파일·판정·채택을 만들 수 없다. 상세를 정확한 원문 기록과 권한 소유자에 연결하고 CoveredBy 조각이 소유 설명을 중복하지 않게 한다. 바이너리 파일도 목록에 보존하며 비교 한계는 파일별로 기록한다. 선언 산출물 경로·해시를 함께 검증하고 불변 원문을 안전하게 표시한다. 현재 화면을 고치려고 과거 게시본을 다시 쓰지 않는다.
 
 검증된 matrix에만 `Stage8ExecutionSummary`를 붙이며 Stage9 준비·전체/축약 manifest·HTML은 신규 실행/이전 PASS 채택/미실행을 구분한다. 원래 반환·직접 채택 출처·과거 실패를 보존한다. 구형 계약의 집계 부재는 0이나 전부 신규 실행을 뜻하지 않으며 과거 동결 입력에 새 null 필드를 소급 추가하지 않는다. 개수는 검사 항목 단위이지 제품 커버리지·모델 응답 수·토큰 절감량이 아니다. 제품 검증기 적용·빌드·설치·실전 인수는 [별도 적용 계약](verification-reuse.md)대로 구분한다.
+
+**typed 모델이 없는 검토 반환의 원문:** `project_cycle_catalog_reader::project_agent_return`은 선언된 정상 산출물 계약만으로 원문을 전용 typed 영역 안내로 대체하지 않는다. 부분 보고/Retry에서 `hierarchy::reviewed_untyped_return`이 동일 증거 선택으로 실제 모델 부재를 확인한 경우 기존 정확한 상관 줄·UTF-8 검사 뒤 담당자 본문과 원문 참조를 보존한다. 정상 typed 반환은 기존 중복 제거를 유지한다. 루트 판단에 같은 문장이 있다는 사실을 담당자 원문 보존의 증거로 삼지 말고, 보고 입력과 발행 타임라인 각각의 실제 반환 ID·본문을 대조한다. 상관하지 않는 본문을 임의 추정하거나 손상 참조를 정상 변경으로 소비하지 않는다.
 
 보고용 V4 축약은 설명에 불필요한 상세/hunk/중복 hash만 제외하고 파일별 이유·검사 상태·반환·판단·후속 이력·출처를 보존한다. matrix raw는 관측된 반환에 정확히 같은 문자열이 있을 때만 중복 사본을 제외한다. 없는 typed 자료의 null을 빈 객체로 바꾸지 않는다. 최종 manifest와 원문 조회는 전체 지시·patch·검사 원문을 제공한다. 원문 조회는 게시본의 cycle/cutoff/order/record/source/hash와 실제 선언 artifact 바이트를 대조하며 모호한 digest·변경·누락은 확인 불가다. 필터 여부를 밝히고 원문을 HTML이나 설명으로 치환하지 않는다. 열람 실패는 게시·readiness·완료를 바꾸지 않는다. 화면은 선택한 cycle/session의 토큰만 자동 조회하고 과거 전체 조회를 앞세우지 않는다.
 

@@ -369,6 +369,15 @@ fn plain_declared_path(root: &Path, candidate: &Path, allow_directory: bool) -> 
     Some(candidate.to_path_buf())
 }
 
+pub(super) fn exact_project_document_read_path(cwd: &Path, project_root: &Path, text: &str) -> bool {
+    if text.is_empty() || text.trim() != text || text.contains('\0') { return false; }
+    let supplied = Path::new(text);
+    let candidate = if supplied.is_absolute() { supplied.to_path_buf() } else { cwd.join(supplied) };
+    PROJECT_DOCUMENT_FILES.iter().any(|name| candidate == project_root.join("doc").join(name))
+        && candidate.parent().is_some_and(Path::is_dir)
+        && plain_declared_path(project_root, &candidate, false).is_some()
+}
+
 pub(super) fn exact_management_document_path(cwd: &Path, bootstrap_root: &Path, text: &str) -> bool {
     if text.trim() != text || text.is_empty() || text.contains('\0') {
         return false;

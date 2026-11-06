@@ -945,6 +945,7 @@ impl<'a> AttemptAuthorityIndex<'a> {
 enum TypedEvidenceDisposition {
     Accepted,
     Retry,
+    PartialReport,
     Other,
 }
 
@@ -992,6 +993,10 @@ fn typed_evidence_disposition(
         )
     ) {
         TypedEvidenceDisposition::Retry
+    } else if action.kind() == JudgmentKind::PartialWorkForReport
+        && action.next() == ody_domain::canonical_cycle::NextDecision::Enter(CanonicalStage::ReportClose)
+    {
+        TypedEvidenceDisposition::PartialReport
     } else {
         TypedEvidenceDisposition::Other
     }
@@ -1407,6 +1412,23 @@ struct TypedOwnerEvidence {
     review_finding_set: Option<StageReviewFindingSetV1>,
 }
 
+pub(in crate::project_cycle_catalog_reader) fn reviewed_untyped_return(
+    injection: &CompleteDelegatedInjection,
+    full_lineage: &[&StoredCanonicalSource],
+) -> CycleCatalogReadResult<bool> {
+    let stage = ReportableStageV1::try_from_code(injection.attempt().stage().number())
+        .map_err(|error| integrity(error.to_string()))?;
+    if !matches!(typed_evidence_disposition(stage, full_lineage),
+        TypedEvidenceDisposition::PartialReport | TypedEvidenceDisposition::Retry)
+    {
+        return Ok(false);
+    }
+    // A reviewed failure without a typed model must retain its correlated body.
+    // Use the same lineage checks and model decision as both report projections.
+    let typed = typed_owner_evidence(stage, injection.attempt().sequence(), full_lineage)?;
+    Ok(typed.code_change_set.is_none() && typed.review_finding_set.is_none())
+}
+
 fn typed_owner_evidence(
     stage: ReportableStageV1,
     attempt_sequence: NonZeroU64,
@@ -1499,6 +1521,30 @@ fn typed_owner_evidence(
         delegated_instruction: Some(delegated_instruction),
         ..TypedOwnerEvidence::default()
     };
+    if disposition == TypedEvidenceDisposition::PartialReport {
+        // The canonical reader has validated the reporting judgment. Bind this
+        // projection to its exact reviewed return before omitting a success model.
+        // Both the timeline and reporter packet use this same decision; malformed
+        // Accepted/Other evidence still reaches the strict decoders below.
+        let entry = full_lineage.iter().rev()
+            .find(|record| matches!(record.action(), Some(PersistedCycleAction::Judgment(_))))
+            .ok_or_else(|| integrity("부분 보고서 투영에 해당 판단이 없습니다"))?;
+        let partial = ody_application::services::partial_report::decode(entry.source())
+            .map_err(|error| integrity(format!("부분 보고서 투영을 디코딩할 수 없습니다: {error}")))?;
+        if partial.cycle != injection.cycle_id()
+            || partial.from_stage != stage.code()
+            || partial.from_attempt != attempt_sequence.get()
+            || entry.source().cycle_id() != injection.cycle_id()
+            || entry.source().stage().number() != stage.code()
+            || return_record.source().cycle_id() != injection.cycle_id()
+            || partial.request.reviewed_return.as_deref() != Some(return_record.source().record_id())
+            || !partial.returns.contains(
+                &ody_application::services::stage_transition::SourceRef::of(return_record))
+        {
+            return Err(integrity("부분 보고서 투영이 검토된 정확한 반환과 일치하지 않습니다"));
+        }
+        return Ok(typed);
+    }
     match stage {
         ReportableStageV1::Stage5 | ReportableStageV1::Stage7 if injection.declares_stage_code_change_set_contract() => {
             typed.code_change_set = retain_decoded_typed_evidence(

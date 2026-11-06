@@ -136,3 +136,18 @@ pub const STORED_PROFILES: [PromptMarkers; 3] = [
     PromptMarkers(["작업_시작)", "작업_계속)", "작업_복구)", "작업_종료)"]),
     PromptMarkers(["job_cycle start)", "job_cycle continue)", "job_cycle restart)", "job_cycle end)"]),
 ];
+
+/// Display only: remove one leading stored start command, never an embedded example.
+/// The caller owns evidence identity/lineage. This does not admit historical commands.
+pub fn stored_task_description(prompt: &str) -> String {
+    let leading = prompt.trim_start();
+    let task = [CURRENT].into_iter().chain(STORED_PROFILES)
+        .find_map(|profile| leading.strip_prefix(profile.marker(Action::Start)))
+        .unwrap_or(prompt);
+    let normalized = task.split_whitespace().collect::<Vec<_>>().join(" ");
+    if normalized.is_empty() { return "최초 시작 입력에 작업 설명 없음".into(); }
+    let mut characters = normalized.chars();
+    let mut concise: String = characters.by_ref().take(160).collect();
+    if characters.next().is_some() { concise.push('…'); }
+    concise
+}
