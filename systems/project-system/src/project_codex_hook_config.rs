@@ -14,9 +14,9 @@ use crate::project_codex_hooks::{
     unavailable,
 };
 
-// Version 2 identifies a stable gate whose dispatch does not inspect mutable
-// source/document markers. Version 1 is accepted only for verified migration.
-pub(crate) const RECEIPT_VERSION: u32 = 2;
+// Version 3 adds the raw-only observation channel. Versions 1/2 remain readable
+// for exact restoration and journaled migration, not new channel dispatch.
+pub(crate) const RECEIPT_VERSION: u32 = 3;
 pub(crate) const STATE_DIRECTORY_NAME: &str = "codex-hooks";
 pub(crate) const RECEIPT_FILE_NAME: &str = "receipt.json";
 pub(crate) const ORIGINAL_HOOKS_FILE_NAME: &str = "original-hooks.bytes";
@@ -177,6 +177,7 @@ pub(crate) fn merge_hooks(
     original: &HookSnapshot,
     command: &str,
     stop_command: &str,
+    observation_command:Option<&str>,
 ) -> ProjectCodexHooksResult<Vec<u8>> {
     let mut document = match original {
         HookSnapshot::Absent => json!({ "hooks": {} }),
@@ -210,6 +211,11 @@ pub(crate) fn merge_hooks(
         }
         group.insert("hooks".to_owned(), json!([hook]));
         entries.push(Value::Object(group));
+        if event!="Interrupt" {
+            if let Some(observation)=observation_command {
+                entries.push(json!({"hooks":[{"type":"command","command":observation,"async":true,"timeout":15}]}));
+            }
+        }
     }
     let mut bytes = serde_json::to_vec_pretty(&document)
         .map_err(|error| invalid(format!("cannot encode merged hooks.json: {error}")))?;
@@ -323,7 +329,7 @@ fn parse_hook_document(bytes: &[u8]) -> ProjectCodexHooksResult<Value> {
 fn contains_managed_command(value: &Value) -> bool {
     match value {
         Value::String(value) => {
-            value.contains(" hook handle-project ") || value.contains(" hook dispatch-project ")
+            value.contains(" hook handle-project ") || value.contains(" hook dispatch-project ") || value.contains(" hook observe-project ")
         }
         Value::Array(values) => values.iter().any(contains_managed_command),
         Value::Object(values) => values.values().any(contains_managed_command),

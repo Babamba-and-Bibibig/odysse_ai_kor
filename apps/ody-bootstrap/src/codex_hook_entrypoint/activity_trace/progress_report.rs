@@ -110,7 +110,7 @@ impl ActivityTrace {
         let bootstrap = self.path.parent().and_then(Path::parent)
             .ok_or("단계 보고 추적에 BootstrapRoot가 없습니다")?;
         let project = bootstrap.join("project");
-        let display = super::super::stage_notice::for_cycle(&RootContext {
+        let display = super::super::stage_notice::for_cycle(&RootContext { observations: Default::default(),
             bootstrap_root: path_text(bootstrap, "BootstrapRoot")?,
             project_root: path_text(&project, "ProjectRoot")?,
             cycle_id: &self.cycle, logical_id: &self.root_logical_id,
@@ -213,7 +213,7 @@ impl ActivityTrace {
         let bootstrap = self.path.parent().and_then(Path::parent)
             .ok_or("진척 보고 추적에 BootstrapRoot가 없습니다")?;
         let project = bootstrap.join("project");
-        let display = super::super::stage_notice::for_cycle(&RootContext {
+        let display = super::super::stage_notice::for_cycle(&RootContext { observations: Default::default(),
             bootstrap_root: path_text(bootstrap, "BootstrapRoot")?,
             project_root: path_text(&project, "ProjectRoot")?,
             cycle_id: &self.cycle, logical_id: &self.root_logical_id,

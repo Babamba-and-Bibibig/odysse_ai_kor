@@ -31,6 +31,8 @@ const QUERY_INDEXES: &str = "
         ON development_trace_entries(cycle_id, id);
     CREATE INDEX IF NOT EXISTS development_trace_cycle_kind_order
         ON development_trace_entries(cycle_id, kind, id);
+    CREATE INDEX IF NOT EXISTS development_trace_kind_order
+        ON development_trace_entries(kind, id);
 ";
 
 struct ValidatedConnection {

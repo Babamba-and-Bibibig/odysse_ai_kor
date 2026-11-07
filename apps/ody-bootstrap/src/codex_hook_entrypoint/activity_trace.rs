@@ -8,6 +8,7 @@ use ody_domain::raw_evidence::{RawEvidenceAppend, RawEvidenceInput};
 use ody_evidence_db::development_trace::sqlite_raw_evidence_writer::SqliteRawEvidenceWriter;
 
 mod app_server;
+pub(super) use app_server::collect_request;
 mod progress_report;
 mod raw_body;
 use app_server::root_collection_admission;
@@ -444,6 +445,20 @@ fn unlinked_conversation_event(cycle: &str, input: &CodexHookInput) -> EntryResu
     })
 }
 
+/// Copy the original End after independent file acceptance, without a canonical
+/// read or a new authority claim. The original request retains its receive time.
+pub(super) fn record_accepted_end_input(
+    bootstrap:&Path,request:&ody_project_system::project_codex_hooks::UserCycleStopRequestV1,
+)->EntryResult<()> {
+    let cycle=request.active_cycle_id.as_ref().or(request.pending_cycle_id.as_ref())
+        .ok_or("접수된 End에 원래 작업싸이클이 없습니다")?;
+    let input=CodexHookInput::parse(request.input.clone())?;
+    let mut event=unlinked_conversation_event(cycle,&input)?;
+    event.received_at=request.received_at.clone();
+    record_unlinked_conversation(&bootstrap.join(".xavi/development_trace.sqlite3"),event)?;
+    Ok(())
+}
+
 fn record_unlinked_conversation(path: &Path, mut event: RawEvidenceInput) -> EntryResult<RawEvidenceAppend> {
     let writer = SqliteRawEvidenceWriter::open(path)?;
     // Preserve old receipts on exact replay. A corrected label must not rewrite history
@@ -645,7 +660,7 @@ impl ActivityTrace {
             .ok_or("활동 추적에 BootstrapRoot가 없습니다")?;
         let project = bootstrap.join("project");
         let snapshot = reads.snapshot(&self.database, &self.cycle)?;
-        project_documents::closeout_observation(&RootContext {
+        project_documents::closeout_observation(&RootContext { observations: Default::default(),
             bootstrap_root: path_text(bootstrap, "BootstrapRoot")?,
             project_root: path_text(&project, "ProjectRoot")?,
             cycle_id: &self.cycle, logical_id: &self.root_logical_id,

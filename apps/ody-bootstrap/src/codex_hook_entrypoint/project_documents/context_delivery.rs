@@ -81,7 +81,7 @@ pub(super) fn acknowledge_output(args: &[String], response: &CodexHookResponse) 
     let bootstrap = options.required_non_blank("repo-root")?;
     let project = Path::new(bootstrap).join("project");
     acknowledge_context(
-        &RootContext {
+        &RootContext { observations: Default::default(),
             bootstrap_root: bootstrap,
             project_root: path_text(&project, "project")?,
             cycle_id: reference["cycle"].as_str().ok_or("missing document output cycle")?,

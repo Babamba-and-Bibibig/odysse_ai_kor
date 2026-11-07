@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 #[derive(Default)]
 pub(super) struct HookReadPhase {
+    pub(super) observations: std::rc::Rc<super::host_observation::ObservationContext>,
     args: Option<Vec<String>>,
     context: Option<(PathBuf, String, ResolvedProjectHookContext)>,
     snapshot: Option<(PathBuf, String, Arc<CanonicalCycleSnapshot>)>,

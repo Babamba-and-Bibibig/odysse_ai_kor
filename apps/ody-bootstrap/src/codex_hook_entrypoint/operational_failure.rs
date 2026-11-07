@@ -31,7 +31,7 @@ pub(super) fn route(
                 == RootFormalTurnStatus::Current
         {
             match recover_returns::inspect(database, root, true) {
-                Ok(recovery) if !recovery.failed => recovery.notice,
+                Ok(recovery) if !recovery.recovery_failure_basis.is_some() => recovery.notice,
                 result => {
                     let error = match result {
                         Ok(recovery) => recovery.notice,

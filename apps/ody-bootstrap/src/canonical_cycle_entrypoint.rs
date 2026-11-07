@@ -216,6 +216,17 @@ pub(crate) fn run_protected(
     }
 }
 
+pub(crate) fn prepare_recovery_observation(args:&[String],input:&[u8],origin:&str,session:&str)->CliResult<Option<crate::codex_hook_entrypoint::PreparedRecoveryObservation>> {
+    if args.first().is_none_or(|command|command!="recovery"){return Ok(None);}
+    runtime_recovery::prepare_observation(&args[1..],input,origin,session)
+}
+
+pub(crate) fn run_prepared_recovery(args:&[String],input:Vec<u8>,prepared:&crate::codex_hook_entrypoint::PreparedRecoveryObservation)->CliResult<runtime_recovery::DeferredRecoveryOutput> {
+    if args.first().is_none_or(|command|command!="recovery"){return Err("준비된 복구로 다른 명령을 실행할 수 없습니다".into());}
+    stage_transition::reconcile_before_operation(&args[1..])?;
+    runtime_recovery::submit_prepared(&args[1..],input,prepared)
+}
+
 fn require_empty_input(input: Vec<u8>) -> CliResult<()> {
     if input.is_empty() {
         Ok(())

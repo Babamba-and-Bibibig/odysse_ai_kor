@@ -1,4 +1,4 @@
-//! Journaled one-time migration from a source-dependent v1 gate to an installed v2 gate.
+//! Journaled gate transitions. Frozen v1→v2 candidates retain their original contract.
 
 use super::*;
 use serde::{Deserialize, Serialize};
@@ -63,15 +63,17 @@ fn validate_upgrade(
     validate_receipt(root, &upgrade.before)?;
     validate_receipt(root, &upgrade.after)?;
     let source_hash = digest(source);
-    if upgrade.before.format_version != 1 || upgrade.before.installation_id != installation_id {
+    if !matches!((upgrade.before.format_version,upgrade.after.format_version),(1,2)|(1|2,3))
+        || upgrade.before.installation_id != installation_id {
         return Err(invalid_state("gate upgrade must preserve the legacy installation identity"));
     }
     let (original, created) = original_hook_snapshot(root, &upgrade.before)?;
-    let candidate = plan_payload_activation(
+    let candidate = plan_payload_activation_version(
         root, &upgrade.before, installation_id, source, &source_hash, original, created,
+        upgrade.after.format_version,
     )?;
     let mut expected = upgrade.before.clone();
-    expected.format_version = RECEIPT_VERSION;
+    expected.format_version = upgrade.after.format_version;
     expected.stable_gate_relative_path = Some(candidate.stable_gate_relative_path.clone());
     expected.stable_gate_sha256 = Some(candidate.stable_gate_sha256.clone());
     expected.executable_relative_path.clone_from(&candidate.executable_relative_path);
@@ -118,7 +120,16 @@ pub(crate) fn pending_gate_candidate(
     source: &[u8],
     installation_id: &str,
 ) -> ProjectCodexHooksResult<Option<InstallationCandidate>> {
-    load_upgrade(root)?.map(|upgrade| validate_upgrade(root, &upgrade, source, installation_id)).transpose()
+    let Some(upgrade)=load_upgrade(root)? else{return Ok(None)};
+    if upgrade.after.format_version==RECEIPT_VERSION {
+        return validate_upgrade(root,&upgrade,source,installation_id).map(Some);
+    }
+    // A previous release staged this artifact. Revalidate the exact historical
+    // candidate; never reinterpret its journal using the current hook definitions.
+    let frozen=read_plain_file(&root.join(&upgrade.after.executable_relative_path),MAX_EXECUTABLE_BYTES)?;
+    validate_upgrade(root,&upgrade,&frozen,installation_id)?;
+    let (original,created)=original_hook_snapshot(root,&upgrade.after)?;
+    plan_payload_activation(root,&upgrade.after,installation_id,source,&digest(source),original,created).map(Some)
 }
 
 fn finish_upgrade(
@@ -155,7 +166,7 @@ pub(crate) fn resume_gate_upgrade(
     candidate_sha256: &str,
 ) -> ProjectCodexHooksResult<InstallationReceipt> {
     let upgrade = load_upgrade(root)?.ok_or_else(|| invalid_state("gate upgrade journal is missing"))?;
-    let candidate = validate_upgrade(root, &upgrade, source, installation_id)?;
+    let candidate = pending_gate_candidate(root,source,installation_id)?.ok_or_else(||invalid_state("gate upgrade candidate disappeared"))?;
     if candidate.candidate_sha256 != candidate_sha256 {
         return Err(configuration_drift("gate upgrade differs from the frozen setup-plan"));
     }
@@ -181,7 +192,7 @@ fn stage_gate_upgrade(
     let (original, created) = post_cleanup_base(root, before)?;
     let expected = plan_payload_activation(root, before, &candidate.installation_id,
         source, &digest(source), original, created)?;
-    if before.format_version != 1 || &expected != candidate
+    if before.format_version >= RECEIPT_VERSION || &expected != candidate
         || candidate.stable_gate_sha256 != digest(source)
     {
         return Err(configuration_drift("gate upgrade requires the exact current setup candidate"));

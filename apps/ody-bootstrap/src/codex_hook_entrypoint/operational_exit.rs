@@ -10,12 +10,8 @@ pub(super) fn review_before_new_cycle(
     installation: &str,
     bootstrap: &Path,
 ) -> EntryResult<()> {
-    use ody_application::ports::project_history_store::ProjectHistoryReader;
-    use ody_domain::project_history::LifecycleEventKindV1;
     let exits = manager.operational_exits(installation)?;
-    if exits.is_empty() {
-        return Ok(());
-    }
+    let mut reviewed = std::collections::BTreeSet::new();
     for exit in exits {
         if let Some(pending) = &exit.pending_cycle_id {
             review_unadmitted_preparation(bootstrap, pending)?;
@@ -25,7 +21,36 @@ pub(super) fn review_before_new_cycle(
             review_unadmitted_preparation(bootstrap, cycle)?;
             continue;
         }
-        let history = ody_evidence_db::ProjectHistoryStoreFactory::new()
+        review_terminal_effects(bootstrap, cycle)?;
+        reviewed.insert(cycle.to_owned());
+    }
+    for request in manager.user_stop_requests(installation)? {
+        if let Some(cycle) = &request.active_cycle_id
+            && reviewed.insert(cycle.clone())
+        {
+            if review_unadmitted_preparation(bootstrap, cycle).is_err() {
+                review_terminal_effects(bootstrap, cycle)?;
+            }
+        }
+        if let Some(cycle) = &request.pending_cycle_id
+            && reviewed.insert(cycle.clone())
+        {
+            // A reservation may have been promoted after End passed its final
+            // gate. Existing canonical work needs real terminal proof then.
+            if review_unadmitted_preparation(bootstrap, cycle).is_err() {
+                review_terminal_effects(bootstrap, cycle)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn review_terminal_effects(bootstrap: &Path, cycle: &str) -> EntryResult<()> {
+    use ody_application::ports::project_history_store::ProjectHistoryReader;
+    use ody_domain::project_history::LifecycleEventKindV1;
+    let control = BashAdmissionStore::new(bootstrap, cycle)?;
+    let _lock = control.try_cycle_control_lock()?;
+    let history = ody_evidence_db::ProjectHistoryStoreFactory::new()
             .open_read_only(bootstrap.join(".xavi/bootstrap_history.sqlite3"))?;
         let projects = history.read_project_ids()?;
         let [project] = projects.as_slice() else {
@@ -41,7 +66,7 @@ pub(super) fn review_before_new_cycle(
                     && event.logical_cycle_id() == Some(cycle)
             })
         {
-            return Err(format!("오류 종료한 싸이클 {cycle}의 정식 후처리가 미완료입니다. 일반 대화·Ody 유지보수는 가능하며, 새 프로젝트 실행 전에 기존 종료 근거를 검토해야 합니다.").into());
+            return Err(format!("종료 요청/오류 종료한 싸이클 {cycle}의 정식 후처리가 미완료입니다. 일반 대화·Ody 유지보수는 가능하며, 새 프로젝트 실행 전에 기존 종료 근거를 검토해야 합니다.").into());
         }
         let heads = snapshot
             .records()
@@ -52,9 +77,8 @@ pub(super) fn review_before_new_cycle(
             .unresolved_facts_at_heads_except(&heads, None)?
             .is_empty()
         {
-            return Err(format!("오류 종료한 싸이클 {cycle}의 원래 실행 효과가 아직 미확정입니다. 새 프로젝트 실행과 충돌할 수 있어 기존 실행 결과를 먼저 확인해야 합니다.").into());
+            return Err(format!("종료 요청/오류 종료한 싸이클 {cycle}의 원래 실행 효과가 아직 미확정입니다. 새 프로젝트 실행과 충돌할 수 있어 기존 실행 결과를 먼저 확인해야 합니다.").into());
         }
-    }
     Ok(())
 }
 
@@ -150,7 +174,7 @@ pub(super) fn pending_conversation_boundary(
     };
     match inspect() {
         Ok(None) if confirmed_pending.get() => Some(CodexHookResponse::Continue.with_notice(
-            "Ody 시작 준비 잠금의 소유가 아직 남아 있어 예약을 종료하지 않았습니다. 실행 중인 준비 작업이나 기존 잠금의 소유를 확인해야 합니다. 이 입력으로 프로젝트 실행 또는 종료가 접수된 것은 아닙니다.")),
+            "Ody 시작 준비 잠금의 소유가 아직 남아 있어 예약 후처리를 완료하지 않았습니다. 실행 중인 준비 작업과 기존 잠금의 소유를 보존합니다. 종료 요청의 독립 접수 여부와 정식 종료·실행 취소는 각각 확인해야 합니다.")),
         Ok(None) => None,
         Err(_) if !confirmed_pending.get() => None,
         result => Some(render_exit(result, reason).into_response()),
@@ -187,7 +211,7 @@ pub(super) fn reconcile_terminal_stop(
         }
         let authority =
             ControlBoundaryService::recovery_authority_from_snapshot(snapshot.records())?;
-        let root = RootContext {
+        let root = RootContext { observations: Default::default(),
             bootstrap_root: path_text(bootstrap, "BootstrapRoot")?,
             project_root: path_text(&project, "ProjectRoot")?,
             cycle_id: exit.cycle_id(),
@@ -212,7 +236,7 @@ pub(super) fn reconcile_terminal_stop(
     let Some((cycle, logical, database)) = selected else {
         return Ok(CodexHookResponse::Continue);
     };
-    let root = RootContext {
+    let root = RootContext { observations: Default::default(),
         bootstrap_root: path_text(bootstrap, "BootstrapRoot")?,
         project_root: path_text(&project, "ProjectRoot")?,
         cycle_id: &cycle,
@@ -278,7 +302,7 @@ pub(super) fn failed_stop_routing(
         let context = manager.resolve_installed_context(installation)?;
         let snapshot = context.shared_snapshot();
         let project = bootstrap.as_path().join("project");
-        let root = RootContext {
+        let root = RootContext { observations: Default::default(),
             bootstrap_root: path_text(bootstrap.as_path(), "BootstrapRoot")?,
             project_root: path_text(&project, "ProjectRoot")?,
             cycle_id: context.cycle_id(),

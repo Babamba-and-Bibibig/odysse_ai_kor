@@ -2,8 +2,10 @@
 
 mod operational_exit;
 mod mutation_lock;
+mod stop_request;
 use mutation_lock::ProjectHookMutationLock;
 pub use operational_exit::{OperationalExit, OperationalExitReceipt};
+pub use stop_request::UserCycleStopRequestV1;
 
 use std::error::Error;
 use std::fmt;
@@ -529,7 +531,11 @@ impl ProjectCodexHookManager {
             }
             let receipt = resume_gate_upgrade(&self.repository_root, &source,
                 &input.installation_id, &input.candidate_sha256)?;
-            return Ok(self.setup_receipt(ProjectHookSetupDisposition::ConfigurationUpdated, &receipt));
+            if receipt.format_version==crate::project_codex_hook_config::RECEIPT_VERSION {
+                return Ok(self.setup_receipt(ProjectHookSetupDisposition::ConfigurationUpdated, &receipt));
+            }
+            // The original v1→v2 journal has completed with its frozen artifact.
+            // Continue below with the already frozen current v3 setup candidate.
         }
         let legacy_repair = match (
             input.legacy_repair_database_path.as_deref(),
@@ -588,7 +594,7 @@ impl ProjectCodexHookManager {
         }
         let payload_changed = receipt.executable_sha256 != source_hash;
         let reconfigure = receipt.disabled_by_codex_thread_sha256.is_some();
-        let gate_upgrade = receipt.format_version == 1;
+        let gate_upgrade = receipt.format_version < crate::project_codex_hook_config::RECEIPT_VERSION;
         if !reconfigure && !gate_upgrade && receipt.installed_hooks_sha256 != digest(&candidate.installed) {
             return Err(configuration_drift(
                 "hook configuration update requires hook disable before setup",
@@ -663,6 +669,7 @@ impl ProjectCodexHookManager {
         require_identifier("cycle_id", cycle_id)?;
         let _mutation_lock = ProjectHookMutationLock::acquire(&self.repository_root)?;
         let mut receipt = self.trusted_receipt(installation_id)?;
+        self.require_no_user_stop_request(cycle_id)?;
         if self.operational_exit_for_receipt(&receipt)?.is_some()
             || self.read_operational_exit(installation_id, cycle_id)?.is_some()
         {
@@ -708,6 +715,7 @@ impl ProjectCodexHookManager {
             return Err(context_mismatch("terminal rebind destination cycle must be prepared"));
         }
         receipt = self.require_unchanged_trusted_receipt(installation_id, &receipt)?;
+        self.require_no_user_stop_request(cycle_id)?;
         receipt.active_cycle_id = Some(cycle_id.to_owned());
         receipt.pending_cycle_id = None;
         write_receipt(&self.repository_root, &receipt)?;
@@ -824,6 +832,7 @@ impl ProjectCodexHookManager {
         require_identifier("cycle_id", cycle_id)?;
         let _mutation_lock = ProjectHookMutationLock::acquire(&self.repository_root)?;
         let mut receipt = self.trusted_receipt(installation_id)?;
+        self.require_no_user_stop_request(cycle_id)?;
         if self.operational_exit_for_receipt(&receipt)?.is_some()
             || self.read_operational_exit(installation_id, cycle_id)?.is_some()
         {
@@ -857,6 +866,7 @@ impl ProjectCodexHookManager {
             return Err(context_mismatch("first-marker destination cycle must be prepared"));
         }
         receipt = self.require_unchanged_trusted_receipt(installation_id, &receipt)?;
+        self.require_no_user_stop_request(cycle_id)?;
         receipt.pending_cycle_id = None;
         receipt.active_cycle_id = Some(cycle_id.to_owned());
         write_receipt(&self.repository_root, &receipt)?;

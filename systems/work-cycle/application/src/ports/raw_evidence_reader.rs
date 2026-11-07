@@ -9,6 +9,28 @@ pub type RawEvidenceReadResult<T> = Result<T, RawEvidenceReadError>;
 
 /// Read-only persistence boundary for exact-cycle evidence queries.
 pub trait RawEvidenceReader: Send + Sync {
+    /// Pages the latest finished or deferred foreground request per original scope.
+    /// Filters are candidates only; consumers validate request, result and delivery.
+    ///
+    /// # Errors
+    /// Returns a storage error without modifying existing evidence.
+    fn host_observation_notice_requests(
+        &self, installation_id: &str, session_id: &str, after_row: i64, limit: u32,
+    ) -> RawEvidenceReadResult<Vec<RawEvidenceRecord>>;
+
+    /// Reads one page of unfinished host-observation requests for an installation.
+    /// This includes original closed cycles; callers must validate every raw record.
+    /// The cursor is a durable row ID, not a request expiry.
+    ///
+    /// # Errors
+    /// Returns a storage error without constructing or repairing any evidence.
+    fn pending_host_observation_requests(
+        &self,
+        installation_id: &str,
+        after_row: i64,
+        limit: u32,
+    ) -> RawEvidenceReadResult<Vec<RawEvidenceRecord>>;
+
     /// Reads the newest exact cycle/kind/summary candidate before an optional row.
     /// The consumer validates the body and its authority; summary is only a filter.
     ///

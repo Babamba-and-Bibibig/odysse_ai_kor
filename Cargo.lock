@@ -298,7 +298,9 @@ dependencies = [
  "ody-report-frontend",
  "ody-report-runtime",
  "rusqlite",
+ "serde",
  "serde_json",
+ "tungstenite",
 ]
 
 [[package]]

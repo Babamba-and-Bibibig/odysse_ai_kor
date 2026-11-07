@@ -127,7 +127,12 @@ fn wait_input_checked(
     }
     let view = DelegatedLifecycleService::project_snapshot(snapshot.records(), snapshot.state())?;
     if !view.awaiting_final_return() || view.injection().is_none() { return Ok(None); }
-    if let Some(reason) = recover_returns::wait_denial(snapshot, bootstrap_root, cycle_id)? {
+    let observation_denial = recover_returns::wait_denial(snapshot, bootstrap_root, cycle_id)
+        .unwrap_or_else(|error| {
+            eprintln!("Ody 담당 상태 관측 기록 확인 실패; 원래 대기 권한 검사는 유지합니다: {error}");
+            None
+        });
+    if let Some(reason) = observation_denial {
         return Ok(Some(CodexHookResponse::DenyPreTool { reason }));
     }
     let Some(window) = receive_window(bootstrap_root) else { return Ok(None) };
@@ -148,6 +153,27 @@ pub(super) fn target_matches(logical: &str, target: &str) -> bool {
     logical == target
         || validate_logical_task_handle(logical, target).is_ok()
         || logical.strip_prefix("/root/") == Some(target)
+}
+
+pub(super) fn end_interrupt_authorized(
+    snapshot: &ody_application::services::canonical_evidence_service::CanonicalCycleSnapshot,
+    input: &CodexHookInput,
+    request: &ody_project_system::project_codex_hooks::UserCycleStopRequestV1,
+) -> EntryResult<bool> {
+    if input.observed_runtime_agent_id().is_some()
+        || request.session_id != input.runtime_session_id()
+        || Some(request.turn_id.as_str()) != input.runtime_turn_id()
+        || DelegatedAttempt::from_active(snapshot.state()).is_err()
+    { return Ok(false); }
+    let Some(tool) = input.tool_activity() else { return Ok(false) };
+    if tool.kind != ToolActivityKind::InterruptAgent { return Ok(false); }
+    let view = DelegatedLifecycleService::project_snapshot(snapshot.records(), snapshot.state())?;
+    let target = tool.input.get("target").and_then(serde_json::Value::as_str);
+    Ok(view.awaiting_final_return()
+        && !matches!(view, DurableDelegatedLifecycleView::EarlyStopReceivedAwaitingPost(_))
+        && target.is_some() && view.runtime_agent_id() == target
+        && ControlBoundaryService::recovery_authority_from_snapshot(snapshot.records())?.runtime_session_id()
+            == input.runtime_session_id())
 }
 
 pub(super) fn pre(args: &[String], input: &CodexHookInput) -> EntryResult<CodexHookResponse> {
@@ -199,7 +225,12 @@ pub(super) fn pre(args: &[String], input: &CodexHookInput) -> EntryResult<CodexH
         return Ok(pass);
     }
     let waiting = view.awaiting_final_return();
-    if owner != RootFormalTurnStatus::Current {
+    let end = manager.user_stop_requests(installation)?.into_iter().find(|request|
+        request.contains_cycle(context.cycle_id()) && request.session_id == input.runtime_session_id()
+            && Some(request.turn_id.as_str()) == input.runtime_turn_id());
+    let end_owner = end.is_some() && input.observed_runtime_agent_id().is_none()
+        && ControlBoundaryService::recovery_authority_from_snapshot(records)?.runtime_session_id() == input.runtime_session_id();
+    if owner != RootFormalTurnStatus::Current && !end_owner {
         return Ok(CodexHookResponse::DenyPreTool {
             reason:
                 "Ody 담당 조작 거부: 이전 루트는 현재 담당에게 새 지시나 중단을 요청할 수 없습니다"
@@ -210,8 +241,8 @@ pub(super) fn pre(args: &[String], input: &CodexHookInput) -> EntryResult<CodexH
         if input.observed_runtime_agent_id().is_none()
             && !matches!(view, DurableDelegatedLifecycleView::EarlyStopReceivedAwaitingPost(_))
             && view.runtime_agent_id() == Some(target)
-            && ody_application::services::delegated_restriction_service::active(records, injection)?.interrupt_requested {
-            return Ok(CodexHookResponse::Continue.with_notice("저장된 사용자 철회에 따라 같은 담당의 중단을 요청합니다. 도구 응답은 프로세스 취소·실행 종료·최종 반환의 증거가 아니므로 원래 실행의 실제 관측과 반환을 확인하세요"));
+            && (end_owner || ody_application::services::delegated_restriction_service::active(records, injection)?.interrupt_requested) {
+            return Ok(CodexHookResponse::Continue.with_notice("저장된 사용자 종료 요청 또는 철회에 따라 같은 담당의 중단을 요청합니다. 도구 응답은 프로세스 취소·실행 종료·최종 반환의 증거가 아니므로 원래 실행의 실제 관측과 반환을 확인하세요"));
         }
         return Ok(CodexHookResponse::DenyPreTool {
             reason: "Ody 담당 조작 거부: 실제 최종 반환까지 기다려야 합니다. 누락 사실은 별도로 기록하고, 반환 검토 뒤 후속 지시를 사용하세요".into(),

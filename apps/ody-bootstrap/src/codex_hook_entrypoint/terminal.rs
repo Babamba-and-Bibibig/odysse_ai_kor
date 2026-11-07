@@ -95,7 +95,7 @@ pub(super) fn route_stop_after_recovery(
         }, None);
         notice.clear();
     }
-    if recovery.failed
+    if recovery.recovery_failure_basis.is_some()
         && matches!(outcome.response.control_response(), CodexHookResponse::Block { .. })
         && reviewed_recovery_has_no_execution(input, database, root).unwrap_or(false)
     {

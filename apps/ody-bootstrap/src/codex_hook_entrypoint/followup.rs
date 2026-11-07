@@ -205,8 +205,19 @@ pub(super) fn pre(
     database: &Path,
     root: &RootContext<'_>,
 ) -> EntryResult<CodexHookResponse> {
-    pre_with_observer(input, database, root, &|agent, parent, turn| {
-        ody_project_system::codex_app_server::read_interrupted_turn(agent, parent, turn)
+    pre_with_observer(input, database, root, &recover_returns::codex_sessions_root, &|agent, parent, turn| {
+        let (records,state)=read_cycle_snapshot(database,root.cycle_id)?;
+        let pending=pending(&records,state)?;
+        let scope=Sha256Digest::of_payload(serde_json::json!([
+            pending.bound().binding_record_id(),pending.predecessor_record_id(),pending.pre().map(|p|p.record_id())
+        ]).to_string().as_bytes()).to_string();
+        let evidence=root.observations.for_root(root,host_observation::ObservationPurpose::ResumeCheck,
+            agent,Some(parent),turn,&scope,&records).current_evidence()?;
+        match evidence["kind"].as_str() {
+            Some("interrupted")=>Ok(Some(serde_json::from_value::<Vec<u8>>(evidence["proof"].clone())?)),
+            Some("running"|"waiting_on_approval")=>Ok(None),
+            _=>Err("재개 관측의 선택된 결과가 유효하지 않습니다".into()),
+        }
     })
 }
 
@@ -214,6 +225,7 @@ pub(super) fn pre_with_observer(
     input: &CodexHookInput,
     database: &Path,
     root: &RootContext<'_>,
+    resolve_sessions:&dyn Fn()->EntryResult<PathBuf>,
     observer: &dyn Fn(&str, &str, &str) -> EntryResult<Option<Vec<u8>>>,
 ) -> EntryResult<CodexHookResponse> {
     let result = (|| -> EntryResult<Option<&'static str>> {
@@ -233,11 +245,13 @@ pub(super) fn pre_with_observer(
             input.runtime_turn_id().unwrap_or(""),
             tool.call_id,
         )? {
-            if same_call(execution.pre().ok_or("후속 지시 재전달에 Pre가 없습니다")?, input)? {
+            if same_call(execution.pre().ok_or("후속 지시 재전달에 해당 Pre가 없습니다")?, input)? {
                 return Ok(None);
             }
-            return Err("후속 지시 재전달의 원래 호출 입력이 변경됐습니다".into());
+            return Err("후속 지시 재전달에서 원래 호출 입력이 바뀌었습니다".into());
         }
+        ProjectCodexHookManager::new(Path::new(root.bootstrap_root))?
+            .require_no_user_stop_request(root.cycle_id)?;
         if withdrawal::notice(input, &records, state)? || input_review_notice(input, &records, state)? { return Ok(None); }
         let pending = pending(&records, state)?;
         if pending.pre().is_none()
@@ -245,10 +259,10 @@ pub(super) fn pre_with_observer(
                 &records, state,
             )?.is_some()
         {
-            return Err("중단됐던 실행이 완료됐습니다. 새 호출 전에 실제 완료를 검토하세요".into());
+            return Err("중단됐던 실행이 완료됐습니다; 새 호출 전에 실제 완료 결과를 검토하세요".into());
         }
         if !pending.owner_is_current(&records) {
-            return Err("현재 root turn에서 이 계속 작업을 다시 검토해야 합니다".into());
+            return Err("현재 root turn이 이 후속 진행을 다시 검토해야 합니다".into());
         }
         let authority = open_control(database)?.recovery_authority(root.cycle_id)?;
         validate_root_authority(root, &authority)?;
@@ -268,7 +282,7 @@ pub(super) fn pre_with_observer(
         }
         if let Some(observation_id) = pending.interruption_id() {
             let body = observer(bound.runtime_agent_id(), bound.runtime_session_id(), pending.predecessor_turn_id())?
-                .ok_or("담당이 더 이상 중단 상태가 아닙니다. 계속하기 전에 원래 반환과 상태를 새로 확인하세요")?;
+                .ok_or("담당이 더 이상 중단 상태가 아닙니다; 계속하기 전에 원래 반환과 상태를 다시 확인하세요")?;
             use ody_application::services::raw_evidence_read_service::RawEvidenceReadService;
             use ody_application::services::raw_evidence_write_service::RawEvidenceWriteService;
             use ody_domain::raw_evidence::RawEvidenceInput;
@@ -298,6 +312,20 @@ pub(super) fn pre_with_observer(
                     received_at: prior.map_or_else(captured_at, |row| row.created_at),
                 },
             )?;
+            // Only native/retained evidence here. Reuse the common observation
+            // already obtained above; do not open a second host read.
+            let sessions=resolve_sessions()?;
+            let recovered=recover_returns::inspect_with_observation(database,root,true,&sessions,None)?;
+            if let Some(error)=recovered.recovery_failure_basis {return Err(error.into());}
+        }
+        // The read above may have yielded to a user input, End, or a late return.
+        // Take only the short append lock and revalidate before granting a Pre.
+        let store=BashAdmissionStore::new(root.bootstrap_root,root.cycle_id)?;
+        let _guard=store.try_cycle_control_lock()?;
+        ProjectCodexHookManager::new(root.bootstrap_root)?.require_no_user_stop_request(root.cycle_id)?;
+        let current=ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(database,root.cycle_id)?;
+        if current.records()!=records.as_slice() {
+            return Err("관측 중 후속 지시 권한 또는 원래 실행이 바뀌었습니다".into());
         }
         let source = source(
             input,

@@ -57,9 +57,9 @@ pub(super) fn current_in_phase(args: &[String], reads: &mut HookReadPhase) -> En
         | ProjectHookAssociation::TerminalPending { active_cycle_id: cycle, .. } => {
             let context = reads.context_for_cycle(root.as_path(), installation, &cycle)?;
             let snapshot = context.snapshot();
-            return for_cycle(&RootContext {
+            return for_cycle(&RootContext { observations: Default::default(),
                 bootstrap_root: path_text(root.as_path(), "BootstrapRoot")?,
-                project_root: context.project_root().ok_or("안내에 ProjectRoot가 없습니다")?,
+                project_root: context.project_root().ok_or("알림에 ProjectRoot가 없습니다")?,
                 cycle_id: context.cycle_id(), logical_id: context.root_logical_agent_id(),
             }, snapshot.records(), snapshot.state());
         }

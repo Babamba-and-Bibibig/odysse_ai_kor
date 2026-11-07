@@ -25,11 +25,18 @@ pub(super) fn permission(
     if manager.cached_command_is_exactly_disabled(installation)? {
         return Ok(CodexHookResponse::Continue);
     }
-    let ProjectHookAssociation::Bound(cycle) =
-        manager.resolve_installed_association(installation)?
-    else {
-        return Ok(CodexHookResponse::Continue);
+    let association = manager.resolve_installed_association(installation)?;
+    let cycles: Vec<&str> = match &association {
+        ProjectHookAssociation::Bound(cycle) | ProjectHookAssociation::Pending(cycle) => vec![cycle],
+        ProjectHookAssociation::TerminalPending { active_cycle_id, pending_cycle_id } => vec![active_cycle_id, pending_cycle_id],
+        ProjectHookAssociation::Unbound => vec![],
     };
+    for cycle in cycles {
+        if let Some(denial) = termination::stop_request_gate(&manager, installation, cycle, root.as_path(), input)? {
+            return Ok(denial);
+        }
+    }
+    let ProjectHookAssociation::Bound(cycle) = association else { return Ok(CodexHookResponse::Continue); };
     let snapshot = reads.snapshot(
         &root.as_path().join(".xavi/cycles").join(&cycle).join("canonical.sqlite3"),
         &cycle,

@@ -341,6 +341,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
     let writer = CanonicalEvidenceService::new(
         CanonicalEvidenceStoreFactory::new().open_existing(&database)?,
     );
+    ProjectCodexHookManager::new(root)?.require_no_user_stop_request(cycle)?;
     let claim = execution::append_checked(
         &writer,
         records,
@@ -484,6 +485,7 @@ pub(crate) fn with_execution_boundary<T>(
     if managed::is_managed(injection.stage_work_input()) {
         managed::input_review::require_unchanged(injection, latest.records())?;
     }
+    ProjectCodexHookManager::new(root)?.require_no_user_stop_request(cycle)?;
     start()
 }
 

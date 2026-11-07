@@ -13,6 +13,24 @@ use ody_application::ports::raw_evidence_reader::{
 use ody_domain::raw_evidence::RawEvidenceRecord;
 
 const REQUIRED_TABLE_NAME: &str = "development_trace_entries";
+const PENDING_HOST_OBSERVATIONS_SQL: &str = "
+    SELECT request.id, request.event_id, request.cycle_id, request.user_turn_id,
+        request.kind, request.role_name, request.summary, request.body,
+        request.metadata_json, request.sequence_no, request.content_hash, request.created_at
+    FROM development_trace_entries AS request
+    WHERE request.kind = 'HostObservationRequestedV1' AND request.id > ?2
+      AND CASE WHEN json_valid(request.metadata_json)
+          THEN json_extract(request.metadata_json, '$.installation_id') END = ?1
+      AND CASE WHEN json_valid(request.metadata_json)
+          THEN json_extract(request.metadata_json, '$.producer') END = 'host_observation'
+      AND NOT EXISTS (
+          SELECT 1 FROM development_trace_entries AS finished
+          WHERE finished.event_id = request.event_id || '-finished'
+            AND finished.cycle_id = request.cycle_id
+            AND finished.kind = 'HostObservationFinishedV1'
+      )
+    ORDER BY request.id ASC LIMIT ?3
+";
 const SQLITE_HEADER_MAGIC: &[u8; 16] = b"SQLite format 3\0";
 const SQLITE_HEADER_BYTES: usize = 20;
 const SQLITE_WRITE_VERSION_OFFSET: usize = 18;
@@ -236,6 +254,45 @@ fn sidecar_path(path: &Path, suffix: &str) -> PathBuf {
 }
 
 impl RawEvidenceReader for SqliteRawEvidenceReader {
+    fn host_observation_notice_requests(
+        &self, installation_id: &str, session_id: &str, after_row: i64, limit: u32,
+    ) -> RawEvidenceReadResult<Vec<RawEvidenceRecord>> {
+        let connection = self.connection()?;
+        let mut statement = connection.prepare(
+            "WITH requests AS (
+                SELECT *, CASE WHEN json_valid(body) THEN body ELSE '{}' END AS parsed
+                FROM development_trace_entries WHERE kind = 'HostObservationRequestedV1'
+            ), ranked AS (
+                SELECT request.*, ROW_NUMBER() OVER (
+                    PARTITION BY request.cycle_id, json_extract(parsed, '$.identity.execution_scope'),
+                        json_extract(parsed, '$.identity.read')
+                    ORDER BY request.id DESC
+                ) AS ordinal
+                FROM requests AS request
+                WHERE json_extract(parsed, '$.identity.installation_id') = ?1
+                  AND json_extract(parsed, '$.session_id') = ?2
+                  AND (json_extract(parsed, '$.identity.read.purpose') <> 'activity'
+                    OR EXISTS (SELECT 1 FROM development_trace_entries AS finished
+                      WHERE finished.event_id = request.event_id || '-finished'
+                        AND finished.cycle_id = request.cycle_id
+                        AND finished.kind = 'HostObservationFinishedV1'))
+            ) SELECT id, event_id, cycle_id, user_turn_id, kind, role_name, summary,
+                body, metadata_json, sequence_no, content_hash, created_at
+              FROM ranked WHERE ordinal = 1 AND id > ?3 ORDER BY id LIMIT ?4"
+        )?;
+        Ok(statement.query_map(params![installation_id, session_id, after_row, limit], row_to_record)?
+            .collect::<Result<Vec<_>, _>>()?)
+    }
+
+    fn pending_host_observation_requests(
+        &self, installation_id: &str, after_row: i64, limit: u32,
+    ) -> RawEvidenceReadResult<Vec<RawEvidenceRecord>> {
+        let connection = self.connection()?;
+        let mut statement = connection.prepare(PENDING_HOST_OBSERVATIONS_SQL)?;
+        Ok(statement.query_map(params![installation_id, after_row, limit], row_to_record)?
+            .collect::<Result<Vec<_>, _>>()?)
+    }
+
     fn latest_cycle_summary(
         &self,
         cycle_id: &str,

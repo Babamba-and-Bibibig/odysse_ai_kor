@@ -13,7 +13,9 @@ pub(super) fn attach(
     root: &RootContext<'_>,
 ) -> EntryResult<bool> {
     attach_with_reader(input, context.database_path(), root, |session, previous| {
-        ody_project_system::codex_app_server::read_root_turn_history(session, previous)
+        let snapshot=ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(context.database_path(),root.cycle_id)?;
+        root.observations.for_root(root,host_observation::ObservationPurpose::RootLineage,
+            session,None,previous,&format!("root-lineage:{previous}"),snapshot.records()).current_evidence()
     })
 }
 
@@ -51,6 +53,7 @@ fn attach_with_reader(
     let host = read(input.runtime_session_id(), previous_turn)?;
     let store = BashAdmissionStore::new(root.bootstrap_root, root.cycle_id)?;
     let _lock = store.try_cycle_control_lock()?;
+    ProjectCodexHookManager::new(root.bootstrap_root)?.require_no_user_stop_request(root.cycle_id)?;
     let snapshot = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(database, root.cycle_id)?;
     if root_formal_turn_status_in_records(input, snapshot.records())
         == RootFormalTurnStatus::Current

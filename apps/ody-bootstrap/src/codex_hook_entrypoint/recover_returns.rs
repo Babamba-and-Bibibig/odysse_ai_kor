@@ -3,8 +3,11 @@
 use super::*;
 mod interruption;
 mod wait_observation;
+mod prepared;
+pub(crate) use prepared::PreparedRecoveryObservation;
 use ody_project_system::codex_app_server::WorkerTurnObservation;
-type WorkerObserver = dyn Fn(&str, &str, &str) -> EntryResult<Option<WorkerTurnObservation>>;
+use super::host_observation::{ObservationOutcome,ObservationPurpose,ObservationReceipt,ObservationRecording};
+type HostObserver<'a> = dyn Fn(&str,&str,&str,&str,&[StoredCanonicalSource])->ObservationReceipt + 'a;
 use serde_json::json;
 use ody_application::services::delegated_lifecycle_service::return_ingestion::CompletedReturnOutcome;
 use ody_application::services::{
@@ -25,15 +28,59 @@ use ody_project_system::codex_return_source::{
 
 pub(super) struct RecoveryInspection {
     pub notice: String,
-    pub failed: bool,
+    pub observation_status: Option<ObservationReceipt>,
+    pub recovery_failure_basis: Option<String>,
     pub approval_wait_head: Option<(u64, Sha256Digest)>,
 }
 
 enum RecoveryObservation {
     Recovered(String),
-    HostApprovalWait { notice: String, head: (u64, Sha256Digest) },
-    HostRunning { notice: String },
+    HostApprovalWait { notice: String, head: (u64, Sha256Digest), observation:ObservationReceipt },
+    HostRunning { notice: String, observation:ObservationReceipt },
+    HostInterrupted { notice:String, observation:ObservationReceipt },
+    HostUnknown(ObservationReceipt),
 }
+
+fn observe_worker(root:&RootContext<'_>,agent:&str,parent:&str,turn:&str,scope:&str,records:&[StoredCanonicalSource])->ObservationReceipt {
+    root.observations.for_root(root,ObservationPurpose::WorkerStatus,agent,Some(parent),turn,scope,records)
+}
+
+fn selected_worker(receipt:&ObservationReceipt)->EntryResult<Option<WorkerTurnObservation>> {
+    if matches!(receipt.recording,ObservationRecording::Unstored{..}) {return Ok(None);}
+    let ObservationOutcome::Observed{value}=&receipt.outcome else{return Ok(None)};
+    match value["kind"].as_str() {
+        Some("running")=>Ok(Some(WorkerTurnObservation::Running)),
+        Some("waiting_on_approval")=>Ok(Some(WorkerTurnObservation::WaitingOnApproval)),
+        Some("interrupted") if !receipt.from_prior_invocation=>Ok(Some(WorkerTurnObservation::Interrupted(serde_json::from_value(value["proof"].clone())?))),
+        Some("interrupted")=>Ok(None),
+        _=>Err("담당 관측의 선택된 값이 유효하지 않습니다".into()),
+    }
+}
+
+fn observation_notice(receipt:&ObservationReceipt)->String {
+    if matches!(&receipt.recording,ObservationRecording::Stored{..}) {
+        // A stored final or deferred request is delivered once by host_observation::notice after
+        // the original response. Replayed inspection cannot repeat that alert.
+        return String::new();
+    }
+    let detail=match &receipt.outcome {
+        ObservationOutcome::Observed{..}=>"이전 사건의 관측 또는 기록 미확정 자료입니다".into(),
+        ObservationOutcome::NoMatchingEvidence=>"일치하는 현재 근거가 없습니다".into(),
+        ObservationOutcome::Unavailable{phase,cause,..}=>format!("조회 불가({phase}): {cause}"),
+        ObservationOutcome::InvalidEvidence{reason,..}=>format!("관측 자료 검증 실패: {reason}"),
+        ObservationOutcome::Cancelled{reason}=>format!("조회 취소: {reason}"),
+        ObservationOutcome::StaleDiscarded=>"조회 중 원래 실행 또는 권한이 바뀌어 결과를 사용하지 않았습니다".into(),
+    };
+    let recording=match &receipt.recording {
+        ObservationRecording::Stored{request_ref,..}=>format!("관측 요청: {request_ref}"),
+        ObservationRecording::Unstored{error}=>format!("관측 기록 미확정: {error}"),
+    };
+    format!("현재 담당 상태 미확인: {detail}. {recording}. 원래 작업의 실패·완료·중단을 뜻하지 않습니다. 기존 반환 수신과 허용된 대기·사용자 소통을 유지하세요")
+}
+
+
+
+
 
 /// Called only after the hook has verified the current formal root turn. The
 /// provider notification triggers the existing proof reader; it supplies no proof.
@@ -46,19 +93,19 @@ pub(super) fn after_wait_notification(
     if !input.has_delegated_wait_event() {
         return Ok(None);
     }
-    after_wait_with_observer(input, database, root, resolve_sessions,
-        &ody_project_system::codex_app_server::read_worker_turn)
+    after_wait_with_observation(input, database, root, resolve_sessions,
+        &|agent,parent,turn,scope,records| observe_worker(root,agent,parent,turn,scope,records))
 }
 
-pub(super) fn after_wait_with_observer(
+pub(super) fn after_wait_with_observation(
     input: &CodexHookInput,
     database: &Path,
     root: &RootContext<'_>,
     resolve_sessions: impl FnOnce() -> EntryResult<PathBuf>,
-    observer: &WorkerObserver,
+    observer: &HostObserver<'_>,
 ) -> EntryResult<Option<CodexHookResponse>> {
     if !input.has_delegated_wait_event() { return Ok(None); }
-    Ok(after_event(input, database, root, resolve_sessions, observer)?
+    Ok(after_observed_event(input, database, root, resolve_sessions, observer)?
         .map(|context| CodexHookResponse::AddPostToolContext { context }))
 }
 
@@ -68,16 +115,16 @@ pub(super) fn after_user_input(
     root: &RootContext<'_>,
 ) -> EntryResult<Option<String>> {
     if input.user_prompt().is_none() { return Ok(None); }
-    after_event(input, database, root, codex_sessions_root,
-        &ody_project_system::codex_app_server::read_worker_turn)
+    after_observed_event(input, database, root, codex_sessions_root,
+        &|agent,parent,turn,scope,records| observe_worker(root,agent,parent,turn,scope,records))
 }
 
-pub(super) fn after_event(
+pub(super) fn after_observed_event(
     input: &CodexHookInput,
     database: &Path,
     root: &RootContext<'_>,
     resolve_sessions: impl FnOnce() -> EntryResult<PathBuf>,
-    observer: &WorkerObserver,
+    observer: &HostObserver<'_>,
 ) -> EntryResult<Option<String>> {
     let snapshot = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(database, root.cycle_id)?;
     if input.observed_runtime_agent_id().is_some()
@@ -92,18 +139,21 @@ pub(super) fn after_event(
     // Native completion has priority. Host activity is read only for the exact
     // unfinished worker; a delivered message itself never proves completion.
     let recovered = match resolve_sessions().and_then(|sessions|
-        inspect_with_observer(database, root, true, &sessions, Some(observer))
+        inspect_with_observation(database, root, true, &sessions, Some(observer))
     ) {
         Ok(recovered) => recovered,
         Err(error) => {
             let notice = format!("새 사건 뒤 원래 실행 근거 회수 실패: {error}. 원래 도구 결과와 실패 기록은 유지됩니다");
-            wait_observation::record(database, root, &scope, false, &notice)?;
-            RecoveryInspection { notice, failed: true, approval_wait_head: None }
+            let notice=match wait_observation::record(database, root, &scope, wait_observation::WaitStatus::Unknown, None, &notice) {
+                Ok(())=>notice,Err(record_error)=>format!("{notice}\n관측 기록 미확정: {record_error}"),
+            };
+            RecoveryInspection { recovery_failure_basis:Some(error.to_string()),notice, observation_status:None, approval_wait_head: None }
         }
     };
     let guidance = event_guidance(database, root);
-    wait_observation::mark_event(root, input, &scope)?;
-    Ok(Some(format!("{}\n{guidance}", recovered.notice)))
+    let recording=wait_observation::mark_event(root, input, &scope).err()
+        .map(|error|format!("\n상태 조회 사건 기록 미확정: {error}")).unwrap_or_default();
+    Ok(Some(format!("{}{recording}\n{guidance}", recovered.notice)))
 }
 
 fn event_guidance(database: &Path, root: &RootContext<'_>) -> String {
@@ -122,10 +172,8 @@ pub(super) fn inspect(
     inspect_native: bool,
 ) -> EntryResult<RecoveryInspection> {
     let sessions = codex_sessions_root()?;
-    inspect_with_observer(database, root, inspect_native, &sessions,
-        Some(&|agent, parent, turn| {
-            ody_project_system::codex_app_server::read_worker_turn(agent, parent, turn)
-        }))
+    inspect_with_observation(database, root, inspect_native, &sessions,
+        Some(&|agent,parent,turn,scope,records| observe_worker(root,agent,parent,turn,scope,records)))
 }
 
 pub(super) fn run(
@@ -146,21 +194,22 @@ pub(super) fn codex_sessions_root() -> EntryResult<PathBuf> {
 
 
 
-pub(super) fn inspect_with_observer(
+pub(super) fn inspect_with_observation(
     database: &Path,
     root: &RootContext<'_>,
     inspect_native: bool,
     sessions: &Path,
-    observer: Option<&WorkerObserver>,
+    observer: Option<&HostObserver<'_>>,
 ) -> EntryResult<RecoveryInspection> {
     // Terminal outcomes are frozen. Late returns remain in raw evidence and
     // cannot be adopted into an attempt that no longer exists.
     if ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(database, root.cycle_id)?.state().is_terminal() {
-        return Ok(RecoveryInspection { notice: String::new(), failed: false, approval_wait_head: None });
+        return Ok(RecoveryInspection { notice: String::new(), observation_status:None, recovery_failure_basis:None, approval_wait_head: None });
     }
     let rows = trace_rows(root)?;
     let mut notices = Vec::new();
-    let mut failed = false;
+    let mut recovery_failure_basis = None;
+    let mut observation_status=None;
     let mut approval_wait_head = None;
     if recover_retained_post(database, root, &rows)? {
         notices.push("보관된 원래 Post를 연결했습니다; 담당 작업은 재실행하지 않았습니다".into());
@@ -228,7 +277,7 @@ pub(super) fn inspect_with_observer(
             return Err("보관된 Stop에 정확한 원래 본문 해시가 없습니다".into());
         }
         let input = CodexHookInput::parse(row.body.as_bytes())?;
-        let stop = input.subagent_stop().ok_or("보관된 Stop의 이벤트 유형이 다릅니다")?;
+        let stop = input.subagent_stop().ok_or("보관된 Stop의 사건 유형이 다릅니다")?;
         let actor = stop.observation();
         if records.iter().any(|r| {
             (r.source().kind() == CanonicalSourceKind::AgentReturn
@@ -282,7 +331,7 @@ pub(super) fn inspect_with_observer(
             }
         }
     }
-    let mut wait_ready = false;
+    let mut wait_status = wait_observation::WaitStatus::Unknown;
     let mut wait_notice = "현재 담당의 활성/승인 대기 상태를 확인하지 못했습니다".to_owned();
     for (injection_id, input) in candidates {
         let current = input.is_none() && current_injection_id.as_deref() == Some(injection_id.as_str());
@@ -296,30 +345,48 @@ pub(super) fn inspect_with_observer(
         let current_observer = if current { observer } else { None };
         match recover_one(database, root, sessions, &injection_id, input.as_ref(), None, current_observer, &rows) {
             Ok(Some(RecoveryObservation::Recovered(notice))) => notices.push(notice),
-            Ok(Some(RecoveryObservation::HostApprovalWait { notice, head })) => {
+            Ok(Some(RecoveryObservation::HostApprovalWait { notice, head, observation })) => {
                 if current {
                     approval_wait_head = Some(head);
-                    wait_ready = true;
+                    wait_status = wait_observation::WaitStatus::ObservedApprovalWait;
+                    observation_status=Some(observation);
                 }
                 notices.push(notice);
             }
-            Ok(Some(RecoveryObservation::HostRunning { notice })) => {
-                wait_ready |= current;
+            Ok(Some(RecoveryObservation::HostRunning { notice, observation })) => {
+                if current {wait_status=wait_observation::WaitStatus::ObservedRunning;observation_status=Some(observation);}
+                notices.push(notice);
+            }
+            Ok(Some(RecoveryObservation::HostInterrupted{notice,observation}))=>{
+                if current {wait_status=wait_observation::WaitStatus::InterruptedProof;observation_status=Some(observation);}
+                notices.push(notice);
+            }
+            Ok(Some(RecoveryObservation::HostUnknown(observation)))=>{
+                let notice=observation_notice(&observation);
+                if current {
+                    wait_status=if matches!(observation.outcome,ObservationOutcome::InvalidEvidence{..}) {
+                        wait_observation::WaitStatus::InvalidObservation
+                    }else{wait_observation::WaitStatus::Unknown};
+                    observation_status=Some(observation);
+                }
                 notices.push(notice);
             }
             Ok(None) if current && observer.is_some() => notices.push(format!("현재 담당 상태 미확인: {injection_id}; 원래 완료 근거도 활성/승인 대기 관측도 없습니다. 확인 불가를 실행 중으로 간주하지 마세요")),
             Ok(None) => notices.push(format!("반환 수신 대기: {injection_id}; 원래 실행의 완료 또는 선택된 원문이 아직 확인되지 않습니다")),
             Err(error) => {
-                failed |= current;
+                if current {recovery_failure_basis=Some(error.to_string());}
                 notices.push(format!("반환 원문 복구 실패: {injection_id}: {error}"));
             }
         }
         if current { wait_notice = notices[notice_start..].join("\n"); }
     }
     if observer.is_some() && let Some(scope) = &wait_scope {
-        wait_observation::record(database, root, scope, wait_ready, &wait_notice)?;
+        if let Err(error)=wait_observation::record(database, root, scope, wait_status, observation_status.as_ref(), &wait_notice) {
+            if let Some(observation)=&mut observation_status {observation.recording=ObservationRecording::Unstored{error:error.to_string()};}
+            notices.push(format!("관측 기록 미확정: {error}"));
+        }
     }
-    Ok(RecoveryInspection { notice: notices.join("\n"), failed, approval_wait_head })
+    Ok(RecoveryInspection { notice: notices.join("\n"), observation_status, recovery_failure_basis, approval_wait_head })
 }
 
 fn recover_retained_post(
@@ -526,7 +593,9 @@ fn recover_retained(
     Ok(recover_one(database, root, sessions, injection_id, None, selected.pop(), None, &[])?
         .map(|result| match result {
             RecoveryObservation::Recovered(notice) | RecoveryObservation::HostApprovalWait { notice, .. }
-                | RecoveryObservation::HostRunning { notice } => notice,
+                | RecoveryObservation::HostRunning { notice, .. }
+                | RecoveryObservation::HostInterrupted{notice,..} => notice,
+            RecoveryObservation::HostUnknown(observation)=>observation_notice(&observation),
         }))
 }
 
@@ -537,7 +606,7 @@ fn recover_one(
     injection_id: &str,
     retained: Option<&CodexHookInput>,
     completed: Option<SelectedCompletion>,
-    observer: Option<&WorkerObserver>,
+    observer: Option<&HostObserver<'_>>,
     rows: &[RawEvidenceRecord],
 ) -> EntryResult<Option<RecoveryObservation>> {
     let records = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(database, root.cycle_id)?.into_records();
@@ -575,7 +644,7 @@ fn recover_one(
                 )?
                 .into_iter()
                 .find(|p| p.pre().map(|pre| pre.record_id()) == pending.interrupted_pre_id())
-                .ok_or("중단 기록에서 실제 이전 후속 지시 호출이 유실됐습니다")?,
+                .ok_or("중단 기록에서 실제 이전 후속 지시 호출을 찾을 수 없습니다")?,
             )
         } else {
             Some(pending)
@@ -608,22 +677,49 @@ fn recover_one(
                     }
                     _ => None,
                 };
-                if let Some(bound) = bound.filter(|b| b.runtime_agent_id() == agent)
-                    && let Some(observation) = observer(&agent, bound.runtime_session_id(), &turn)?
-                {
+                if let Some(bound) = bound.filter(|b| b.runtime_agent_id() == agent) {
+                    let scope=wait_observation::scope_for_view(&view).ok_or("담당 관측에 실행 범위가 없습니다")?;
+                    let mut receipt=observer(&agent,bound.runtime_session_id(),&turn,&scope,&records);
+                    let observation=match selected_worker(&receipt) {
+                        Ok(Some(observation))=>observation,
+                        Ok(None)=>return Ok(Some(RecoveryObservation::HostUnknown(receipt))),
+                        Err(error)=>{
+                            receipt.outcome=ObservationOutcome::InvalidEvidence{reason:error.to_string(),source_sha256:None};
+                            return Ok(Some(RecoveryObservation::HostUnknown(receipt)));
+                        }
+                    };
+                    let current=ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(database,root.cycle_id)?;
+                    if current.records()!=records.as_slice() {
+                        receipt.outcome=ObservationOutcome::StaleDiscarded;
+                        return Ok(Some(RecoveryObservation::HostUnknown(receipt)));
+                    }
                     let evidence = match observation {
                         WorkerTurnObservation::Running => return Ok(Some(RecoveryObservation::HostRunning {
                             notice: format!("담당 {agent}, turn {turn}의 정확한 최신 turn이 활성 상태임을 확인했습니다; 실제 도구 실행·완료를 뜻하지 않습니다"),
+                            observation:receipt,
                         })),
                         WorkerTurnObservation::Interrupted(evidence) => evidence,
                         WorkerTurnObservation::WaitingOnApproval => {
-                            let head = records.last().ok_or("승인 대기에 canonical head가 없습니다")?;
+                            let head = records.last().ok_or("승인 대기 기록에 해당 canonical head가 없습니다")?;
                             return Ok(Some(RecoveryObservation::HostApprovalWait {
                                 notice: approval_wait_notice(rows, bound.runtime_session_id(), &agent, &turn),
                                 head: (head.order().get(), head.source().envelope_hash()),
+                                observation:receipt,
                             }));
                         }
                     };
+                    // A native completion can arrive while the host read is in
+                    // flight. Prefer its actual original result before retaining
+                    // a new interruption observation or permitting a resume.
+                    if let Some(late)=ody_project_system::codex_return_source::select_with_pending(&ReturnSourceRequest {
+                        sessions_root:sessions,injection_source,pre,post:post.source(),
+                        observed_agent_id:observed.map(|a|a.agent_id()),observed_turn_id:observed.map(|a|a.turn_id()),
+                        observed_agent_type:observed.map(|a|a.agent_type()),
+                        followup_pre:pending_followup.as_ref().and_then(|p|p.pre()),
+                        followup_post:pending_followup.as_ref().and_then(|p|p.post()),
+                    })?.0 {
+                        return recover_one(database,root,sessions,injection_id,retained,Some(late),None,rows);
+                    }
                     let id = interruption::retain(
                         database,
                         root,
@@ -636,9 +732,9 @@ fn recover_one(
                         &turn,
                         evidence,
                     )?;
-                    return Ok(Some(RecoveryObservation::Recovered(format!(
+                    return Ok(Some(RecoveryObservation::HostInterrupted{notice:format!(
                         "담당 turn 중단을 기록했습니다: {id}; 도구 효과는 미확정입니다. 원래 부모 세션에서 기존 효과와 남은 지시를 Continue로 검토하면 같은 담당을 재접속할 수 있습니다"
-                    ))));
+                    ),observation:receipt}));
                 }
             }
             return Ok(None);
@@ -1035,6 +1131,11 @@ pub(super) fn trace_rows(root: &RootContext<'_>) -> EntryResult<Vec<RawEvidenceR
 }
 
 pub(super) fn prepare_recovery(database: &Path, root: &RootContext<'_>) -> EntryResult<String> {
+    let sessions=codex_sessions_root()?;
+    prepare_recovery_with_observation(database,root,&sessions,Some(&|agent,parent,turn,scope,records|observe_worker(root,agent,parent,turn,scope,records)))
+}
+
+fn prepare_recovery_with_observation(database:&Path,root:&RootContext<'_>,sessions:&Path,observer:Option<&HostObserver<'_>>)->EntryResult<String> {
     use ody_domain::canonical_control::CompactContinuity;
     let control = open_control_read_only(database)?;
     let authority = control.recovery_authority(root.cycle_id)?;
@@ -1050,7 +1151,7 @@ pub(super) fn prepare_recovery(database: &Path, root: &RootContext<'_>) -> Entry
                 matches!(r.action(), Some(PersistedCycleAction::Control(a))
             if a.kind() == PersistedControlKind::PreCompact)
             })
-            .ok_or("대기 중인 압축에 원래 Pre가 없습니다")?;
+            .ok_or("대기 중인 compact에 원래 Pre가 없습니다")?;
         let mut selected = Vec::new();
         for row in rows.iter().filter(|r| r.kind_raw == "PostCompact") {
             let input = CodexHookInput::parse(row.body.as_bytes())?;
@@ -1088,5 +1189,5 @@ pub(super) fn prepare_recovery(database: &Path, root: &RootContext<'_>) -> Entry
     .map_err(|error| {
         format!("복구 전에 미해결 compact·권한·중단 경계를 처리해야 합니다: {error}")
     })?;
-    run(database, root, true)
+    inspect_with_observation(database,root,true,sessions,observer).map(|result|result.notice)
 }

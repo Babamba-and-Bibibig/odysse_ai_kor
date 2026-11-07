@@ -8,6 +8,47 @@ use std::path::Path;
 /// Transport or provider-contract failure; never a workflow decision.
 pub type CodexActivityReadResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
 
+/// Measured read traffic, without provider token or billing estimates.
+#[derive(Clone,Debug,Default,PartialEq,Eq,serde::Serialize,serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CodexReadMetrics {
+    /// Sent JSON-RPC requests, including initialize; notifications are excluded.
+    pub rpc_count:u64,
+    /// Received WebSocket message payload bytes, excluding frame/transport headers.
+    pub received_payload_bytes:u64,
+    /// Valid activity item pages received.
+    pub item_pages:u64,
+    /// True only after an explicit method-not-found response selected the fallback.
+    pub full_thread_fallback:bool,
+}
+
+/// Typed transport failure; callers never classify workflow outcomes by text.
+#[derive(Debug)]
+pub struct CodexReadFailure {
+    /// Actual transport boundary where failure was detected.
+    pub phase: &'static str,
+    /// Original diagnostic, not authority or a success value.
+    pub cause: String,
+    /// Exact JSON-RPC code when supplied.
+    pub rpc_code: Option<i64>,
+    /// Whether another read may help within the original budget.
+    pub retryable: bool,
+    /// Malformed protocol evidence must not authorize new effects.
+    pub invalid_evidence: bool,
+}
+impl std::fmt::Display for CodexReadFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(&self.cause) }
+}
+impl Error for CodexReadFailure {}
+
+#[cfg(unix)]
+fn wire_failure(phase: &'static str, error: tungstenite::Error) -> Box<dyn Error + Send + Sync> {
+    let retryable = matches!(&error, tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed)
+        || matches!(&error, tungstenite::Error::Io(io) if io.kind() != std::io::ErrorKind::PermissionDenied);
+    let invalid_evidence = matches!(&error, tungstenite::Error::Protocol(_) | tungstenite::Error::Utf8(_));
+    Box::new(CodexReadFailure { phase, cause: error.to_string(), rpc_code: None, retryable, invalid_evidence })
+}
+
 /// Reads the requested turn through the existing local Codex daemon.
 ///
 /// # Errors
@@ -88,36 +129,106 @@ pub fn read_turn_from_socket(
 /// Reads stored public thread state without loading or resuming it.
 #[cfg(unix)]
 pub fn read_thread_from_socket(path: &Path, thread_id: &str) -> CodexActivityReadResult<Value> {
+    read_thread_measured(path,thread_id,&mut CodexReadMetrics::default())
+}
+
+/// Reads one complete authority snapshot; metrics survive even a failed request.
+#[cfg(unix)]
+pub fn read_thread_measured(path:&Path,thread_id:&str,metrics:&mut CodexReadMetrics)->CodexActivityReadResult<Value> {
+    if thread_id.trim().is_empty(){return Err("thread read requires an exact identity".into());}
+    let mut session=ReadSession::connect(path,metrics)?;
+    let result=session.rpc("thread/read",json!({"threadId":thread_id,"includeTurns":true}))?;
+    if result["thread"]["id"].as_str()!=Some(thread_id){return Err("Codex response belongs to another thread".into());}
+    Ok(result)
+}
+
+#[cfg(unix)]
+struct ReadSession<'a> {
+    socket:tungstenite::WebSocket<std::os::unix::net::UnixStream>,
+    metrics:&'a mut CodexReadMetrics,
+    next_id:u64,
+}
+#[cfg(unix)]
+impl<'a> ReadSession<'a> {
+    fn connect(path:&Path,metrics:&'a mut CodexReadMetrics)->CodexActivityReadResult<Self> {
     use std::os::unix::net::UnixStream;
     use tungstenite::{Message, client::client_with_config, protocol::WebSocketConfig};
 
-    if thread_id.trim().is_empty() {
-        return Err("Codex activity requires an exact thread and turn".into());
-    }
-    let stream = UnixStream::connect(path)?;
+    let stream = UnixStream::connect(path).map_err(|error| CodexReadFailure {
+        phase: "connect", cause: error.to_string(), rpc_code: None,
+        retryable: error.kind() != std::io::ErrorKind::PermissionDenied, invalid_evidence: false,
+    })?;
     let config = WebSocketConfig::default().max_message_size(None).max_frame_size(None);
-    let (mut socket, _) = client_with_config("ws://localhost/", stream, Some(config))?;
+    let (mut socket, _) = client_with_config("ws://localhost/", stream, Some(config)).map_err(|error| match error {
+        tungstenite::HandshakeError::Failure(error) => wire_failure("handshake", error),
+        error => Box::new(CodexReadFailure { phase:"handshake", cause:error.to_string(), rpc_code:None,
+            retryable:true, invalid_evidence:false }) as Box<dyn Error + Send + Sync>,
+    })?;
     let initialize = json!({"id":1,"method":"initialize","params":{
         "clientInfo":{"name":"ody_activity_trace","version":env!("CARGO_PKG_VERSION")},
         "capabilities":{"experimentalApi":true}
     }});
-    socket.send(Message::Text(initialize.to_string().into()))?;
-    read_response(&mut socket, 1)?;
-    socket.send(Message::Text(json!({"method":"initialized"}).to_string().into()))?;
-    socket.send(Message::Text(
-        json!({"id":2,"method":"thread/read","params":{
-            "threadId":thread_id,"includeTurns":true
-        }})
-        .to_string()
-        .into(),
-    ))?;
-    let result = read_response(&mut socket, 2)?;
-    if result["thread"]["id"].as_str() != Some(thread_id) {
-        return Err("Codex response belongs to another thread".into());
+    socket.send(Message::Text(initialize.to_string().into())).map_err(|error| wire_failure("initialize", error))?;
+    metrics.rpc_count+=1;
+    read_response(&mut socket, 1,metrics)?;
+    socket.send(Message::Text(json!({"method":"initialized"}).to_string().into())).map_err(|error| wire_failure("initialize", error))?;
+    Ok(Self{socket,metrics,next_id:2})
     }
-    // Closing our read connection does not unsubscribe or unload the user's thread.
-    let _ = socket.close(None);
-    Ok(result)
+    fn rpc(&mut self,method:&str,params:Value)->CodexActivityReadResult<Value> {
+        let id=self.next_id;self.next_id+=1;
+        self.socket.send(tungstenite::Message::Text(json!({"id":id,"method":method,"params":params}).to_string().into()))
+            .map_err(|error|wire_failure("request",error))?;
+        self.metrics.rpc_count+=1;
+        read_response(&mut self.socket,id,self.metrics)
+    }
+    // Drop closes only this read socket. Never wait for a close handshake or
+    // unsubscribe/unload the user's thread.
+}
+
+/// Reads all pages of one exact turn. Only method-not-found permits a full-thread
+/// fallback within this same helper/attempt deadline. Pages are observations, not
+/// an atomic authority snapshot.
+#[cfg(unix)]
+pub fn read_activity_measured(path:&Path,thread_id:&str,turn_id:&str,metrics:&mut CodexReadMetrics)->CodexActivityReadResult<Vec<Value>> {
+    if thread_id.trim().is_empty() || turn_id.trim().is_empty(){return Err("activity read requires an exact thread and turn".into());}
+    let mut session=ReadSession::connect(path,metrics)?;
+    let metadata=session.rpc("thread/read",json!({"threadId":thread_id,"includeTurns":false}))?;
+    if metadata["thread"]["id"].as_str()!=Some(thread_id){return Err("activity metadata belongs to another thread".into());}
+    let mut cursor:Option<String>=None;
+    let mut cursors=std::collections::BTreeSet::new();
+    let mut versions=std::collections::BTreeSet::new();
+    let mut items=Vec::new();
+    loop {
+        let mut response=match session.rpc("thread/items/list",json!({"threadId":thread_id,"turnId":turn_id,"sortDirection":"asc","limit":100,"cursor":cursor})) {
+            Ok(response)=>response,
+            Err(error) if error.downcast_ref::<CodexReadFailure>().is_some_and(|e|e.rpc_code==Some(-32601))=>{
+                session.metrics.full_thread_fallback=true;
+                let result=session.rpc("thread/read",json!({"threadId":thread_id,"includeTurns":true}))?;
+                return select_turn_items(&result,thread_id,turn_id);
+            }
+            Err(error)=>return Err(error),
+        };
+        let next=match response.get("nextCursor") {
+            None|Some(Value::Null)=>None,
+            Some(Value::String(value)) if !value.trim().is_empty()=>Some(value.clone()),
+            _=>return Err("activity page has an invalid next cursor".into()),
+        };
+        let entries=response["data"].as_array_mut().ok_or("activity page lacks data")?;
+        if entries.is_empty() && next.is_some(){return Err("activity page is empty but claims a later page".into());}
+        for mut entry in entries.drain(..) {
+            if entry["turnId"].as_str()!=Some(turn_id){return Err("activity page item belongs to another turn".into());}
+            let item=entry["item"].take();
+            let id=item["id"].as_str().filter(|id|!id.trim().is_empty()).ok_or("activity page item lacks identity")?;
+            let version=ody_domain::canonical_evidence::Sha256Digest::of_payload(&serde_json::to_vec(&item)?).to_string();
+            if !versions.insert((id.to_owned(),version)){return Err("activity pages repeat the same item version".into());}
+            if visible_activity_item(&item)? {items.push(item);}
+        }
+        session.metrics.item_pages+=1;
+        let Some(next)=next else{break};
+        if !cursors.insert(next.clone()){return Err("activity page cursor repeated".into());}
+        cursor=Some(next);
+    }
+    Ok(items)
 }
 
 /// The installed hook dispatcher currently requires Unix process replacement.
@@ -137,30 +248,44 @@ pub fn read_turn_from_socket(
 fn read_response(
     socket: &mut tungstenite::WebSocket<std::os::unix::net::UnixStream>,
     id: u64,
+    metrics:&mut CodexReadMetrics,
 ) -> CodexActivityReadResult<Value> {
     loop {
-        match socket.read()? {
+        let message=socket.read().map_err(|error| wire_failure(if id == 1 { "initialize" } else { "read" }, error))?;
+        metrics.received_payload_bytes=metrics.received_payload_bytes.saturating_add(message.len() as u64);
+        match message {
             tungstenite::Message::Text(text) => {
-                let message: Value = serde_json::from_str(&text)?;
+                let message: Value = serde_json::from_str(&text).map_err(|error| CodexReadFailure {
+                    phase: "read", cause: error.to_string(), rpc_code: None, retryable: false, invalid_evidence: true,
+                })?;
                 if message.get("id").and_then(Value::as_u64) != Some(id) {
                     continue;
                 }
                 if let Some(error) = message.get("error") {
-                    return Err(format!("Codex activity read failed: {error}").into());
+                    let code = error.get("code").and_then(Value::as_i64);
+                    return Err(Box::new(CodexReadFailure {
+                        phase: if id == 1 { "initialize" } else { "read" },
+                        cause: format!("Codex activity read failed: {error}"), rpc_code: code,
+                        retryable: code == Some(-32001), invalid_evidence: false,
+                    }));
                 }
                 return message
                     .get("result")
                     .cloned()
                     .ok_or_else(|| "Codex activity response lacks result".into());
             }
-            tungstenite::Message::Close(_) => return Err("Codex activity connection closed".into()),
-            tungstenite::Message::Ping(_) => socket.flush()?,
+            tungstenite::Message::Close(_) => return Err(Box::new(CodexReadFailure {
+                phase:"read", cause:"Codex activity connection closed".into(), rpc_code:None,
+                retryable:true, invalid_evidence:false,
+            })),
+            tungstenite::Message::Ping(_) => socket.flush().map_err(|error| wire_failure("read", error))?,
             _ => {}
         }
     }
 }
 
-fn select_turn_items(
+/// Selects visible items with exact turn identity and admission boundaries.
+pub fn select_turn_items(
     result: &Value,
     thread_id: &str,
     turn_id: &str,
@@ -176,23 +301,34 @@ fn select_turn_items(
     if matching.next().is_some() {
         return Err("Codex activity response repeats the requested turn".into());
     }
+    if turn.get("itemsView").is_some_and(|view|view!="full"){return Err("activity turn items are not fully loaded".into());}
     let items = turn["items"].as_array().ok_or("Codex activity turn lacks items")?;
     let mut selected = Vec::new();
     for item in items {
-        let kind = item["type"].as_str().unwrap_or_default();
-        if !matches!(kind, "userMessage" | "agentMessage" | "webSearch") {
-            continue;
-        }
-        if item["id"].as_str().is_none_or(|id| id.trim().is_empty())
-            || (kind == "agentMessage" && !item["text"].is_string())
-            || (kind == "webSearch" && !item["query"].is_string())
-            || (kind == "userMessage" && !item["content"].is_array())
-        {
-            return Err("Codex activity item lacks its provider identity or content".into());
-        }
-        selected.push(item.clone());
+        if visible_activity_item(item)? {selected.push(item.clone());}
     }
     Ok(selected)
+}
+
+fn visible_activity_item(item:&Value)->CodexActivityReadResult<bool> {
+    let kind=item["type"].as_str().ok_or("Codex activity item lacks its type")?;
+    if !matches!(kind,"userMessage"|"agentMessage"|"webSearch"){return Ok(false);}
+    if item["id"].as_str().is_none_or(|id|id.trim().is_empty())
+        || kind=="agentMessage" && !item["text"].is_string()
+        || kind=="webSearch" && !item["query"].is_string()
+        || kind=="userMessage" && !item["content"].is_array()
+    {return Err("Codex activity item lacks its provider identity or content".into());}
+    Ok(true)
+}
+
+/// Removes opaque ciphertext from newly selected public activity copies. Plaintext
+/// messages are retained; this never rewrites an existing evidence envelope.
+pub fn redact_activity_ciphertext(value:&mut Value) {
+    match value {
+        Value::Object(object)=>{object.remove("encrypted_content");for child in object.values_mut(){redact_activity_ciphertext(child);}},
+        Value::Array(values)=>for child in values{redact_activity_ciphertext(child);},
+        _=>{},
+    }
 }
 
 
@@ -317,4 +453,16 @@ pub fn select_interrupted_turn(
 #[cfg(not(unix))]
 pub fn read_thread_from_socket(_path: &Path, _thread_id: &str) -> CodexActivityReadResult<Value> {
     Err("Codex thread reads require the local Unix App Server transport".into())
+}
+
+/// The public read helper is supported only on the installed Unix transport.
+#[cfg(not(unix))]
+pub fn read_thread_measured(_path:&Path,_thread_id:&str,_metrics:&mut CodexReadMetrics)->CodexActivityReadResult<Value> {
+    Err("Codex thread reads require the local Unix App Server transport".into())
+}
+
+/// The public read helper is supported only on the installed Unix transport.
+#[cfg(not(unix))]
+pub fn read_activity_measured(_path:&Path,_thread_id:&str,_turn_id:&str,_metrics:&mut CodexReadMetrics)->CodexActivityReadResult<Vec<Value>> {
+    Err("Codex activity reads require the local Unix App Server transport".into())
 }

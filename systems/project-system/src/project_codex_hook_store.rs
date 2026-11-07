@@ -86,6 +86,7 @@ pub(crate) fn plan_current_installation(
         executable_sha256,
         hook_snapshot(root)?,
         !root.join(".codex").exists(),
+        RECEIPT_VERSION,
     )
 }
 
@@ -98,6 +99,7 @@ fn plan_installation(
     stable_gate_sha256: &str,
     original: HookSnapshot,
     codex_directory_created: bool,
+    format_version:u32,
 ) -> ProjectCodexHooksResult<InstallationCandidate> {
     require_hex("installation_id", installation_id)?;
     require_hex("executable_sha256", executable_sha256)?;
@@ -127,7 +129,9 @@ fn plan_installation(
         root,
         original_hooks_sha256.as_deref(),
     )?;
-    let installed = merge_hooks(&original, &command, &stop_command)?;
+    if !matches!(format_version,2|3){return Err(invalid_state("unsupported planned hook definition version"));}
+    let observation_command=format!("{command} --channel observation");
+    let installed = merge_hooks(&original, &command, &stop_command,(format_version>=3).then_some(observation_command.as_str()))?;
     let candidate_sha256 = candidate_digest(
         root,
         installation_id,
@@ -159,6 +163,13 @@ pub(crate) fn plan_payload_activation(
     original: HookSnapshot,
     codex_directory_created: bool,
 ) -> ProjectCodexHooksResult<InstallationCandidate> {
+    plan_payload_activation_version(root,receipt,installation_id,executable_bytes,executable_sha256,original,codex_directory_created,RECEIPT_VERSION)
+}
+
+fn plan_payload_activation_version(
+    root:&Path,receipt:&InstallationReceipt,installation_id:&str,executable_bytes:&[u8],executable_sha256:&str,
+    original:HookSnapshot,codex_directory_created:bool,format_version:u32,
+)->ProjectCodexHooksResult<InstallationCandidate> {
     if installation_id != receipt.installation_id {
         return Err(invalid_state(
             "payload update must retain the stable hook installation identity",
@@ -171,7 +182,7 @@ pub(crate) fn plan_payload_activation(
             "legacy hook installation must be rolled back before installing the stable gate",
         ));
     };
-    let (gate_path, gate_sha256) = if receipt.format_version == 1 {
+    let (gate_path, gate_sha256) = if receipt.format_version < format_version {
         (stable_gate_relative_path(executable_sha256), executable_sha256)
     } else {
         (gate_path, gate_sha256)
@@ -185,6 +196,7 @@ pub(crate) fn plan_payload_activation(
         gate_sha256,
         original,
         codex_directory_created,
+        format_version,
     )
 }
 
@@ -308,7 +320,7 @@ pub(crate) fn activate_payload(
     candidate: &InstallationCandidate,
     executable_bytes: &[u8],
 ) -> ProjectCodexHooksResult<InstallationReceipt> {
-    if current.format_version == 1 {
+    if current.format_version < RECEIPT_VERSION {
         return gate_upgrade::begin_gate_upgrade(root, current, candidate, executable_bytes);
     }
     if current.installation_id != candidate.installation_id
@@ -598,7 +610,7 @@ pub(crate) fn write_receipt(
 }
 
 fn validate_receipt(root: &Path, receipt: &InstallationReceipt) -> ProjectCodexHooksResult<()> {
-    if !matches!(receipt.format_version, 1 | RECEIPT_VERSION) {
+    if !matches!(receipt.format_version, 1 | 2 | RECEIPT_VERSION) {
         return Err(invalid_state("unsupported hook receipt version"));
     }
     require_hex("installation_id", &receipt.installation_id)?;
@@ -621,7 +633,7 @@ fn validate_receipt(root: &Path, receipt: &InstallationReceipt) -> ProjectCodexH
             }
         }
         (None, None) if receipt.format_version == 1 => {}
-        (None, None) => return Err(invalid_state("v2 hook receipt requires a stable gate")),
+        (None, None) => return Err(invalid_state("stable hook receipt requires a stable gate")),
         _ => return Err(invalid_state("stable hook gate ownership fields are incomplete")),
     }
     if let Some(disabled_by) = &receipt.disabled_by_codex_thread_sha256 {

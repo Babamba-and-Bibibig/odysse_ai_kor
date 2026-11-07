@@ -101,7 +101,7 @@ pub(super) fn is_handoff_continuation(
     let options = CliOptions::parse(args)?;
     let bootstrap = options.required_non_blank("repo-root")?;
     let project = Path::new(bootstrap).join("project");
-    let root = RootContext {
+    let root = RootContext { observations: Default::default(),
         bootstrap_root: bootstrap,
         project_root: path_text(&project, "project")?,
         cycle_id: cycle,
@@ -254,7 +254,7 @@ pub(super) fn recover_output(
         return Ok(response);
     }
     let project = Path::new(bootstrap).join("project");
-    let root = RootContext {
+    let root = RootContext { observations: Default::default(),
         bootstrap_root: bootstrap,
         project_root: path_text(&project, "project")?,
         cycle_id: bound.logical_cycle_id(),

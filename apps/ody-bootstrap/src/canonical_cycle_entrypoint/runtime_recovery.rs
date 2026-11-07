@@ -60,6 +60,44 @@ pub(super) fn preflight(args: &[String], input: &[u8]) -> CliResult<()> {
 }
 
 pub(super) fn submit(args: &[String], input: Vec<u8>) -> CliResult<ProtectedMutationOutcome> {
+    let result=submit_inner(args,input,None)?;
+    print_receipt(&result.cycle,result.receipt);
+    Ok(result.outcome)
+}
+
+pub(super) fn prepare_observation(args:&[String],input:&[u8],origin:&str,session:&str)->CliResult<Option<crate::codex_hook_entrypoint::PreparedRecoveryObservation>> {
+    let options=CliOptions::parse(args)?;
+    let (_,_,_,data)=prepare(&options,input)?;
+    if !matches!(data.event,RuntimeRecoveryEvent::RootReview(ref review) if review.method==RuntimeRecoveryMethod::RecoverReturn){return Ok(None);}
+    crate::codex_hook_entrypoint::prepare_runtime_return_observation(Path::new(options.required_non_blank("db")?),
+        options.required_non_blank("cycle-id")?,options.required_non_blank("repo-root")?,
+        options.required_non_blank("record-id")?,input,origin,session).map(Some)
+}
+
+pub(crate) struct DeferredRecoveryOutput {
+    pub outcome:ProtectedMutationOutcome,
+    cycle:String, receipt:CanonicalCommitReceipt, notice:String,
+}
+impl DeferredRecoveryOutput {
+    pub(crate) fn emit(&self,stdout:&mut impl std::io::Write,observation_notice:Option<&str>)->CliResult<Vec<u8>> {
+        let mut value=serde_json::json!({"cycle_id":self.cycle,"order":self.receipt.order(),
+            "disposition":format!("{:?}",self.receipt.disposition()),"envelope_hash":self.receipt.envelope_hash().to_string()});
+        if let Some(notice)=observation_notice {value["host_observation"]=serde_json::json!(notice);}
+        let mut encoded=serde_json::to_vec(&value)?;encoded.push(b'\n');
+        stdout.write_all(&encoded)?;
+        stdout.flush()?;
+        if !self.notice.is_empty(){eprintln!("{}",self.notice);}
+        Ok(encoded)
+    }
+}
+
+pub(super) fn submit_prepared(args:&[String],input:Vec<u8>,prepared:&crate::codex_hook_entrypoint::PreparedRecoveryObservation)->CliResult<DeferredRecoveryOutput> {
+    let options=CliOptions::parse(args)?;
+    prepared.validate_before_effect(Path::new(options.required_non_blank("db")?),options.required_non_blank("cycle-id")?,&input)?;
+    submit_inner(args,input,Some(prepared))
+}
+
+fn submit_inner(args:&[String],input:Vec<u8>,prepared:Option<&crate::codex_hook_entrypoint::PreparedRecoveryObservation>)->CliResult<DeferredRecoveryOutput> {
     let options = CliOptions::parse(args)?;
     let (state, order, source, data) = prepare(&options, &input)?;
     let database = options.required_non_blank("db")?;
@@ -69,6 +107,7 @@ pub(super) fn submit(args: &[String], input: Vec<u8>) -> CliResult<ProtectedMuta
         unreachable!("prepared root review")
     };
     let method = review.method;
+    if (method==RuntimeRecoveryMethod::RecoverReturn)!=prepared.is_some(){return Err("RecoverReturn은 실행 전에 명시적으로 준비된 관측이 필요합니다".into());}
     let service = RuntimeRecoveryService::new(
         ody_evidence_db::CanonicalEvidenceStoreFactory.open_existing(database)?,
     );
@@ -76,16 +115,13 @@ pub(super) fn submit(args: &[String], input: Vec<u8>) -> CliResult<ProtectedMuta
     if method == RuntimeRecoveryMethod::RetryStage {
         service.apply_reviewed_retry(cycle, id)?;
     }
-    if method == RuntimeRecoveryMethod::RecoverReturn {
-        let notice = crate::codex_hook_entrypoint::recover_runtime_returns(
+    let notice=if let Some(prepared)=prepared {
+        crate::codex_hook_entrypoint::recover_runtime_returns(
             Path::new(database),
             cycle,
             options.required_non_blank("repo-root")?,
-        )?;
-        if !notice.is_empty() {
-            eprintln!("{notice}");
-        }
-    }
-    print_receipt(cycle, receipt);
-    Ok(ProtectedMutationOutcome::from_receipt(receipt))
+            prepared,
+        )?
+    }else{String::new()};
+    Ok(DeferredRecoveryOutput{outcome:ProtectedMutationOutcome::from_receipt(receipt),cycle:cycle.into(),receipt,notice})
 }

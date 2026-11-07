@@ -2,6 +2,7 @@
 
 
 pub mod codex_app_server;
+pub mod host_observation_process;
 pub mod codex_hook;
 pub mod codex_return_source;
 mod project_codex_hook_config;

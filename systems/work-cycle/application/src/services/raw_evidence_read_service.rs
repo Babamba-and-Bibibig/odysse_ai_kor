@@ -9,6 +9,38 @@ pub struct RawEvidenceReadService {
 }
 
 impl RawEvidenceReadService {
+    /// Pages finished and deferred foreground scopes for a real receiving session.
+    ///
+    /// # Errors
+    /// Rejects invalid identities, cursor, page size, or storage errors.
+    pub fn host_observation_notice_requests(
+        &self, installation_id: &str, session_id: &str, after_row: i64, limit: u32,
+    ) -> RawEvidenceReadResult<Vec<RawEvidenceRecord>> {
+        validate_required_identifier("installation_id", installation_id)?;
+        validate_required_identifier("session_id", session_id)?;
+        if after_row < 0 || !(1..=100).contains(&limit) {
+            return Err("host observation page requires a nonnegative cursor and limit 1..100".into());
+        }
+        self.reader.host_observation_notice_requests(installation_id, session_id, after_row, limit)
+    }
+
+    /// Pages unfinished requests without replaying unrelated raw history.
+    ///
+    /// # Errors
+    /// Rejects an invalid installation, cursor, batch size, or persistence error.
+    pub fn pending_host_observation_requests(
+        &self,
+        installation_id: &str,
+        after_row: i64,
+        limit: u32,
+    ) -> RawEvidenceReadResult<Vec<RawEvidenceRecord>> {
+        validate_required_identifier("installation_id", installation_id)?;
+        if after_row < 0 || !(1..=100).contains(&limit) {
+            return Err("host observation page requires a nonnegative cursor and limit 1..100".into());
+        }
+        self.reader.pending_host_observation_requests(installation_id, after_row, limit)
+    }
+
     /// Selects one exact candidate without loading unrelated trace bodies.
     ///
     /// # Errors

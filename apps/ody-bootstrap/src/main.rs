@@ -4,6 +4,7 @@
 mod canonical_cycle_entrypoint;
 mod code_evidence_entrypoint;
 mod codex_hook_entrypoint;
+mod host_observation_entrypoint;
 mod cycle_create_entrypoint;
 mod cycle_summary;
 mod delegated_prompt_file;
@@ -66,6 +67,9 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     }
     if args.first().is_some_and(|value| value == PROTECTED_CYCLE_ROUTE) {
         return codex_hook_entrypoint::run_protected_cycle(&args[1..]);
+    }
+    if args.first().is_some_and(|value| value == ody_project_system::host_observation_process::READ_COMMAND) {
+        return host_observation_entrypoint::run(&args[1..]);
     }
     if args.first().is_some_and(|value| value == "cycle") {
         return canonical_cycle_entrypoint::run(&args[1..]);
