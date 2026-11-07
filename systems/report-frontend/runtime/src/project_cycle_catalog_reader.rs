@@ -707,11 +707,15 @@ fn stage8_check_matrix(
         ));
     };
     let matrix = if injection.declares_stage8_check_matrix_contract() {
-        Some(
-            ody_application::services::selective_verification::validate_return_with_records(&injection, return_record.source().payload(), &attempt_lineage.iter().map(|r| (*r).clone()).collect::<Vec<_>>()).map_err(
-                |error| integrity(format!("Stage 8 정형 검사 매트릭스를 디코딩할 수 없습니다: {error}")),
-            )?,
-        )
+        match ody_application::services::selective_verification::validate_return_with_records(
+            &injection, return_record.source().payload(),
+            &attempt_lineage.iter().map(|r| (*r).clone()).collect::<Vec<_>>(),
+        ) {
+            Ok(matrix) => Some(matrix),
+            Err(_) if injection.decode_stage8_check_matrix_return(return_record.source().payload()).is_err()
+                && reviewed_stage8_retry(&injection, selected_injection.unwrap(), return_record, attempt_lineage) => None,
+            Err(error) => return Err(integrity(format!("8단계의 타입 지정 검사 매트릭스를 해독할 수 없습니다: {error}"))),
+        }
     } else {
         None
     };
@@ -728,6 +732,36 @@ fn stage8_check_matrix(
         }
     }
     Ok(matrix)
+}
+
+/// A rejected-format return is still evidence. Only its exact reviewed retry may
+/// omit the matrix; a decodable matrix with invalid execution receipts must fail.
+fn reviewed_stage8_retry(
+    injection: &CompleteDelegatedInjection,
+    instruction: &StoredCanonicalSource,
+    returned: &StoredCanonicalSource,
+    lineage: &[&StoredCanonicalSource],
+) -> bool {
+    let Some(judgment) = lineage.iter().rev()
+        .find(|record| matches!(record.action(), Some(PersistedCycleAction::Judgment(_))))
+    else { return false };
+    let Some(PersistedCycleAction::Judgment(action)) = judgment.action() else { return false };
+    let related = returned.source().related_source_record_ids();
+    action.kind() == JudgmentKind::RetryTest
+        && action.next() == NextDecision::RetryCurrent
+        && action.expected_stage() == CanonicalStage::Verification
+        && action.expected_attempt_sequence() == injection.attempt().sequence()
+        && judgment.source().cycle_id() == injection.cycle_id()
+        && judgment.source().stage() == CanonicalStage::Verification
+        && judgment.source().role() == ody_domain::canonical_evidence::CanonicalRole::Orchestra
+        && judgment.order() > returned.order()
+        && judgment.source().related_source_record_ids() == [returned.source().record_id()]
+        && returned.source().cycle_id() == injection.cycle_id()
+        && returned.source().stage() == CanonicalStage::Verification
+        && related.len() == 2
+        && related[0] == instruction.source().record_id()
+        && lineage.iter().any(|record| record.source().record_id() == related[1])
+        && injection.exact_return_matches_delegated_correlation(returned.source().payload())
 }
 
 fn read_frozen_authority_reporter_input(

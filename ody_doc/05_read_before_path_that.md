@@ -367,6 +367,8 @@ cycle/attempt/check의 새 예약 커밋 성공자만 시작한다. 재전달·�
 
 ### 결과 조회·반환·봉인
 
+`project_cycle_catalog_reader::stage8_check_matrix`는 형식을 해독할 수 없는 과거 반환만, 같은 cycle/stage/attempt의 정확한 후속 `RetryTest/RetryCurrent` 판단·반환 참조·correlation·전체 주입/실행 계보가 확인된 때 표 부재로 읽는다. 원문과 판단은 보고에 남기며 검사 결과를 합성하지 않는다. 유효한 FAIL/UNRUN 표는 그대로 보존하고, 채택/미검토 반환 오류와 해독 가능한 표의 실행 영수증 오류는 계속 거절한다. visible 범위에 반환이 없어도 전체 계보 검사를 생략하지 않는다. flat catalog·계층 보고·Stage9 입력은 이 공통 소비를 사용한다.
+
 기존·선택 v1의 `verification result --input-json`은 현재 Stage8 담당·정확한 주입과 엄격한 관측을 검증하고 correlation/basis/직접 채택 출처는 저장 지시에서, 경로/hash는 선언된 일반 파일 바이트에서 조립한다. 미선언·중복·symlink·기존 로그 변조를 거절하며 기존 validator와 최초/후속 FAIL·잔여 UNRUN을 출력 전에 확인한다. 형식 정정은 재실행·새 시도·정식 기록 추가·로그 쓰기 권한이 아니다. v2는 수동 관측으로 영수증을 우회하지 않는다. [입력 계약과 한계](verification-reuse.md#result-assembly)를 따른다.
 
 최초 AgentReturn과 typed DelegatedFollowup Returned를 같은 출처·변경·최신 실패 검사에 연결하고 기존 명시적 후속/중단 관계로 현재 반환을 선택한다. 같은 시도의 후속 반환은 전체 결과가 FAIL이어도 기존 개별 FAIL이나 잔여 UNRUN을 바꾸거나 후속 실행을 계속할 수 없다. 설명·근거만 정정할 수 있다. ReturnProof의 최신 실제 FAIL은 오래된 PASS 채택을 차단하지만 정식 PASS 출처나 현재 채택된 검사표가 아니다. 원래 최종 원문/hash·복구 판단·root 검토는 [05-12](#guard-05-12)를 따른다.
@@ -462,6 +464,10 @@ native reader는 선택한 현재 turn의 `task_complete.error`를 부분 final�
 <a id="guard-05-13"></a>
 
 ## 05-13. 저장 경합은 실행 재시도를 승인하지 않는다
+
+**관리형 검사의 압축 대기:** `verification_entrypoint/compact_wait`는 정확한 압축 gate 오류와 저장 어댑터의 rollback·transaction 종료·원래 source 부재/head 불변 증명이 함께 있는 `ConfirmedNoCommit`만 같은 호출에서 이어간다. Pre/Post 인접 계약을 풀지 않으며 일반 gate·Storage·Unknown에는 적용하지 않는다. 대기는 DB transaction·cycle control lock 밖에서 head 변화와 독립 End 접수만 관측하고, 재개 때 전체 snapshot·설치 신뢰·현재 담당/입력/제한을 다시 검증한다. **가장 최근 Pre 바로 뒤의 실제 Post**를 확인하며, 이번 Pre가 중단으로 해제됐는데 과거 압축의 Matched가 남은 경우는 재개하지 않는다. Post가 최초 대기 조회 전에 도착한 경우에도 같은 검증을 한다. 시간 경과로 완료·실패·새 실행권을 만들지 않는다.
+
+`with_prepared_execution_boundary`는 파일·실행파일 재캡처를 잠금 밖에서 수행하고, 뒤이은 잠금 안에서 압축이 확인되면 해제·대기 후 다시 캡처한다. 실제 spawn 직전 현재 배정·입력 검토·철회·End를 확인하며 새 예약 commit 승자만 한 번 시작한다. Started 저장은 spawn 잠금 밖에서 처리하고 원래 child를 계속 소유한다. Started/Finished/NotStarted는 원래 PID·결과·시각·본문을, 미저장 Reserved/Sealed는 재확인한 현재 입력을 사용한다. 봉인 전 실제 출력 해시도 다시 검사한다. 완료 사실 저장 실패는 기존 로그·예약·미확정 안내로 보존하며 실행을 반복하지 않는다. 이미 봉인된 결과 조회·일반 보호 명령·복구 권한은 이 대기로 확대하지 않는다.
 
 싸이클 제어·진행 보고 guard는 작업 완료 때 명시적으로 unlock해 복제·상속 descriptor가 잠금을 연장하지 않게 하며 살아 있는 guard·새 owner의 배타성을 유지한다. worker에 의도적으로 인계하는 보고 서버 lifecycle lock에는 확대하지 않는다.
 
@@ -595,7 +601,7 @@ PermissionRequest는 호스트 권한 요청 관측이며 승인 UI 표시·결�
 
 `handle_project_response_in_phase`의 관측 경로도 `withdrawal::permission`을 거쳐 저장된 제한을 확인해야 한다. PermissionRequest를 조기 Continue로 빼면 실제 거부가 적용되지 않는다. agent_id 없는 관측은 정식으로 결속된 유일한 담당 turn으로 제한할 수 있지만 실행권을 부여하는 근거는 아니다. 직접 Pre의 도구 분류는 `project-system/codex_hook/withdrawal.rs`가 맡는다. 분류 불명 프로그램·GUI 도구·새 stdin 입력은 철회 효과 가능성 때문에 보류하고 정확한 읽기·허용된 편집·빈 native-session 수신·기존 결과는 원래 권한을 유지한다.
 
-`managed/execution::validate_record_from_prefix`의 새 예약과 `verification_entrypoint::with_execution_boundary`의 실제 spawn 직전은 같은 제한을 소비한다. 시작과 철회 등록은 기존 짧은 cycle-control 잠금으로 직렬화하며 최신 담당·head·입력 검토를 다시 확인한다. 잠금을 프로그램 실행/대기 전체에 유지하지 않는다. 이미 시작된 child와 Started 저장 오류·Finished/실패·출력은 보존하고 재실행으로 복구하지 않는다. 직접 호스트의 이미 허용된 호출이나 실행 중 프로그램 내부 OS 팝업의 소급 취소는 이 gate가 보장하지 않는다. 요청·실제 취소·호스트 적용을 구분한다.
+`managed/execution::validate_record_from_prefix`의 새 예약과 `verification_entrypoint::with_prepared_execution_boundary`의 실제 spawn 직전은 같은 제한을 소비한다. 파일 준비·재캡처와 압축 대기는 잠금 밖에서 수행하고, 시작과 철회 등록은 기존 짧은 cycle-control 잠금으로 직렬화하며 최신 담당·head·입력 검토를 다시 확인한다. 잠금을 프로그램 실행/대기 전체에 유지하지 않는다. 이미 시작된 child와 Started 저장 오류·Finished/실패·출력은 보존하고 재실행으로 복구하지 않는다. 압축 재개 조건은 [05-13](#guard-05-13)도 함께 따른다. 직접 호스트의 이미 허용된 호출이나 실행 중 프로그램 내부 OS 팝업의 소급 취소는 이 gate가 보장하지 않는다. 요청·실제 취소·호스트 적용을 구분한다.
 
 단계 재진입의 `inherited_restrictions`는 실제 제한 원문 참조를 계속 보존한다. 새 시도·일반 단계 진행·새 root만으로 철회를 해제하지 않으며 현재 효과와 관리형 예약/시작이 누적 제한을 같은 기준으로 소비해야 한다. 전환의 범위 판단을 새 권한 허가로 해석하지 않는다.
 
@@ -626,6 +632,8 @@ PermissionRequest는 호스트 권한 요청 관측이며 승인 UI 표시·결�
 유효한 마감 중 새 End도 `transfer_pending`으로 최초 문서 기준과 역방향 `supersedes` 계보를 보존한다. 이미 수정한 02를 새 기준으로 삼거나 이전 질문을 `finish`·종료 후 전달에서 누락하지 않는다. 같은 세션은 최초 종료 trigger와 실제 새 입력을 함께 보존하고 다른 세션은 그 세션의 실제 End를 새 trigger로 사용한다. 정상/오류 마감에서 사용자 종료로 바뀌어도 기준을 유지한다. 옛 End 재전송은 새 owner를 되돌리지 않으며 새 owner/head는 새 검토가 필요하다. 문서 완료는 실제 Stop·History·해제 완료가 아니다.
 
 ### snapshot·문서 완료·미처리 요청 전달
+
+**화면 안내와 본문 전달:** 실제 Stop 및 FinalClose PreTool의 문서 마감 거절은 짧은 현재 상태와 정확한 `project-docs status` 한 명령만 출력한다. 이 안내는 ender 읽기·본문 전달 영수증이 아니다. status는 기존 설치/cycle/session/turn/head 검증 뒤 전체 ender·문서 목록·검토 schema·실제 미처리 요청을 제공하고 stdout write+flush 성공 뒤 전달을 기록한다. 지원되는 UserPrompt 모델 문맥의 최초 본문 전달은 유지한다. 아래의 같은 본문 참조 축소 조건은 이 모델 문맥에 적용하며, 짧은 Stop 안내를 실제 읽기나 문서 완료로 취급하지 않는다. 변경 ender·새 owner/head·압축 뒤에는 명시 status로 현재 본문을 다시 읽고 기존 finish·실제 Stop·History·해제 검사를 통과해야 한다. 숨김 미지원 `suppressOutput`이나 표시용 systemMessage로 Stop reason이 숨겨진다고 가정하지 않는다.
 
 End의 선택 cycle 확인과 records/state·사용자 종료 요약은 같은 검증 snapshot을 소비한다. `project-docs`는 현재 설치 문맥의 기존 receipt·설정·실행파일·cycle 검증을 사용한다. 문서 완료 응답과 실제 Stop은 각각 새 snapshot을 읽으며 raw pending·파일 해시·association·commit/readback·History 검사를 대체하지 않는다.
 

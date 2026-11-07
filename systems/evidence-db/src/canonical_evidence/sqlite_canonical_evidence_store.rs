@@ -483,7 +483,7 @@ impl CanonicalEvidenceStore for SqliteCanonicalEvidenceStore {
                         current_head,
                     )
                     .unwrap_or(false);
-                return Err(if no_commit && error.kind() == CanonicalStoreErrorKind::StaleHead {
+                return Err(if no_commit && (error.kind() == CanonicalStoreErrorKind::StaleHead || error.is_compact_pending()) {
                     error.with_commit_effect(CanonicalCommitEffect::ConfirmedNoCommit)
                 } else {
                     error
@@ -1103,10 +1103,7 @@ fn validate_pending_control_gate(
         && !exact_interruption_judgment
         && incoming != Some(PersistedControlKind::PostCompact)
     {
-        return Err(CanonicalStoreError::new(
-            CanonicalStoreErrorKind::ControlGateClosed,
-            "pending pre-compact checkpoint requires its exact post-compact continuation",
-        ));
+        return Err(CanonicalStoreError::pending_compact());
     }
     if interruption_pending.is_some() && !exact_interruption_judgment {
         return Err(CanonicalStoreError::new(

@@ -27,6 +27,7 @@ use std::{
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
 pub(crate) mod diagnostics;
+mod compact_wait;
 
 // Deterministic input-arrival probes for the finalization boundary. They are
 // absent from production builds and never observe storage by polling.
@@ -210,22 +211,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
             println!("{}", json!({"input_review":review,"result_sealed":false}));
             return Ok(());
         }
-        for receipt in records.iter().filter(|r| execution::is_record(r)).map(execution::decode) {
-            let receipt = receipt?;
-            if receipt.injection_record_id != injection_id {
-                continue;
-            }
-            if let Event::Finished { artifacts, .. } = receipt.event {
-                for artifact in artifacts {
-                    let path = root.join(&artifact.path);
-                    if path.canonicalize()? != path
-                        || Sha256Digest::of_payload(&fs::read(path)?).to_string() != artifact.sha256
-                    {
-                        return Err("실제 실행 출력이 바뀌었습니다; 원래 영수증을 보존하고 불일치를 조사하세요".into());
-                    }
-                }
-            }
-        }
+        validate_finished_artifacts(root, records, injection_id)?;
         let after = verification_inputs::capture(project, &definition)?;
         managed::matches_snapshot(&injection, &after)?;
         if execution::status(records, &execution::run_id(&injection, execution::RESULT_CHECK))?
@@ -235,10 +221,8 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
             let writer = CanonicalEvidenceService::new(
                 CanonicalEvidenceStoreFactory::new().open_existing(&database)?,
             );
-            let seal = execution::append_checked(
-                &writer,
-                records,
-                snapshot.state(),
+            let seal = compact_wait::append(
+                root, project, &database, &writer, &snapshot,
                 owner,
                 binding,
                 execution::RESULT_CHECK,
@@ -342,10 +326,8 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         CanonicalEvidenceStoreFactory::new().open_existing(&database)?,
     );
     ProjectCodexHookManager::new(root)?.require_no_user_stop_request(cycle)?;
-    let claim = execution::append_checked(
-        &writer,
-        records,
-        snapshot.state(),
+    let claim = compact_wait::append(
+        root, project, &database, &writer, &snapshot,
         owner,
         binding,
         check_id,
@@ -374,53 +356,55 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         }
     }
     // Retry a fact append only against a freshly verified canonical head; never retry spawn.
-    let record = |event: Event| -> Result<()> {
-        let captured = timestamp()?;
+    let record = |event: Event, captured: &str| -> Result<()> {
         let fresh = CanonicalEvidenceStoreFactory::new().load_snapshot(&database, cycle)?;
-        execution::append_checked(
-                &writer,
-                fresh.records(),
-                fresh.state(),
+        compact_wait::append(
+                root, project, &database, &writer, &fresh,
                 owner,
                 binding,
                 check_id,
                 event,
-                &captured,
+                captured,
             )?;
         Ok(())
     };
     let paths = execution::output_names(check_id).map(|name| {
         format!(".xavi/validation/{cycle}/stage8-attempt{}/{name}", injection.attempt().sequence())
     });
-    let spawn = || -> Result<(std::process::Child, Option<Box<dyn Error + Send + Sync>>)> {
+    let spawn = || -> Result<(std::process::Child, String)> {
         for path in &runtime {
             directory(root, Path::new(path))?;
         }
         let stdout = output(root, &paths[0])?;
         let stderr = output(root, &paths[1])?;
-        // Narrow the capture-to-spawn window after output preparation. The whole manifest
-        // is still checked on completion; no filesystem snapshot is an OS write lock.
-        let captured = verification_inputs::capture_resolved(project, &definition)?;
-        managed::matches_snapshot(&injection, &captured.snapshot)?;
-        let executable = captured.executables.get(check_id).ok_or("캡처된 실행파일이 없습니다")?;
-        let mut process = verification_inputs::process_command(project, &command, executable)
-            .map_err(|error| format!("검증 검사 {check_id:?} command.cwd {:?}: {error}", command.cwd))?;
-        process.stdin(Stdio::null()).stdout(Stdio::from(stdout)).stderr(Stdio::from(stderr));
-        with_execution_boundary(root, &database, cycle, &injection, binding.source().record_id(), || {
+        with_prepared_execution_boundary(root, &database, cycle, &injection, binding.source().record_id(), || {
+            // Resolve files/executable after any compact wait, immediately before spawn.
+            // Hashing stays outside the control lock. A capture is not an OS write lock.
+            let captured = verification_inputs::capture_resolved(project, &definition)?;
+            managed::matches_snapshot(&injection, &captured.snapshot)?;
+            Ok(captured)
+        }, |captured| {
+            let executable = captured.executables.get(check_id).ok_or("캡처된 실행 파일이 없습니다")?;
+            let mut process = verification_inputs::process_command(project, &command, executable)
+                .map_err(|error| format!("검증 항목 {check_id:?} command.cwd {:?}: {error}", command.cwd))?;
+            process.stdin(Stdio::null()).stdout(Stdio::from(stdout)).stderr(Stdio::from(stderr));
+            // Time capture can fail before spawn; never discard a live child on a clock error.
+            let captured = timestamp()?;
             let child = process.spawn()?;
-            let start_error = record(Event::Started { pid: child.id() }).err();
-            // Preserve the actual child even if its Started receipt could not be stored.
-            Ok((child, start_error))
+            Ok((child, captured))
         })
     };
-    let (mut child, start_error) = match spawn() {
+    let (mut child, started_at) = match spawn() {
         Ok(started) => started,
         Err(e) => {
-            record(Event::NotStarted { error: e.to_string() })?;
+            record(Event::NotStarted { error: e.to_string() }, &timestamp()?)?;
             return Err(e);
         }
     };
     let pid = child.id();
+    // Recording may wait for compact completion. Keep the child, but release the
+    // spawn/control lock first so End and other protected control work can run.
+    let start_error = record(Event::Started { pid }, &started_at).err();
     // Even if the Started append loses a race, this is still the one known child.
     // A failed wait remains unresolved; PID absence must never manufacture completion.
     let outcome = child.wait()?;
@@ -443,11 +427,11 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         after: after.ok(),
         artifacts,
         error,
-    }) {
+    }, &timestamp()?) {
         eprintln!(
             "{}",
             json!({"run_id":id,"pid":pid,"exit_code":outcome.code(),
-            "completion_commit":"unconfirmed","instruction":"기존 실행을 조회하세요; 다시 시작하지 마세요"})
+            "completion_commit":"unconfirmed","instruction":"기존 실행을 조회하세요. 다시 시작하지 마세요"})
         );
         return Err(error);
     }
@@ -460,33 +444,63 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// Shares the short control lock with withdrawal registration, never with child execution/wait.
-/// The closure may start once and must retain a real child even if recording its start fails.
-pub(crate) fn with_execution_boundary<T>(
+
+fn with_prepared_execution_boundary<P, T>(
     root: &Path,
     database: &Path,
     cycle: &str,
     injection: &ody_domain::canonical_delegation::CompleteDelegatedInjection,
     binding_id: &str,
-    start: impl FnOnce() -> Result<T>,
+    mut prepare: impl FnMut() -> Result<P>,
+    start: impl FnOnce(P) -> Result<T>,
 ) -> Result<T> {
     let store = ody_project_system::codex_hook::BashAdmissionStore::new(root, cycle)?;
-    let _lock = store.try_cycle_control_lock()?;
-    let latest = CanonicalEvidenceStoreFactory.load_snapshot(database, cycle)?;
+    let (_lock, latest, prepared) = loop {
+        let prepared = prepare()?;
+        let lock = store.try_cycle_control_lock()?;
+        let latest = CanonicalEvidenceStoreFactory.load_snapshot(database, cycle)?;
+        if compact_wait::pending(&latest)? {
+            drop(lock);
+            compact_wait::wait(root, database, cycle, latest)?;
+            continue;
+        }
+        break (lock, latest, prepared);
+    };
     let encoded = injection.encode();
     let owner = latest.records().iter().find(|r| {
         r.source().kind() == CanonicalSourceKind::InjectionBundle && r.source().payload() == encoded
     }).ok_or("예약된 지시가 없습니다")?;
     let binding = DelegatedLifecycleService::executing_code_binding(latest.records(), owner.source().record_id())?;
     if binding.source().record_id() != binding_id {
-        return Err("시작 전에 예약된 실행 연결이 변경되었습니다".into());
+        return Err("시작 전에 예약된 실행 바인딩이 변경되었습니다".into());
     }
     ody_application::services::delegated_restriction_service::active(latest.records(), injection)?.deny_program_start()?;
     if managed::is_managed(injection.stage_work_input()) {
         managed::input_review::require_unchanged(injection, latest.records())?;
     }
     ProjectCodexHookManager::new(root)?.require_no_user_stop_request(cycle)?;
-    start()
+    start(prepared)
+}
+
+fn validate_finished_artifacts(
+    root: &Path,
+    records: &[ody_application::ports::canonical_evidence_store::StoredCanonicalSource],
+    injection_id: &str,
+) -> Result<()> {
+    for receipt in records.iter().filter(|r| execution::is_record(r)).map(execution::decode) {
+        let receipt = receipt?;
+        if receipt.injection_record_id != injection_id { continue; }
+        if let Event::Finished { artifacts, .. } = receipt.event {
+            for artifact in artifacts {
+                let path = root.join(&artifact.path);
+                if path.canonicalize()? != path
+                    || Sha256Digest::of_payload(&fs::read(path)?).to_string() != artifact.sha256 {
+                    return Err("실제 실행 출력이 변경되었습니다. 원래 실행 확인 기록을 보존하고 불일치를 확인하세요".into());
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Evidence assembly only reads exact declared files; symlink components are not evidence.

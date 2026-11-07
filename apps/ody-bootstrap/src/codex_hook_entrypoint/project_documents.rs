@@ -622,7 +622,36 @@ fn closeout_context(root: &RootContext<'_>, pending: &Value) -> EntryResult<Stri
     closeout_context_with_body(root, pending, false)
 }
 
-fn closeout_context_with_body(
+/// Stop reasons and PreTool denials are visible in the host UI. The full model
+/// instructions remain available through the authenticated status command.
+fn closeout_visible_context(root: &RootContext<'_>, pending: &Value) -> EntryResult<String> {
+    let state = if completed(root, pending)? {
+        "문서 검토 완료 · 실제 종료 확정 대기"
+    } else if entry(root, "ender.md").is_err() {
+        "project/doc/ender.md를 읽을 수 없어 복구 필요"
+    } else {
+        "프로젝트 종료 문서 검토 필요"
+    };
+    let kind = match pending["kind"].as_str() {
+        Some("user") => "사용자 종료 요청",
+        Some("failed") => "운영 오류 종료",
+        _ => "정상 마감",
+    };
+    Ok(format!(
+        "작업싸이클 미종료. {kind}: {state}.\n다음 명령으로 전체 마감 지침을 읽고 문서 검토를 이어가세요. 새 제품 작업은 시작하지 않습니다.\n{}",
+        closeout_command(root, pending, "status")?,
+    ))
+}
+
+fn closeout_context_for_input(root: &RootContext<'_>, pending: &Value, input: &CodexHookInput) -> EntryResult<String> {
+    if input.stop().is_some() || input.bash_pre_tool().is_some() {
+        closeout_visible_context(root, pending)
+    } else {
+        closeout_context(root, pending)
+    }
+}
+
+pub(super) fn closeout_context_with_body(
     root: &RootContext<'_>,
     pending: &Value,
     force_body: bool,
@@ -646,7 +675,7 @@ fn closeout_context_with_body(
     };
     let read_id = format!(
         "{}-ender-{}",
-        pending["id"].as_str().ok_or("마감 id가 없습니다")?,
+        pending["id"].as_str().ok_or("마감 ID가 없습니다")?,
         digest(ender.as_bytes())
     );
     record_event(
@@ -656,7 +685,7 @@ fn closeout_context_with_body(
         "session":pending["session"], "turn":pending["turn"], "ender":ender}),
     )?;
     let delivery = context_delivery::ender_delivery(root, pending, &ender)?;
-    if !force_body && read_event(root, &format!("{}-delivered", delivery["id"].as_str().ok_or("문맥 id가 없습니다")?))?.is_some() {
+    if !force_body && read_event(root, &format!("{}-delivered", delivery["id"].as_str().ok_or("문맥 ID가 없습니다")?))?.is_some() {
         let request_context = requests::review_context(root, pending, false)?;
         return Ok(format!(
             "작업싸이클 미종료. 같은 session/head/현재 ender 본문은 이미 출력됐습니다. 기존 본문을 재사용하되 기억이 없거나 압축 뒤 필요하면 status로 다시 읽으세요. FinalClose는 아직 확정하지 않았습니다.\n본문 참조: {}\n종료 사유: {}\n현재 검토 상태: {review_state}\n{request_context}\n본문 재읽기:\n{status}\n문서 검토 완료 또는 기존 완료 재전달:\n{command} --input-json '<기존 문서별 검토 JSON과 requests 판정>'",
@@ -715,7 +744,7 @@ pub(super) fn prepare(
             && previous["turn"] == turn;
         if already_received && !same_owner {
             // Replaying an old End must not recover the old turn's document authority.
-            return Ok(Some(closeout_context(root, previous)?));
+            return Ok(Some(closeout_context_for_input(root, previous, input)?));
         }
         if !already_received || previous["kind"] != "user" {
             let prompt = input.user_prompt().ok_or("마감 인계에는 실제 사용자 종료 입력이 필요합니다")?;
@@ -734,7 +763,7 @@ pub(super) fn prepare(
                 continued["trigger"] = json!(std::str::from_utf8(input.raw())?);
             }
             let continued = transfer_pending(root, records, continued, input)?;
-            return Ok(Some(closeout_context(root, &continued)?));
+            return Ok(Some(closeout_context_for_input(root, &continued, input)?));
         }
     }
     if let Some(previous) = &previous
@@ -742,14 +771,14 @@ pub(super) fn prepare(
         && previous["kind"] == "user"
         && kind != "user"
     {
-        return Ok(Some(closeout_context(root, previous)?));
+        return Ok(Some(closeout_context_for_input(root, previous, input)?));
     }
     let stored = read_pending(root, records, input.runtime_session_id(), turn)?;
     let stored = match stored {
         Some(stored) if stored["kind"] != kind => {
             if stored["kind"] == "user" || (stored["kind"] == "failed" && kind == "normal") {
                 // A normal attempt cannot erase an already authorized termination.
-                return Ok(Some(closeout_context(root, &stored)?));
+                return Ok(Some(closeout_context_for_input(root, &stored, input)?));
             }
             None // A new error or actual user end supersedes normal preparation.
         }
@@ -799,7 +828,7 @@ pub(super) fn prepare(
     if completed(root, &pending)? && kind != "user" {
         return Ok(None);
     }
-    Ok(Some(closeout_context(root, &pending)?))
+    Ok(Some(closeout_context_for_input(root, &pending, input)?))
 }
 
 pub(super) fn finish(root: &RootContext<'_>, pending: &Value, review: Value) -> EntryResult<Value> {
@@ -1059,7 +1088,7 @@ pub(super) fn resume_stop(
     let Some(pending) = pending(root, snapshot.records(), input)? else { return Ok(None) };
     if !completed(root, &pending)? {
         return Ok(Some(terminal::StopBoundaryOutcome::new(
-            CodexHookResponse::Block { reason: closeout_context(root, &pending)? },
+            CodexHookResponse::Block { reason: closeout_visible_context(root, &pending)? },
             None,
         )));
     }

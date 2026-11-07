@@ -1882,14 +1882,31 @@ pub struct CanonicalStoreError {
     kind: CanonicalStoreErrorKind,
     detail: String,
     commit_effect: CanonicalCommitEffect,
+    compact_pending: bool,
 }
 
 impl CanonicalStoreError {
     /// Creates an adapter failure without exposing adapter-specific error types in the port.
     #[must_use]
     pub fn new(kind: CanonicalStoreErrorKind, detail: impl Into<String>) -> Self {
-        Self { kind, detail: detail.into(), commit_effect: CanonicalCommitEffect::Unknown }
+        Self { kind, detail: detail.into(), commit_effect: CanonicalCommitEffect::Unknown, compact_pending: false }
     }
+
+    /// Identifies the exact compact gate without making its diagnostic text a retry protocol.
+    /// This is transient adapter evidence, never a persisted control or execution grant.
+    #[must_use]
+    pub fn pending_compact() -> Self {
+        Self {
+            kind: CanonicalStoreErrorKind::ControlGateClosed,
+            detail: "pending pre-compact checkpoint requires its exact post-compact continuation".into(),
+            commit_effect: CanonicalCommitEffect::Unknown,
+            compact_pending: true,
+        }
+    }
+
+    /// True only for a producer-identified compact gate, not other closed gates.
+    #[must_use]
+    pub const fn is_compact_pending(&self) -> bool { self.compact_pending }
 
     /// Adds adapter-proven transaction evidence to an otherwise unchanged failure.
     #[must_use]

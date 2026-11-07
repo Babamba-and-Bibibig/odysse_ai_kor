@@ -27,6 +27,13 @@ pub enum AppendError {
 }
 
 impl AppendError {
+    /// Compact waiting is allowed only with adapter-proven absence of this append.
+    /// The caller must wait outside locks and validate the same event against a new snapshot.
+    pub fn confirmed_compact_pending(&self) -> bool {
+        matches!(self, Self::Evidence(crate::services::canonical_evidence_service::CanonicalEvidenceServiceError::Store(e))
+            if e.is_compact_pending() && e.commit_effect() == CanonicalCommitEffect::ConfirmedNoCommit)
+    }
+
     /// Only this combination can refresh a failed claim without guessing its effect.
     pub fn confirmed_head_conflict(&self) -> bool {
         matches!(self, Self::Evidence(crate::services::canonical_evidence_service::CanonicalEvidenceServiceError::Store(e))
