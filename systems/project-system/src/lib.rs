@@ -15,3 +15,5 @@ pub mod code_snapshot;
 pub mod execution_tools;
 /// Deterministic inputs for the managed Stage 8 contract.
 pub mod verification_inputs;
+/// Stable, read-only file and archive member access for verified execution evidence.
+pub mod verification_evidence;

@@ -52,6 +52,7 @@ pub(super) fn pre(
     if !input.is_pre_tool_use() && input.event_name() != "PermissionRequest" {
         return Ok(None);
     }
+    if super::verification_reads::allowed(input, snapshot, root)? { return Ok(None); }
     if !snapshot.records().iter().any(restriction::is_record) {
         return Ok(None);
     }

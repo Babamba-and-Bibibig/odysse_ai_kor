@@ -200,7 +200,7 @@ pub(crate) fn json_string(value: &str) -> String {
 
 fn print_help() {
     println!(
-        "ody 명령:\n\
+        "ody 명령어:\n\
          \n  project connect --repo-root <BootstrapRoot> --project-name <exact-safe-name>\
          \n  report start --repo-root <BootstrapRoot> [--port <n>]\
          \n  report status|stop --repo-root <BootstrapRoot>\
@@ -210,6 +210,7 @@ fn print_help() {
          \n  verification prepare --repo-root <BootstrapRoot> --input-json <fresh-v2-request>\
          \n  verification run --repo-root <BootstrapRoot> --injection-record-id <id> --check-id <id>\
          \n  verification status --repo-root <BootstrapRoot> --run-id <id>\
+         \n  verification read-evidence --repo-root <BootstrapRoot> --run-id <id> --path <exact-file> [--member <tar-member> --offset <bytes> --max-bytes <reply-budget> --sha256 <previous-page-hash>]\
          \n  delegation restriction --repo-root <BootstrapRoot> [--injection-record-id <id> --root-record-id <id> --input-json <explicit-user-withdrawal>]\
          \n  verification result --repo-root <BootstrapRoot> --injection-record-id <id> --scope <observed-coverage> --limitations <limits>\
          \n  code-evidence capture|seal --repo-root <BootstrapRoot> --injection-record-id <id> --input-json <paths-or-meanings>\
@@ -228,7 +229,7 @@ fn print_help() {
          \n  cycle prompt --db <path> --cycle-id <id> --snapshot-head-order <n>\
          \n    --snapshot-head-hash <64hex> --dispatch-id <id> --injection-record-id <id>\
          \n    --prompt-sha256 <64hex> --prompt-byte-length <n> [--repo-root <BootstrapRoot>] [--format reference|fields]\
-         \n    fields는 검증된 프롬프트 필드를 JSON으로 출력합니다. 기본값은 --repo-root가 있으면 파일 참조를, 없으면 정확한 바이트를 출력합니다.\
+         \n    fields는 검증된 프롬프트 필드를 JSON으로 출력합니다. 기본 출력은 --repo-root가 있으면 파일 참조이며, 없으면 정확한 바이트입니다.\
          \n  assist page|select|delegation|commands|verification|definition|diagnostic|case-append (--input-json <observed-data> | --input-stdin true) --max-bytes <total-output-budget> [--offset <UTF-8-byte-offset> --sha256 <original-hash>]\
          \n  output read --repo-root <BootstrapRoot> --id <supplied-reference> --max-bytes <total-output-budget> [--offset <UTF-8-byte-offset> --sha256 <original-hash>]\
          \n  trace list --cycle-id <id> [--db <path>]\

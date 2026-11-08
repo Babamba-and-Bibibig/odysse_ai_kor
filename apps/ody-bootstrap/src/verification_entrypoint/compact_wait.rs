@@ -6,8 +6,8 @@ use ody_domain::canonical_control::CompactContinuity;
 
 
 
-fn capture_current(project: &Path, definition: &managed::Definition) -> Result<managed::Snapshot> {
-    Ok(verification_inputs::capture(project, definition)?)
+fn capture_current(project: &Path, injection: &ody_domain::canonical_delegation::CompleteDelegatedInjection) -> Result<managed::Snapshot> {
+    Ok(verification_inputs::capture_for_injection(project, injection)?.snapshot)
 }
 
 fn continuity(snapshot: &CanonicalCycleSnapshot) -> Result<CompactContinuity> {
@@ -106,8 +106,7 @@ pub(super) fn append(
             // Actual observations retain their original bytes/time. A reservation
             // or seal that never committed must observe current files again.
             if matches!(event, Event::Reserved { .. } | Event::Sealed { .. }) {
-                let definition = managed::definition(&injection)?.ok_or("관리형 정의가 없습니다")?;
-                let current = capture_current(project, &definition)?;
+                let current = capture_current(project, &injection)?;
                 managed::matches_snapshot(&injection, &current)?;
                 if matches!(event, Event::Sealed { .. }) {
                     validate_finished_artifacts(root, fresh.records(), owner.source().record_id())?;

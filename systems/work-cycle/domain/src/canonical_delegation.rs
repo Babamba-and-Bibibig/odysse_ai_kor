@@ -87,6 +87,13 @@ Then emit one xavi.stage8-report-evidence.v1 JSON object with scope, limitations
 Add verification:{\"schema\":\"ody.stage8-execution.v1\",\"frozen_before\":<actual whole-attempt input identities>,\"frozen_after\":<actual whole-attempt input identities>,\"executed\":[<check IDs in actual execution order>]}.
 Read the bound current work plan. Verify the entire frozen source/envelope/binary before and after execution; never weaken the whole-input guard. Validate adoptions before new execution and preserve their separate source. Run only execution_order, stopping new execution at the first required FAIL; all remaining new checks stay UNRUN. An available existing binary is not a new release build. Preparation does not run format/regression/release. Do not copy old status files or claim an adopted result ran in this attempt. Preserve original FAILs in their original returns. Record each retained artifact's declared path and actual SHA-256; empty artifacts are allowed.";
 
+/// Explicit success prerequisites; historical declarations above remain byte-identical.
+pub const STAGE8_INDEPENDENT_CHECK_MATRIX_OUTPUT_CONTRACT: &str = "ODY_STAGE8_INDEPENDENT_CHECK_MATRIX_CONTRACT_V1
+After the required correlation line, emit XAVI_STAGE8_CHECK_MATRIX_V1, one CHECK<TAB>id<TAB>PASS|FAIL|UNRUN row for EVERY required check, and XAVI_STAGE8_CHECK_MATRIX_END_V1, each separated by LF.
+Then emit one xavi.stage8-report-evidence.v1 JSON object with scope, limitations, checks and artifacts as in the existing report contract. Each check has id, name, method, actual_result and basis. For an adopted PASS, basis is {\"kind\":\"adopted\",\"source\":<the exact direct original source reference in the plan>}; for a newly executed check {\"kind\":\"executed\"}; otherwise {\"kind\":\"unrun\"}.
+Add verification:{\"schema\":\"ody.stage8-execution.v1\",\"frozen_before\":<actual whole-attempt input identities>,\"frozen_after\":<actual whole-attempt input identities>,\"executed\":[<check IDs in actual execution order>]}.
+Read the bound current work plan. Verify the entire frozen source/envelope/binary before and after execution; never weaken the whole-input guard. Validate adoptions before new execution and preserve their separate source. Definition version 3 separates execution_order from requires_success. Use the official runner in declared order: after a confirmed failure with unchanged whole/check inputs continue independent selected checks; only unmet successful predecessors, excluded/undetermined inputs or adapter-observed unavailability make their dependents UNRUN. A historical PASS becomes adopted PASS only when current prerequisites succeed; otherwise retain its original source and report current UNRUN. Never skip a runnable selected check or seal merely to inspect progress. Unresolved execution or changed common inputs still stops new execution; actual withdrawal or reviewed changed input may end work without forcing remaining checks. Preserve each original FAIL and all observation errors. An available existing binary is not a new release build. Preparation does not run format/regression/release. Do not copy old status files or claim an adopted result ran in this attempt. Preserve original FAILs in their original returns. Record each retained artifact's declared path and actual SHA-256; empty artifacts are allowed.";
+
 /// Exact future Stage 5/7 JSON output contract for typed code-change metadata.
 pub const LEGACY_STAGE_CODE_CHANGE_SET_OUTPUT_CONTRACT: &str = "XAVI_STAGE_CODE_CHANGE_SET_CONTRACT_V1
 LINE_ENDING\tLF
@@ -1456,13 +1463,22 @@ impl CompleteDelegatedInjection {
     pub fn declares_selective_verification_contract(&self) -> bool {
         self.attempt.stage() == CanonicalStage::Verification
             && (self.declares_exact_correlated_output(STAGE8_SELECTIVE_CHECK_MATRIX_OUTPUT_CONTRACT)
+                || self.declares_exact_correlated_output(STAGE8_INDEPENDENT_CHECK_MATRIX_OUTPUT_CONTRACT)
                 || self.declares_revised_verification_contract())
     }
 
     /// Selects the new decoder from the immutable instruction, never from returned bytes.
     pub fn declares_revised_verification_contract(&self) -> bool {
         self.attempt.stage() == CanonicalStage::Verification
-            && self.declares_exact_correlated_output(revised_matrix::OUTPUT_CONTRACT)
+            && (self.declares_exact_correlated_output(revised_matrix::OUTPUT_CONTRACT)
+                || self.declares_exact_correlated_output(revised_matrix::INDEPENDENT_OUTPUT_CONTRACT))
+    }
+
+    /// Selects success-prerequisite policy from saved instructions, never returned JSON.
+    pub fn declares_independent_verification_contract(&self) -> bool {
+        self.attempt.stage() == CanonicalStage::Verification
+            && (self.declares_exact_correlated_output(STAGE8_INDEPENDENT_CHECK_MATRIX_OUTPUT_CONTRACT)
+                || self.declares_exact_correlated_output(revised_matrix::INDEPENDENT_OUTPUT_CONTRACT))
     }
 
     /// Returns whether this Stage 5/7 injection declares the exact code-change-set contract.

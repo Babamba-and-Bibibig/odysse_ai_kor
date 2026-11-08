@@ -11,6 +11,12 @@ After the exact correlation line, emit XAVI_STAGE8_CHECK_MATRIX_V2 and one xavi.
 Use the official verification result producer. Required keys: schema, definition_revision, rows, coverage, scope, limitations, checks, artifacts, verification.
 Every required check has a row with check_id, state PASS|FAIL|UNRUN and basis executed|adopted|unrun. coverage retains required, active and explicit user exclusions. Whole excluded checks remain UNRUN. Subcheck exclusions never become individual PASS evidence. RequiredSetSatisfied describes only the active requirements; preserve all exclusions and earlier FAIL/UNRUN.";
 
+/// Revised coverage with explicit success prerequisites; the historical wire format is unchanged.
+pub const INDEPENDENT_OUTPUT_CONTRACT: &str = "ODY_STAGE8_INDEPENDENT_CHECK_MATRIX_CONTRACT_V2
+After the exact correlation line, emit XAVI_STAGE8_CHECK_MATRIX_V2 and one xavi.stage8-check-matrix.v2 JSON object.
+Use the official verification result producer. Required keys: schema, definition_revision, rows, coverage, scope, limitations, checks, artifacts, verification.
+Every required check has a row with check_id, state PASS|FAIL|UNRUN and basis executed|adopted|unrun. coverage retains required, active and explicit user exclusions. Whole excluded checks remain UNRUN. Subcheck exclusions never become individual PASS evidence. RequiredSetSatisfied describes only the active requirements; preserve all exclusions and earlier FAIL/UNRUN. Definition version 3 separates execution_order from requires_success. Confirmed failure blocks only declared successful dependents; run independent selected checks in order with unchanged frozen/ready inputs. Adapter preparation failures remain UNRUN. Adopt a historical PASS only after current success prerequisites are satisfied; otherwise preserve that original PASS and report current UNRUN. Do not seal while selected independent checks remain runnable, except on actual recorded withdrawal or reviewed changed input. Unresolved execution and changed common inputs still block new execution. Preserve immutable FAIL/UNRUN and use stored instruction declarations to select this policy.";
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Matrix {

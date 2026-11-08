@@ -189,6 +189,8 @@ fn validate_change(
     request: &Request,
 ) -> Result<()> {
     validate_definition(&request.definition)?;
+    require(request.definition.version >= previous.version,
+        "a reviewed revision cannot downgrade the definition policy")?;
     require(
         nonblank(&request.scope_reason),
         "revision requires an explicit unchanged-scope review",
@@ -196,6 +198,7 @@ fn validate_change(
     let active = request.definition.checks.iter().map(|c| c.id.as_str()).collect::<BTreeSet<_>>();
     let original = required.iter().map(|c| c.id.as_str()).collect::<BTreeSet<_>>();
     let inventory = original.union(&active).copied().collect::<BTreeSet<_>>();
+    prerequisites::validate_graph(&request.definition,inventory.iter().copied())?;
     require(
         request.changes.len() == inventory.len()
             && request.changes.iter().map(|c| c.check_id.as_str()).collect::<BTreeSet<_>>()
@@ -363,10 +366,22 @@ pub(in crate::services::selective_verification) fn validate_continuity(
     for row in rows.iter().filter(|r| r.order().get() > after && stage_transition::is_record(r)) {
         if let Some(revision) = &context.transition(row)?.verification_revision {
             require(
-                revision.definition.checks.iter().find(|c| c.id == check.id) == Some(before),
+                revision.definition.checks.iter().find(|c| c.id == check.id).is_some_and(|current|
+                    equivalent_in_revision(before,current,managed.definition.version,revision.definition.version)),
                 "intervening definition change or exclusion invalidates old PASS, including A-B-A",
             )?;
         }
     }
     Ok(())
+}
+
+fn equivalent_in_revision(before: &CheckDefinition, current: &CheckDefinition, old_version: u32, new_version: u32) -> bool {
+    if before == current { return true }
+    if old_version < 3 && new_version == 3 && before.requires_success.is_none()
+        && current.requires_success.as_ref().is_some_and(Vec::is_empty) {
+        let mut normalized = current.clone();
+        normalized.requires_success = None;
+        return &normalized == before;
+    }
+    false
 }

@@ -326,6 +326,7 @@ fn validate_record_with_binding<'a>(
                     "cannot seal unresolved execution",
                 )?;
             }
+            prerequisites::allow_seal(&work, &injection, context)?;
         }
         Event::Reserved { before } => {
             require(
@@ -563,6 +564,15 @@ fn validate_matrix_in_context(
         return Err("invalid final observation".into());
     };
     matches_snapshot_in_context(injection, after, context)?;
+    if prerequisites::enabled(&work) {
+        let seal_id = format!("{}:sealed",run_id(injection,RESULT_CHECK));
+        let position = records.iter().position(|r| r.source().record_id() == seal_id).ok_or("seal record absent")?;
+        let prefix = ValidationContext::new(&records[..position]);
+        prerequisites::allow_seal(&work,injection,&prefix)?;
+        require(!records[position+1..].iter().filter(|r| is_record(r)).any(|r|
+            context.receipt(r).is_ok_and(|receipt| receipt.run_id == run_id(injection,&receipt.check_id))),
+            "verification receipts appeared after final sealing")?;
+    }
     let detail: Value =
         serde_json::from_slice(matrix.detailed_raw_evidence()).map_err(|e| e.to_string())?;
     if let Some((reference, revision)) = revision::resolve(&work, records)? {
@@ -641,6 +651,16 @@ fn validate_matrix_in_context(
                 receipt.event.terminal(),
                 "execution is unresolved; inspect the existing run instead of returning or rerunning",
             )?;
+        }
+    }
+    if prerequisites::enabled(&work) {
+        let states = prerequisites::states(&work,Some(injection),context)?;
+        for check in &work.checks {
+            if matches!(check.action,Action::Adopt { .. }) {
+                let row = matrix.rows().iter().find(|r| r.check_id() == check.id).ok_or("adoption row absent")?;
+                require(row.state() == if states[&check.id] == prerequisites::State::Pass { Stage8CheckState::Pass } else { Stage8CheckState::Unrun },
+                    "adoption state differs from current success prerequisites")?;
+            }
         }
     }
     require(actual == declared.executed, "claimed execution list differs from program receipts")

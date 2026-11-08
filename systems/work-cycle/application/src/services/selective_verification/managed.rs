@@ -6,12 +6,16 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// State-neutral, immutable per-check execution facts in the existing canonical stream.
 pub mod execution;
+/// Read-only provenance of completed verification outputs.
+pub mod evidence;
 /// Explicit root judgments about inputs received during the current assignment.
 pub mod input_review;
 /// Read-only preparation diagnostics over the caller's verified snapshot.
 pub mod diagnostics;
 /// Atomic, approval-preserving definition revisions and explicit exclusions.
 pub mod revision;
+/// Definition-v3 success prerequisites, shared by start, sealing, results and replay.
+pub mod prerequisites;
 
 
 
@@ -76,7 +80,7 @@ pub struct Command {
     pub cwd: String,
     /// Explicit environment; no ambient environment is inherited by the command.
     pub environment: BTreeMap<String, String>,
-    /// Definition v2 only: whole argv slots resolved from the canonical attempt, never text substitution.
+    /// Definition v2 and v3: whole argv slots resolved from the canonical attempt, never text substitution.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub argument_bindings: BTreeMap<usize, AttemptArgument>,
 }
@@ -148,13 +152,16 @@ pub struct CheckDefinition {
     pub command: Command,
     /// External-state-dependent checks must execute in the current attempt.
     pub environment_sensitive: bool,
+    /// Definition v3: explicit successful predecessors, distinct from byte dependencies/order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requires_success: Option<Vec<String>>,
 }
 
 /// Complete required definitions. Changing bytes does not require changing this declaration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Definition {
-    /// Version one uses literal argv; version two also supports typed attempt argv bindings.
+    /// Version one uses literal argv; v2 adds typed attempt argv bindings; v3 adds success prerequisites.
     pub version: u32,
     /// Whole-attempt source, envelope and binary input definitions.
     pub frozen: BTreeMap<String, Vec<Dependency>>,
@@ -170,6 +177,21 @@ pub struct Snapshot {
     pub frozen: Vec<Input>,
     /// Per-check dependencies, command and executable digests.
     pub checks: BTreeMap<String, Vec<Input>>,
+    /// Adapter-observed local preparation failures; absent in historical definitions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable_checks: Option<BTreeMap<String, UnavailableCheck>>,
+}
+
+/// Actual adapter failure, never a caller exclusion or a fabricated execution FAIL.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UnavailableCheck {
+    /// Exact definition field whose local observation failed.
+    pub field: String,
+    /// Original dependency or command target.
+    pub target: String,
+    /// Preserved adapter error.
+    pub error: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -253,7 +275,7 @@ pub fn capture_request(text: &str, snapshot: Snapshot) -> Result<String> {
             Check {
                 id: definition.id.clone(),
                 acceptance: definition.acceptance.clone(),
-                inputs: snapshot.checks[&definition.id].clone(),
+                inputs: snapshot.checks.get(&definition.id).cloned().unwrap_or_default(),
                 environment_sensitive: definition.environment_sensitive,
                 action: selection.action.clone(),
                 reason: selection.reason.clone(),
@@ -306,7 +328,7 @@ fn validate_request_version(text: &str, request: &Request) -> Result<()> {
 /// Validates declarations without inferring semantic dependencies from code.
 pub fn validate_definition(definition: &Definition) -> Result<()> {
     require(
-        matches!(definition.version, 1 | 2) && !definition.checks.is_empty(),
+        matches!(definition.version, 1 | 2 | 3) && !definition.checks.is_empty(),
         "invalid verification definition",
     )?;
     require(
@@ -365,8 +387,8 @@ pub fn validate_definition(definition: &Definition) -> Result<()> {
     for check in &definition.checks {
         let mut validate = || -> Result<()> {
             require(
-                definition.version == 2 || check.command.argument_bindings.is_empty(),
-                "attempt argv bindings require definition version 2",
+                definition.version >= 2 || check.command.argument_bindings.is_empty(),
+                "attempt argv bindings require definition version 2 or 3",
             )?;
             for (&position, binding) in &check.command.argument_bindings {
                 require(
@@ -392,6 +414,13 @@ pub fn validate_definition(definition: &Definition) -> Result<()> {
                 "invalid required check ID or acceptance",
             )?;
             validate_dependencies(&check.dependencies)?;
+            require((definition.version == 3) == check.requires_success.is_some(),
+                "requires_success must be explicit in definition version 3 and absent in versions 1/2")?;
+            if let Some(required) = &check.requires_success {
+                require(required.iter().all(|id| nonblank(id) && id.trim() == id && id != &check.id)
+                    && required.iter().collect::<BTreeSet<_>>().len() == required.len(),
+                    "requires_success contains a blank, duplicate or self reference")?;
+            }
             require(nonblank(&check.command.program), "invalid literal command/environment")
                 .map_err(|error| format!("command.program {:?}: {error}", check.command.program))?;
             require(nonblank(&check.command.cwd), "invalid literal command/environment")
@@ -426,13 +455,19 @@ pub fn validate_snapshot(definition: &Definition, snapshot: &Snapshot) -> Result
                 == BTreeSet::from(["source", "envelope", "binary"]),
         "invalid whole input snapshot",
     )?;
+    require((definition.version == 3) == snapshot.unavailable_checks.is_some(),
+        "unavailable_checks observation version differs from definition")?;
+    let unavailable = snapshot.unavailable_checks.as_ref();
+    require(unavailable.is_none_or(|items| items.iter().all(|(id, item)|
+        !snapshot.checks.contains_key(id) && nonblank(&item.field) && nonblank(&item.target) && nonblank(&item.error))),
+        "preparation observations overlap or omit actual field/target/error")?;
     require(
-        snapshot.checks.keys().collect::<BTreeSet<_>>()
+        snapshot.checks.keys().chain(unavailable.into_iter().flat_map(|m| m.keys())).collect::<BTreeSet<_>>()
             == definition.checks.iter().map(|c| &c.id).collect(),
         "snapshot required check inventory differs",
     )?;
     for check in &definition.checks {
-        let inputs = &snapshot.checks[&check.id];
+        let Some(inputs) = snapshot.checks.get(&check.id) else { continue };
         let expected = check
             .dependencies
             .iter()
@@ -455,6 +490,9 @@ pub(super) fn validate_plan(work: &Work) -> Result<()> {
     require(matches!(work.schema.as_str(), REVISION_REQUEST_SCHEMA | REVISION_PLAN_SCHEMA)
         == managed.definition_revision.is_some(), "revision reference requires the v3 plan contract")?;
     validate_snapshot(&managed.definition, &managed.snapshot)?;
+    if managed.definition_revision.is_none() {
+        prerequisites::validate_graph(&managed.definition, managed.definition.checks.iter().map(|c| c.id.as_str()))?;
+    }
     require(
         same_inputs(&work.frozen_inputs, &managed.snapshot.frozen)
             && work.checks.len() == managed.definition.checks.len(),
@@ -470,7 +508,9 @@ pub(super) fn validate_plan(work: &Work) -> Result<()> {
         require(
             check.acceptance == d.acceptance
                 && check.environment_sensitive == d.environment_sensitive
-                && same_inputs(&check.inputs, &managed.snapshot.checks[&check.id]),
+                && managed.snapshot.checks.get(&check.id).map_or_else(
+                    || check.inputs.is_empty() && unavailable(work, &check.id).is_some(),
+                    |inputs| same_inputs(&check.inputs, inputs)),
             "managed check differs from captured definition",
         )?;
     }
@@ -481,6 +521,15 @@ pub(super) fn validate_plan(work: &Work) -> Result<()> {
             .all(|id| work.checks.iter().any(|c| &c.id == id && c.action == Action::Execute)),
         "rerun request targets no executed check",
     )
+}
+
+pub(super) fn unavailable<'a>(work: &'a Work, id: &str) -> Option<&'a UnavailableCheck> {
+    work.managed.as_ref()?.snapshot.unavailable_checks.as_ref()?.get(id)
+}
+
+/// Original observations for subsequent recaptures; unavailable checks never silently promote.
+pub fn snapshot(injection: &CompleteDelegatedInjection) -> Result<Snapshot> {
+    plan(injection)?.and_then(|w| w.managed.map(|m| m.snapshot)).ok_or("managed plan missing".into())
 }
 
 /// Whether this cycle has selected the managed contract; a later input cannot downgrade it.
@@ -538,7 +587,7 @@ fn candidate_in_context(
 ) -> Result<Option<SourceRef>> {
     // validate_adoptions cannot accept an environment-sensitive PASS. Avoid historical
     // probing; callers still validate current selection and execution authority.
-    if check.environment_sensitive {
+    if check.environment_sensitive || check.inputs.is_empty() {
         return Ok(None);
     }
     let records = context.records();
@@ -660,6 +709,9 @@ pub(super) fn validate_selection(work: &Work, records: &[StoredCanonicalSource])
         );
     };
     revision::validate_selection(work, records)?;
+    if let Some((_, revision)) = revision::resolve(work, records)? {
+        prerequisites::validate_graph(&managed.definition, revision.required.iter().map(|c| c.id.as_str()))?;
+    }
     if managed.definition_revision.is_none() && let Some((previous, locked_by)) = definition_lock(records)? {
         require(previous == managed.definition, &format!(
             "dependency/command definition is fixed by {locked_by}; preserve it for preparation correction or a bound new attempt; a narrow change requires a reviewed verification_revision transition and fresh v3 attempt; new goals, architecture or acceptance require Stage 2 and fresh Stage 3 user approval"
@@ -769,6 +821,9 @@ pub(super) fn allow_start_with_review(
     pending.execution_order = vec![check_id.to_owned()];
     pending.managed.as_mut().unwrap().rerun_requests.retain(|id, _| id == check_id);
     super::validate_selection(&pending, records)?;
+    if prerequisites::enabled(&work) {
+        return prerequisites::allow_start(&work, injection, &context, check_id);
+    }
     for id in &work.execution_order[..position] {
         let previous = context.status(&execution::run_id(injection, id))?
             .ok_or("previous required check has not executed")?;
@@ -792,12 +847,15 @@ pub fn review(text: &str, records: &[StoredCanonicalSource]) -> Result<Value> {
     let work = decode(text)?.ok_or("managed captured request missing")?;
     let preflight = super::preflight(text, records);
     let locked_by = definition_lock(records)?.map(|(_, evidence)| evidence);
+    let prerequisite_states = if prerequisites::enabled(&work) { Some(prerequisites::states(&work,None,&_context)?) } else { None };
     let mut checks = Vec::new();
     for check in &work.checks {
         let origin = candidate(&work, check, records)?;
         checks.push(json!({"id":check.id,"acceptance":check.acceptance,"environment_sensitive":check.environment_sensitive,
             "candidate":origin,"changes_to_review":origin.as_ref()
-            .map(|s| changes(records,s.order)),"unresolved_run":execution::unresolved(records,&check.id)?}));
+            .map(|s| changes(records,s.order)),"unresolved_run":execution::unresolved(records,&check.id)?,
+            "current_eligibility":prerequisite_states.as_ref().map(|s| s[&check.id].description()),
+            "preparation_unavailable":unavailable(&work,&check.id)}));
     }
     Ok(json!({"schema":"ody.verification-review.v2","checks":checks,
         "definition":work.managed.as_ref().map(|managed| &managed.definition),
@@ -819,6 +877,8 @@ pub fn result(
     require(nonblank(scope) && nonblank(limitations), "coverage and limitations are required")?;
     let work = context.plan(injection)?.ok_or("managed plan absent")?;
     require(work.managed.is_some(), "result builder requires managed verification")?;
+    let prerequisite_states = if prerequisites::enabled(&work) { Some(prerequisites::states(&work,Some(injection),&context)?) } else { None };
+    let stop = if prerequisite_states.is_some() { prerequisites::stop_reason(injection,records)? } else { None };
     let mut rows = String::new();
     let mut revised_rows = Vec::new();
     let mut checks = Vec::new();
@@ -831,7 +891,7 @@ pub fn result(
             _ => None,
         });
         let (state, basis, actual) = match (&check.action, observation.as_deref()) {
-            (Action::Adopt { source }, None) => (
+            (Action::Adopt { source }, None) if prerequisite_states.as_ref().is_none_or(|s| s[&check.id] == prerequisites::State::Pass) => (
                 "PASS",
                 json!({"kind":"adopted","source":source}),
                 format!("Adopted {}", source.record_id),
@@ -851,7 +911,6 @@ pub fn result(
                     "successful exit lacks complete observations; inspect its preserved receipt",
                 )?;
                 matches_snapshot_in_context(injection, after.as_ref().ok_or("final inputs are absent")?, &context)?;
-                executed.push(check.id.clone());
                 artifacts.extend(outputs.iter().cloned());
                 (
                     if *exit_code == Some(0) { "PASS" } else { "FAIL" },
@@ -862,7 +921,9 @@ pub fn result(
             (_, Some(execution::Receipt { event: execution::Event::NotStarted { error }, .. })) => {
                 ("UNRUN", json!({"kind":"unrun"}), format!("Spawn did not occur: {error}"))
             }
-            (_, None) => ("UNRUN", json!({"kind":"unrun"}), "No execution was started".into()),
+            (_, None) => ("UNRUN", json!({"kind":"unrun"}), prerequisite_states.as_ref()
+                .map(|s| format!("{}{}", s[&check.id].description(), stop.as_ref().map(|s| format!("; {s}")).unwrap_or_default()))
+                .unwrap_or_else(|| "No execution was started".into())),
             _ => return Err(
                 "execution is unresolved or differs from its instruction; inspect the original run"
                     .into(),
@@ -884,7 +945,13 @@ pub fn result(
             "actual_result":actual,"basis":basis,"observation_error":observation_error}));
     }
     // Matrix row order is the required inventory; execution order is independently declared.
-    executed.sort_by_key(|id| work.execution_order.iter().position(|item| item == id));
+    for record in records.iter().filter(|r| execution::is_record(r)) {
+        let receipt = context.receipt(record)?;
+        if receipt.run_id == execution::run_id(injection,&receipt.check_id)
+            && matches!(receipt.event,execution::Event::Finished { .. }) {
+            executed.push(receipt.check_id.clone());
+        }
+    }
     let mut details = json!({"schema":"xavi.stage8-report-evidence.v1","scope":scope,"limitations":limitations,
         "checks":checks,"artifacts":artifacts,"verification":{"schema":RESULT_SCHEMA,
         "frozen_before":work.frozen_inputs,"frozen_after":work.frozen_inputs,"executed":executed}});

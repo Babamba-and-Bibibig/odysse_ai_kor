@@ -28,7 +28,7 @@ const PLAN_SCHEMA: &str = "ody.stage8-work-plan.v1";
 const RESULT_SCHEMA: &str = "ody.stage8-execution.v1";
 
 /// Current root input guidance, shared by dispatch and next-operation.
-pub const INPUT_GUIDANCE: &str = "Compose a fresh ody.stage8-work-request.v2 from the current task and complete required check list; do not submit caller hashes or a copied stored plan. In current_task identify prerequisite artifacts, responsible role/stage, completion evidence and check-specific host requirements, applicable permission evidence or unknowns, and explicit user exclusions with their sources. Distinguish OS consent, host sandbox permission and actual test dependencies. Earlier injection success is not current permission; reuse an authorization only if it covers the exact current invocation. Match explicit exclusions to actual command branches; a locked definition requires the stored revision, not prose-only omissions. Request permission only for included effects not already authorized. verification prepare captures inputs and reports dispatch_preflight/definition_locked_by; it grants no execution or host permission, and dispatch recaptures inputs. Missing preparation is UNRUN for root review and reporting of unperformed preparation, never manufactured FAIL. Once v2 is selected, legacy/free-form cannot replace it; worker Pre can lock the definition before any check runs. Preserve that definition and the current role; a narrow command/preparation change or explicit user exclusion uses a reviewed cycle transition with verification_revision, then a fresh v3 request referencing that transition. New goals, architecture or acceptance conditions remain unperformed requirements in the report; a new cycle requires a real user Start and approval. Inspect original unresolved runs instead of restarting reservations. Review new inputs with the original assignment's verification review-inputs before judging its actual return. See ody_doc/verification-reuse.md for the request schema; the worker's Test starter and injected argv own execution, input-review waiting and final sealing rules.";
+pub const INPUT_GUIDANCE: &str = "Compose a fresh ody.stage8-work-request.v2 with definition.version 3 and explicit requires_success for every check ([] for independent checks), from the current task and complete required check list; do not submit caller hashes or a copied stored plan. In current_task identify prerequisite artifacts, responsible role/stage, completion evidence and check-specific host requirements, applicable permission evidence or unknowns, and explicit user exclusions with their sources. Distinguish OS consent, host sandbox permission and actual test dependencies. Earlier injection success is not current permission; reuse an authorization only if it covers the exact current invocation. Match explicit exclusions to actual command branches; a locked definition requires the stored revision, not prose-only omissions. Request permission only for included effects not already authorized. verification prepare captures inputs and reports dispatch_preflight/definition_locked_by; it grants no execution or host permission, and dispatch recaptures inputs. The adapter records local preparation unavailability per check; shared frozen/scope failures still reject preparation. Missing preparation is UNRUN, never manufactured FAIL. Distinguish byte dependencies, execution_order and successful predecessors; confirmed FAIL does not stop independent selected checks. Historical definitions 1/2 retain their original policy; installation does not upgrade a locked definition. A reusable candidate is current adopted PASS only after successful predecessors; pending prerequisites do not invalidate the candidate. Do not seal while independent selected checks remain runnable, except on actual recorded withdrawal or reviewed changed input. Once v2 is selected, legacy/free-form cannot replace it; worker Pre can lock the definition before any check runs. Preserve that definition and the current role; a narrow command/preparation change or explicit user exclusion uses a reviewed cycle transition with verification_revision, then a fresh v3 request referencing that transition. New goals, architecture or acceptance conditions remain unperformed requirements in the report; a new cycle requires a real user Start and approval. Inspect original unresolved runs instead of restarting reservations. Review new inputs with the original assignment's verification review-inputs before judging its actual return. See ody_doc/verification-reuse.md for the request schema; the worker's Test starter and injected argv own execution, input-review waiting and final sealing rules.";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -157,6 +157,20 @@ pub fn is_declared(text: &str) -> bool {
     })
 }
 
+/// Chooses the immutable output declaration from prepared work, never returned JSON.
+pub fn output_contract(text: &str) -> Result<Option<&'static str>> {
+    let Some(work) = decode(text)? else { return Ok(None) };
+    shape(&work)?;
+    use ody_domain::canonical_delegation::{self as contract,revised_matrix};
+    let revised=work.managed.as_ref().is_some_and(|m| m.definition_revision.is_some());
+    Ok(Some(match (managed::prerequisites::enabled(&work),revised) {
+        (true,true) => revised_matrix::INDEPENDENT_OUTPUT_CONTRACT,
+        (true,false) => contract::STAGE8_INDEPENDENT_CHECK_MATRIX_OUTPUT_CONTRACT,
+        (false,true) => revised_matrix::OUTPUT_CONTRACT,
+        (false,false) => contract::STAGE8_SELECTIVE_CHECK_MATRIX_OUTPUT_CONTRACT,
+    }))
+}
+
 fn require(condition: bool, detail: &str) -> Result<()> {
     if condition { Ok(()) } else { Err(detail.into()) }
 }
@@ -209,7 +223,8 @@ fn shape(work: &Work) -> Result<()> {
             "required check IDs are blank, duplicate or invalid",
         )?;
         require(
-            nonblank(&check.acceptance) && nonblank(&check.reason) && inputs_valid(&check.inputs),
+            nonblank(&check.acceptance) && nonblank(&check.reason)
+                && (inputs_valid(&check.inputs) || managed::unavailable(work, &check.id).is_some() && check.inputs.is_empty()),
             "each check needs acceptance, related inputs and an actual impact decision",
         )?;
         require(
@@ -224,6 +239,7 @@ fn shape(work: &Work) -> Result<()> {
         .filter(|c| c.action == Action::Execute)
         .map(|c| &c.id)
         .collect::<BTreeSet<_>>();
+    managed::prerequisites::validate_order(work)?;
     require(
         work.execution_order.iter().collect::<BTreeSet<_>>() == runs
             && work.execution_order.len() == runs.len(),
@@ -436,10 +452,16 @@ fn validate_selection(work: &Work, records: &[StoredCanonicalSource]) -> Result<
 }
 
 fn validate_adoptions(work: &Work, records: &[StoredCanonicalSource]) -> Result<()> {
-    validate_adoption_checks(&work.checks, records)
+    let unavailable = work.checks.iter().filter(|c| managed::unavailable(work,&c.id).is_some())
+        .map(|c| c.id.as_str()).collect();
+    validate_adoption_checks_with_unavailable(&work.checks, records, &unavailable)
 }
 
 fn validate_adoption_checks(checks: &[Check], records: &[StoredCanonicalSource]) -> Result<()> {
+    validate_adoption_checks_with_unavailable(checks,records,&BTreeSet::new())
+}
+
+fn validate_adoption_checks_with_unavailable(checks: &[Check], records: &[StoredCanonicalSource], unavailable: &BTreeSet<&str>) -> Result<()> {
     let context = ValidationContext::new(records);
     let approval = latest(records, CanonicalSourceKind::UserApproval)?;
     for check in checks {
@@ -493,7 +515,7 @@ fn validate_adoption_checks(checks: &[Check], records: &[StoredCanonicalSource])
             "adoption must point directly to the original successful execution, never another adoption",
         )?;
         require(
-            before.acceptance == check.acceptance && same_inputs(&before.inputs, &check.inputs),
+            before.acceptance == check.acceptance && (unavailable.contains(check.id.as_str()) || same_inputs(&before.inputs, &check.inputs)),
             "acceptance or related product/binary/check/helper/fixture/config inputs changed",
         )?;
         require(
@@ -589,6 +611,8 @@ pub fn validate_injection(
     require(injection.declares_revised_verification_contract()
         == work.managed.as_ref().is_some_and(|m| m.definition_revision.is_some()),
         "instruction output version differs from its definition revision")?;
+    require(injection.declares_independent_verification_contract() == managed::prerequisites::enabled(&work),
+        "instruction output policy differs from definition.version")?;
     let binding = work.binding.as_ref().ok_or("plan binding is absent")?;
     require(
         binding.cycle_id == injection.cycle_id()
@@ -640,7 +664,10 @@ fn validate_matrix(
         "whole attempt source/envelope/binary changed during verification",
     )?;
     require(
-        work.execution_order.starts_with(&execution.executed),
+        if managed::prerequisites::enabled(work) {
+            let mut pending = work.execution_order.iter();
+            execution.executed.iter().all(|id| pending.any(|next| next == id))
+        } else { work.execution_order.starts_with(&execution.executed) },
         "new execution must follow the selected order without repeats",
     )?;
     let checks = details["checks"].as_array().ok_or("return details omit checks")?;
@@ -704,7 +731,7 @@ fn validate_matrix(
             .find(|row| row.check_id() == check.id)
             .ok_or("check row is absent")?;
         let expected = match &check.action {
-            Action::Adopt { source } => {
+            Action::Adopt { source } if !managed::prerequisites::enabled(work) || row.state() == Stage8CheckState::Pass => {
                 require(
                     row.state() == Stage8CheckState::Pass,
                     "a validated adoption must remain distinct PASS evidence",
@@ -735,12 +762,13 @@ fn validate_matrix(
             .any(|row| row.check_id() == id && row.state() == Stage8CheckState::Fail)
     });
     require(
-        first_fail.is_none_or(|index| index + 1 == execution.executed.len()),
+        managed::prerequisites::enabled(work) || first_fail.is_none_or(|index| index + 1 == execution.executed.len()),
         "new execution continued after the first required FAIL",
     )?;
     Ok(ody_domain::canonical_delegation::Stage8ExecutionSummary {
         executed: execution.executed.len(),
-        adopted: work.checks.iter().filter(|c| matches!(c.action, Action::Adopt { .. })).count(),
+        adopted: work.checks.iter().filter(|c| matches!(c.action, Action::Adopt { .. })
+            && matrix.rows().iter().any(|r| r.check_id() == c.id && r.state() == Stage8CheckState::Pass)).count(),
         unrun: matrix.rows().iter().filter(|row| row.state() == Stage8CheckState::Unrun).count(),
     })
 }
@@ -831,6 +859,6 @@ pub fn current_view(records: &[StoredCanonicalSource]) -> Result<Option<Value>> 
             "Inspect existing runs with verification status and the original assignment with review-inputs. result finalizes/seals; it is not a progress query. Follow input_review for pending inputs and preserve unresolved reservations."
         } else {
             "Review the original legacy assignment and actual return; no execution is authorized by this view. A fresh request uses the current operation's stage_work_input constraints."
-        },"input_review":input_review}),
+        },"input_review":input_review,"success_prerequisites":managed::prerequisites::view(&injection,records)?}),
     ))
 }

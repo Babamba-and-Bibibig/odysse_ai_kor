@@ -257,6 +257,15 @@ impl CodexHookInput {
         })
     }
 
+    /// Returns the exact Bash input of a permission observation, without inventing a Pre event
+    /// or granting permission. Callers must still check the installed command and current actor.
+    #[must_use]
+    pub fn permission_bash_input(&self) -> Option<&Value> {
+        let ParsedHookEvent::PermissionRequest(boundary) = &self.event else { return None; };
+        exact_bash_command(&boundary.tool_name, &boundary.tool_input)?;
+        Some(&boundary.tool_input)
+    }
+
     /// Returns one exact `Bash` Post observation without normalizing its tool input.
     #[must_use]
     pub fn bash_post_tool(&self) -> Option<BashToolObservation<'_>> {

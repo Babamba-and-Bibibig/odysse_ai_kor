@@ -102,6 +102,7 @@ pub(crate) mod clarification;
 mod delegation_cleanup;
 mod delegation_control;
 mod withdrawal;
+mod verification_reads;
 mod followup;
 mod operational_tokens;
 mod product_effect;
@@ -2814,6 +2815,13 @@ fn handle_project_response_in_phase(
                     }});
                 }
                 if let Some(arguments) = &verification_command {
+                    if arguments.get(2).is_some_and(|a| a == "read-evidence") {
+                        return Ok(if verification_reads::allowed(input, &snapshot, bootstrap_root)? {
+                            CodexHookResponse::Continue
+                        } else { CodexHookResponse::DenyPreTool {
+                            reason: "증거 조회에는 현재 root 또는 원래의 현재 Test 담당과, 같은 작업싸이클에 속하는 것으로 검증된 실행/파일이 필요합니다".into(),
+                        }});
+                    }
                     let delegate = product_effect::current_child(input, records, state)?;
                     let view = DelegatedLifecycleService::project_snapshot(records, state)?;
                     let injection = view.injection();

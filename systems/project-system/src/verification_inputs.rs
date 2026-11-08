@@ -15,33 +15,51 @@ use std::{
 
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
+// Scope/observation-integrity failures cannot become check-local preparation failures.
+// Keep this distinction through diagnostic context, without classifying error text.
+#[derive(Debug)]
+struct CaptureProtectionError(String);
+impl std::fmt::Display for CaptureProtectionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(&self.0) }
+}
+impl Error for CaptureProtectionError {}
+
+fn protection_error(message: impl Into<String>) -> Box<dyn Error + Send + Sync> {
+    Box::new(CaptureProtectionError(message.into()))
+}
+
+fn input_context(context: impl std::fmt::Display, error: Box<dyn Error + Send + Sync>) -> Box<dyn Error + Send + Sync> {
+    let message = format!("{context}: {error}");
+    if error.is::<CaptureProtectionError>() { protection_error(message) } else { message.into() }
+}
+
 /// Resolves a plain path inside ProjectRoot, rejecting traversal and symlink aliases.
 pub fn project_path(root: &Path, relative: &str) -> Result<PathBuf> {
-    if root.canonicalize()? != root || !root.is_dir() {
-        return Err("verification requires canonical ProjectRoot".into());
+    if root.canonicalize().map_err(|e| protection_error(e.to_string()))? != root || !root.is_dir() {
+        return Err(protection_error("verification requires canonical ProjectRoot"));
     }
     if relative == "." {
         return Ok(root.to_path_buf());
     }
     let mut path = root.to_path_buf();
     if relative.is_empty() {
-        return Err("empty verification path".into());
+        return Err(protection_error("empty verification path"));
     }
     for part in Path::new(relative).components() {
         let Component::Normal(name) = part else {
-            return Err("verification path must be ProjectRoot-relative".into());
+            return Err(protection_error("verification path must be ProjectRoot-relative"));
         };
         if name == ".git" || name == ".xavi" {
-            return Err("verification input cannot read system storage".into());
+            return Err(protection_error("verification input cannot read system storage"));
         }
         path.push(name);
         match fs::symlink_metadata(&path) {
             Ok(meta) if meta.file_type().is_symlink() => {
-                return Err("verification input cannot follow project symlinks".into());
+                return Err(protection_error("verification input cannot follow project symlinks"));
             }
             Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(protection_error(e.to_string())),
         }
     }
     Ok(path)
@@ -54,6 +72,7 @@ fn digest(bytes: &[u8]) -> String {
 type ToolBytes = BTreeMap<PathBuf, (String, bool)>;
 
 fn tool_bytes(path: &Path, cache: &mut ToolBytes) -> Result<(PathBuf, String, bool)> {
+    let observation = (|| -> Result<_> {
     let resolved = path.canonicalize()?;
     let (hash, readonly) = if let Some(known) = cache.get(&resolved) {
         known.clone()
@@ -71,6 +90,8 @@ fn tool_bytes(path: &Path, cache: &mut ToolBytes) -> Result<(PathBuf, String, bo
     };
     if path.canonicalize()? != resolved { return Err("toolchain link changed during capture".into()); }
     Ok((resolved, hash, readonly))
+    })();
+    observation.map_err(|error| protection_error(error.to_string()))
 }
 
 // Only the independently discovered host Rustup may answer fixed path queries. Caller
@@ -176,7 +197,8 @@ fn rust_toolchain(
 }
 
 fn file_bytes(root: &Path, path: &str, allow_missing: bool) -> Result<Option<Vec<u8>>> {
-    let mut files = crate::code_snapshot::capture(root, &[path.to_owned()])?;
+    let mut files = crate::code_snapshot::capture(root, &[path.to_owned()])
+        .map_err(|error| protection_error(error.to_string()))?;
     let bytes = files.remove(0).bytes()?;
     if bytes.is_none() && !allow_missing {
         return Err(format!("required verification input is absent: {path}").into());
@@ -188,27 +210,27 @@ fn file_bytes(root: &Path, path: &str, allow_missing: bool) -> Result<Option<Vec
 // Keep ordinary alias checks, but do not inspect storage that traversal always skips.
 fn exclusion_path(base: &Path, relative: &str) -> Result<PathBuf> {
     if relative == "." {
-        return Err("cannot exclude the whole input tree".into());
+        return Err(protection_error("cannot exclude the whole input tree"));
     }
     if relative.is_empty() || relative.contains('\0') {
-        return Err("empty or invalid tree exclusion".into());
+        return Err(protection_error("empty or invalid tree exclusion"));
     }
     let mut path = base.to_path_buf();
     let mut storage = false;
     for part in Path::new(relative).components() {
         let Component::Normal(name) = part else {
-            return Err("tree exclusion must be relative to its tree without traversal".into());
+            return Err(protection_error("tree exclusion must be relative to its tree without traversal"));
         };
         path.push(name);
         storage |= name == ".git" || name == ".xavi";
         if storage { continue; }
         match fs::symlink_metadata(&path) {
             Ok(meta) if meta.file_type().is_symlink() => {
-                return Err(format!("tree exclusion cannot follow symlinks at {path:?}").into());
+                return Err(protection_error(format!("tree exclusion cannot follow symlinks at {path:?}")));
             }
             Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(format!("cannot inspect exclusion target {path:?}: {e}").into()),
+            Err(e) => return Err(protection_error(format!("cannot inspect exclusion target {path:?}: {e}"))),
         }
     }
     Ok(path)
@@ -216,13 +238,17 @@ fn exclusion_path(base: &Path, relative: &str) -> Result<PathBuf> {
 
 fn tree(root: &Path, relative: &str, exclude: &[String]) -> Result<BTreeMap<String, String>> {
     let base = project_path(root, relative)?;
-    if !base.is_dir() {
-        return Err(format!("verification tree is not a directory: {base:?}").into());
+    match fs::metadata(&base) {
+        Ok(meta) if meta.is_dir() => {},
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound =>
+            return Err(format!("verification tree is not a directory: {base:?}").into()),
+        Ok(_) => return Err(protection_error(format!("verification tree is not a directory: {base:?}"))),
+        Err(error) => return Err(protection_error(format!("cannot inspect input tree {base:?}: {error}"))),
     }
     let mut exclusions = Vec::new();
     for (index, path) in exclude.iter().enumerate() {
         exclusions.push(exclusion_path(&base, path).map_err(|error| {
-            format!("tree.exclude[{index}] {path:?} (tree base {base:?}): {error}")
+            input_context(format!("tree.exclude[{index}] {path:?} (tree base {base:?})"), error)
         })?);
     }
     fn visit(
@@ -233,7 +259,7 @@ fn tree(root: &Path, relative: &str, exclude: &[String]) -> Result<BTreeMap<Stri
     ) -> Result<()> {
         let mut entries = fs::read_dir(dir)
             .and_then(|entries| entries.collect::<std::io::Result<Vec<_>>>())
-            .map_err(|error| format!("cannot enumerate tree directory {dir:?}: {error}"))?;
+            .map_err(|error| protection_error(format!("cannot enumerate tree directory {dir:?}: {error}")))?;
         entries.sort_by_key(|e| e.file_name());
         for entry in entries {
             let path = entry.path();
@@ -244,21 +270,21 @@ fn tree(root: &Path, relative: &str, exclude: &[String]) -> Result<BTreeMap<Stri
                 continue;
             }
             let meta = fs::symlink_metadata(&path)
-                .map_err(|error| format!("cannot inspect tree entry {path:?}: {error}"))?;
+                .map_err(|error| protection_error(format!("cannot inspect tree entry {path:?}: {error}")))?;
             if meta.file_type().is_symlink() {
-                return Err(format!("input tree contains a symlink at {path:?}; use a reviewed explicit scope").into());
+                return Err(protection_error(format!("input tree contains a symlink at {path:?}; use a reviewed explicit scope")));
             }
             if meta.is_dir() {
                 visit(root, &path, exclusions, out)?;
             } else if meta.is_file() {
                 let relative = path.strip_prefix(root)?.to_str()
-                    .ok_or_else(|| format!("non-UTF8 input path at {path:?}"))?;
+                    .ok_or_else(|| protection_error(format!("non-UTF8 input path at {path:?}")))?;
                 let bytes = file_bytes(root, relative, false)
-                    .map_err(|error| format!("tree file {path:?}: {error}"))?
-                    .ok_or_else(|| format!("tree input disappeared at {path:?}"))?;
+                    .map_err(|error| input_context(format!("tree file {path:?}"), error))?
+                    .ok_or_else(|| protection_error(format!("tree input disappeared at {path:?}")))?;
                 out.insert(relative.to_owned(), digest(&bytes));
             } else {
-                return Err(format!("input tree contains a non-regular file at {path:?}").into());
+                return Err(protection_error(format!("input tree contains a non-regular file at {path:?}")));
             }
         }
         Ok(())
@@ -275,7 +301,7 @@ fn dependency(root: &Path, dependency: &Dependency) -> Result<String> {
             InputSource::Section { path, .. } => ("section", path),
             InputSource::Tree { path, .. } => ("tree", path),
         };
-        format!("dependency {:?} {kind}.path {path:?} (ProjectRoot {root:?}): {error}", dependency.id).into()
+        input_context(format!("dependency {:?} {kind}.path {path:?} (ProjectRoot {root:?})", dependency.id), error)
     })
 }
 
@@ -332,7 +358,7 @@ fn executable_path(root: &Path, program: &str) -> Result<PathBuf> {
 /// Uses only the command's declared environment, preserving legacy relative tool paths.
 pub fn command_executable(root: &Path, command: &managed::Command) -> Result<Executable> {
     resolve_command_executable(root, command).map_err(|error| {
-        format!("command.program {:?} command.cwd {:?}: {error}", command.program, command.cwd).into()
+        input_context(format!("command.program {:?} command.cwd {:?}", command.program, command.cwd), error)
     })
 }
 
@@ -371,7 +397,7 @@ pub struct CapturedInputs {
     pub executables: BTreeMap<String, Executable>,
 }
 
-fn once(root: &Path, definition: &Definition) -> Result<CapturedInputs> {
+fn once(root: &Path, definition: &Definition, baseline: Option<&Snapshot>) -> Result<CapturedInputs> {
     managed::validate_definition(definition)?;
     let mut frozen = Vec::new();
     for (key, dependencies) in &definition.frozen {
@@ -384,29 +410,55 @@ fn once(root: &Path, definition: &Definition) -> Result<CapturedInputs> {
     }
     let mut checks = BTreeMap::new();
     let mut executables = BTreeMap::new();
+    let mut unavailable = BTreeMap::new();
     let mut byte_cache = ToolBytes::new();
     let mut toolchains = BTreeMap::<String, serde_json::Value>::new();
     for check in &definition.checks {
+        if let Some(original) = baseline.and_then(|s| s.unavailable_checks.as_ref()).and_then(|m| m.get(&check.id)) {
+            unavailable.insert(check.id.clone(),original.clone());
+            continue;
+        }
+        // Scope/alias violations are not local missing prerequisites and must not be hidden
+        // by a v3 unavailable observation. Missing ordinary paths still pass this scope check.
+        if definition.version == 3 {
+            project_path(root,&check.command.cwd)?;
+            executable_path(root,&check.command.program)?;
+            for dependency in &check.dependencies {
+                let (InputSource::File { path, .. } | InputSource::Section { path, .. } | InputSource::Tree { path, .. }) = &dependency.source;
+                project_path(root,path)?;
+            }
+        }
+        let mut field = "dependencies".to_owned();
+        let mut target = check.id.clone();
+        let mut authority_error = false;
+        let observation = (|| -> Result<_> {
         let mut inputs = check
             .dependencies
             .iter()
             .map(|d| {
+                field = format!("dependencies[{}]",d.id);
+                target = serde_json::to_string(&d.source)?;
                 Ok(Input { key: format!("dependency:{}", d.id), sha256: dependency(root, d)
-                    .map_err(|error| format!("verification check {:?}: {error}", check.id))? })
+                    .map_err(|error| input_context(format!("verification check {:?}", check.id), error))? })
             })
             .collect::<Result<Vec<_>>>()?;
+        field = "command.program/cwd".into();
+        target = format!("{} (cwd {})",check.command.program,check.command.cwd);
         let executable = command_executable(root, &check.command)
-            .map_err(|error| format!("verification check {:?}: {error}", check.id))?;
+            .map_err(|error| input_context(format!("verification check {:?}", check.id), error))?;
+        authority_error = true;
         crate::codex_hook::workspace_scope::verification_executable(
             root.parent().ok_or("ProjectRoot has no parent")?, root, &executable,
         ).map_err(|error| format!("verification check {:?} command.program {:?} command.cwd {:?}: {error}",
             check.id, check.command.program, check.command.cwd))?;
+        authority_error = false;
+        field = "command.executable/toolchain".into();
         let program = &executable.invocation;
         // Record the resolved tool bytes as well as the invoked spelling (e.g. a Cargo proxy).
         let resolved = &executable.target;
-        let tool_error = |error: &dyn std::fmt::Display| format!("verification check {:?} executable {program:?} (target {resolved:?}): {error}", check.id);
-        let (_, bytes_hash, readonly) = tool_bytes(resolved, &mut byte_cache).map_err(|error| tool_error(&error))?;
-        executable.check_target().map_err(|error| tool_error(&error))?;
+        let tool_context = format!("verification check {:?} executable {program:?} (target {resolved:?})", check.id);
+        let (_, bytes_hash, readonly) = tool_bytes(resolved, &mut byte_cache).map_err(|error| input_context(&tool_context,error))?;
+        executable.check_target().map_err(|error| protection_error(format!("{tool_context}: {error}")))?;
         let offset = usize::from(check.command.args.first().is_some_and(|a| a.starts_with('+')));
         let subcommand = check.command.args.get(offset).map(String::as_str);
         let category = match subcommand {
@@ -425,7 +477,7 @@ fn once(root: &Path, definition: &Definition) -> Result<CapturedInputs> {
         let toolchain = if let Some(known) = toolchains.get(&toolchain_key) {
             known.clone()
         } else {
-            let actual = rust_toolchain(root, &check.command, program, &mut byte_cache).map_err(|error| tool_error(&error))?;
+            let actual = rust_toolchain(root, &check.command, program, &mut byte_cache).map_err(|error| input_context(&tool_context,error))?;
             toolchains.insert(toolchain_key, actual.clone());
             actual
         };
@@ -441,10 +493,21 @@ fn once(root: &Path, definition: &Definition) -> Result<CapturedInputs> {
             sha256: digest(&serde_json::to_vec(&check.command)?),
         });
         inputs.sort_by(|a, b| a.key.cmp(&b.key));
-        checks.insert(check.id.clone(), inputs);
-        executables.insert(check.id.clone(), executable);
+        Ok((inputs,executable))
+        })();
+        match observation {
+            Ok((inputs,executable)) => {
+                checks.insert(check.id.clone(), inputs);
+                executables.insert(check.id.clone(), executable);
+            }
+            Err(error) if definition.version == 3 && baseline.is_none() && !authority_error
+                && !error.is::<CaptureProtectionError>() => {
+                unavailable.insert(check.id.clone(),managed::UnavailableCheck { field, target, error:error.to_string() });
+            }
+            Err(error) => return Err(error),
+        }
     }
-    let result = Snapshot { frozen, checks };
+    let result = Snapshot { frozen, checks, unavailable_checks: (definition.version == 3).then_some(unavailable) };
     managed::validate_snapshot(definition, &result)?;
     Ok(CapturedInputs { snapshot: result, executables })
 }
@@ -458,12 +521,25 @@ pub fn capture(root: &Path, definition: &Definition) -> Result<Snapshot> {
 /// Captures inputs and returns the same absolute invocation paths for the actual runner.
 /// Caller argv/environment are authorized separately against the current attempt's scope.
 pub fn capture_resolved(root: &Path, definition: &Definition) -> Result<CapturedInputs> {
-    let first = once(root, definition)?;
-    let second = once(root, definition)?;
+    capture_with_baseline(root,definition,None)
+}
+
+fn capture_with_baseline(root: &Path, definition: &Definition, baseline: Option<&Snapshot>) -> Result<CapturedInputs> {
+    if let Some(baseline) = baseline { managed::validate_snapshot(definition,baseline)?; }
+    let first = once(root, definition, baseline)?;
+    let second = once(root, definition, Some(&first.snapshot))?;
     if second.snapshot != first.snapshot || second.executables != first.executables {
         return Err("verification inputs changed during snapshot capture".into());
     }
     Ok(second)
+}
+
+/// Re-observes frozen and initially ready inputs, retaining original local failures verbatim.
+/// A newly lost ready input is an error, never a newly skippable check.
+pub fn capture_for_injection(root: &Path, injection: &ody_domain::canonical_delegation::CompleteDelegatedInjection) -> Result<CapturedInputs> {
+    let definition = managed::definition(injection)?.ok_or("managed definition missing")?;
+    let baseline = managed::snapshot(injection)?;
+    capture_with_baseline(root,&definition,Some(&baseline))
 }
 
 /// Production dispatch boundary: supplied hashes cannot enter through the v2 request decoder.

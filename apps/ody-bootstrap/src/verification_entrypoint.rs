@@ -28,13 +28,14 @@ type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
 pub(crate) mod diagnostics;
 mod compact_wait;
+pub(crate) mod evidence;
 
 // Deterministic input-arrival probes for the finalization boundary. They are
 // absent from production builds and never observe storage by polling.
 
 pub(crate) fn is_command(args: &[String]) -> bool {
     args.get(1).is_some_and(|s| s == "verification")
-        && matches!(args.get(2).map(String::as_str), Some("prepare" | "run" | "status" | "result" | "review-inputs"))
+        && matches!(args.get(2).map(String::as_str), Some("prepare" | "run" | "status" | "result" | "review-inputs" | "read-evidence"))
 }
 
 pub(crate) fn matches_scope(args: &[String], root: &Path, injection: Option<&str>) -> bool {
@@ -101,9 +102,10 @@ fn directory(root: &Path, relative: &Path) -> Result<()> {
 }
 
 pub(crate) fn run(args: &[String]) -> Result<()> {
-    let action = args.first().ok_or("prepare, run, status, result 또는 review-inputs가 필요합니다")?;
+    let action = args.first().ok_or("prepare, run, status, result, review-inputs 또는 read-evidence가 필요합니다")?;
     let options = CliOptions::parse(&args[1..])?;
-    options.ensure_only(&[
+    if action == "read-evidence" { evidence::validate_options(&options)?; }
+    else { options.ensure_only(&[
         "repo-root",
         "input-json",
         "injection-record-id",
@@ -111,7 +113,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         "run-id",
         "scope",
         "limitations",
-    ])?;
+    ])?; }
     let roots =
         crate::project_context::resolve_project_roots(options.required_non_blank("repo-root")?)?;
     let root = roots.bootstrap_root().as_path();
@@ -131,10 +133,16 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
     if Path::new(authority.repository_root()) != project {
         return Err("프로젝트가 싸이클 권위와 다릅니다".into());
     }
+    if action == "read-evidence" {
+        if snapshot.state().view() == ody_domain::canonical_cycle::CycleStateView::FinalClose {
+            return Err("검증 증거로 종료된 작업싸이클을 다시 열 수 없습니다".into());
+        }
+        return evidence::read(root, cycle, records, &options);
+    }
     if action == "status" {
         let receipt = execution::status(records, options.required_non_blank("run-id")?)?
             .ok_or("실행이 없습니다")?;
-        println!("{}", execution::view(&receipt));
+        println!("{}", evidence::status_view(root, &receipt, records)?);
         return Ok(());
     }
     if action == "prepare" {
@@ -179,7 +187,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         println!("{result}");
         return Ok(());
     }
-    let definition = managed::definition(&injection)?.ok_or("지시가 v2를 선택하지 않았습니다")?;
+    managed::definition(&injection)?.ok_or("지시에서 관리형 검증을 선택하지 않았습니다")?;
     if action == "review-inputs" {
         options.ensure_only(&["repo-root", "injection-record-id", "input-json"])?;
         if let Some(request) = options.value("input-json") {
@@ -212,7 +220,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
             return Ok(());
         }
         validate_finished_artifacts(root, records, injection_id)?;
-        let after = verification_inputs::capture(project, &definition)?;
+        let after = verification_inputs::capture_for_injection(project, &injection)?.snapshot;
         managed::matches_snapshot(&injection, &after)?;
         if execution::status(records, &execution::run_id(&injection, execution::RESULT_CHECK))?
             .is_none()
@@ -268,7 +276,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
     let id = execution::run_id(&injection, check_id);
     // A retransmission is a query, including after the actor or attempt has changed.
     if let Some(existing) = execution::status(records, &id)? {
-        println!("{}", execution::view(&existing));
+        println!("{}", evidence::status_view(root, &existing, records)?);
         return Ok(());
     }
     let review = managed::input_review::view(&injection, records)?;
@@ -320,7 +328,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         )
         .map_err(|reason| format!("관리형 검증 명령 거부: {reason}"))?;
     }
-    let before = verification_inputs::capture(project, &definition)?;
+    let before = verification_inputs::capture_for_injection(project, &injection)?.snapshot;
     managed::matches_snapshot(&injection, &before)?;
     let writer = CanonicalEvidenceService::new(
         CanonicalEvidenceStoreFactory::new().open_existing(&database)?,
@@ -339,7 +347,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         result => {
             let latest = CanonicalEvidenceStoreFactory::new().load_snapshot(&database, cycle)?;
             if let Some(existing) = execution::status(latest.records(), &id)? {
-                println!("{}", execution::view(&existing));
+                println!("{}", evidence::status_view(root, &existing, latest.records())?);
                 return Ok(());
             }
             let review = managed::input_review::view(&injection, latest.records())?;
@@ -380,7 +388,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         with_prepared_execution_boundary(root, &database, cycle, &injection, binding.source().record_id(), || {
             // Resolve files/executable after any compact wait, immediately before spawn.
             // Hashing stays outside the control lock. A capture is not an OS write lock.
-            let captured = verification_inputs::capture_resolved(project, &definition)?;
+            let captured = verification_inputs::capture_for_injection(project, &injection)?;
             managed::matches_snapshot(&injection, &captured.snapshot)?;
             Ok(captured)
         }, |captured| {
@@ -408,7 +416,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
     // Even if the Started append loses a race, this is still the one known child.
     // A failed wait remains unresolved; PID absence must never manufacture completion.
     let outcome = child.wait()?;
-    let after = verification_inputs::capture(project, &definition);
+    let after = verification_inputs::capture_for_injection(project, &injection).map(|c| c.snapshot);
     let mut errors = after.as_ref().err().map(ToString::to_string).into_iter().collect::<Vec<_>>();
     let mut artifacts = Vec::new();
     for path in &paths {
@@ -438,7 +446,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
     let latest = CanonicalEvidenceStoreFactory::new().load_snapshot(&database, cycle)?;
     println!(
         "{}",
-        json!({"run":execution::status(latest.records(), &id)?.as_ref().map(execution::view),
+        json!({"run":execution::status(latest.records(), &id)?.as_ref().map(|r| evidence::status_view(root, r, latest.records())).transpose()?,
         "start_record_warning":start_error.map(|e|e.to_string())})
     );
     Ok(())

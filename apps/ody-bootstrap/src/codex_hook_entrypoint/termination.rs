@@ -201,6 +201,12 @@ pub(super) fn stop_request_gate(
 ) -> EntryResult<Option<CodexHookResponse>> {
     if !input.is_pre_tool_use() && input.event_name() != "PermissionRequest" { return Ok(None); }
     let Some(request) = manager.user_stop_request_for_cycle(installation, cycle)? else { return Ok(None); };
+    if super::verification_reads::exact(input, bootstrap).is_some() {
+        let context = manager.resolve_installed_context(installation)?;
+        if context.cycle_id() == cycle && super::verification_reads::allowed(input, context.snapshot(), bootstrap)? {
+            return Ok(None);
+        }
+    }
     let exact_end_interrupt = if input.tool_activity().is_some_and(|tool|
         tool.kind == ody_project_system::codex_hook::activity::ToolActivityKind::InterruptAgent) {
         let context = manager.resolve_installed_context(installation)?;

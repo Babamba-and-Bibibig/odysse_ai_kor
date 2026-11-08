@@ -11,6 +11,7 @@ use std::{cell::RefCell, rc::Rc};
 pub(crate) struct VerificationMemo {
     instructions: BTreeMap<usize, Rc<CompleteDelegatedInjection>>,
     plans: BTreeMap<usize, Option<Rc<Work>>>,
+    prerequisite_orders: BTreeMap<(usize, usize), Rc<Vec<String>>>,
     receipts: BTreeMap<usize, Rc<Receipt>>,
     transitions: BTreeMap<usize, Rc<crate::services::stage_transition::Transition>>,
     matrices: BTreeMap<(usize, usize), Rc<Stage8CheckMatrix>>,
@@ -108,6 +109,24 @@ impl<'a> ValidationContext<'a> {
         let value = super::plan(injection)?.map(Rc::new);
         if let Some(key) = key {
             self.memo.borrow_mut().plans.insert(key, value.clone());
+        }
+        Ok(value)
+    }
+
+    /// The exact stored instruction and record prefix own the resolved inventory. Reuse only
+    /// successful graph construction; current receipt states and execution authority stay separate.
+    pub(super) fn prerequisite_order(
+        &self,
+        injection: &CompleteDelegatedInjection,
+        compute: impl FnOnce() -> Result<Vec<String>>,
+    ) -> Result<Rc<Vec<String>>> {
+        let key = self.instruction_key(injection).map(|owner| (self.records.len(), owner));
+        if let Some(value) = key.and_then(|key| self.memo.borrow().prerequisite_orders.get(&key).cloned()) {
+            return Ok(value);
+        }
+        let value = Rc::new(compute()?);
+        if let Some(key) = key {
+            self.memo.borrow_mut().prerequisite_orders.insert(key, Rc::clone(&value));
         }
         Ok(value)
     }

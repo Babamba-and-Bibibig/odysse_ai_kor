@@ -8,13 +8,13 @@
 
 ## v2 입력과 실제 실행
 
-새 요청에는 `schema`, `current_task`, `change_summary`, `definition`, `selections`, `execution_order`를 넣는다. `verification_evidence_files`와 기존 `runtime_paths`는 선택 사항이다. `definition.version`은 literal argv만 쓰는 1 또는 아래 시도별 결속을 지원하는 2다. 어느 버전도 `frozen`에는 `source`·`envelope`·`binary` 세 묶음이 모두 있어야 한다. 각 묶음과 검사의 `dependencies`는 `{id, source}` 목록이다.
+새 요청에는 `schema`, `current_task`, `change_summary`, `definition`, `selections`, `execution_order`를 넣는다. `verification_evidence_files`와 기존 `runtime_paths`는 선택 사항이다. 새 정의는 `definition.version:3`으로 성공 선행조건을 명시한다. 과거 1은 literal argv, 2는 시도별 argv 결속을 지원하며, 3도 그 결속을 유지한다. 이 번호는 request/plan v2 및 개정 request/plan v3와 별도다. 어느 버전도 `frozen`에는 `source`·`envelope`·`binary` 세 묶음이 모두 있어야 한다. 각 묶음과 검사의 `dependencies`는 `{id, source}` 목록이다.
 
 - 파일: `{"id":"config","source":{"kind":"file","path":"config.json","allow_missing":false}}`. 경로는 ProjectRoot 기준이다. 없음을 입력으로 사용할 의도가 있을 때만 `allow_missing:true`를 사용한다.
 - 구간: `{"id":"check-a","source":{"kind":"section","path":"verify.rs","begin":"// CHECK A BEGIN","end":"// CHECK A END"}}`. 시작·끝의 정확한 줄이 각각 한 번 있어야 하고 두 구분선을 포함한 실제 바이트를 해시한다. 줄번호는 받지 않는다. 위치·공백이 검사 의미에 영향을 주면 전체 파일을 입력으로 사용한다.
 - 트리: `{"id":"whole-source","source":{"kind":"tree","path":".","exclude":["target"]}}`. `source` 동결에는 ProjectRoot 전체 트리가 필수다. 제외 목록은 승인 범위의 산출물이어야 하며 입력을 숨기는 수단이 아니다. `.git`·`.xavi` 내부 저장 자료는 트리에서 제외하고 symlink·상위 경로 이동은 거절한다.
 
-`definition.checks`의 각 항목은 `id`, `acceptance`, `dependencies`, `command`, `environment_sensitive`를 모두 갖는다. `command`는 `{"program":"/exact/tool/path","args":["literal","arguments"],"cwd":".","environment":{}}` 형식이다. 프로그램은 절대 경로나 ProjectRoot 상대 경로다. `/` 없는 이름에 `environment.PATH`를 명시하면 그 PATH에서 찾으며 상대/빈 PATH 항목은 명령 cwd 기준이다. PATH가 없으면 기존 ProjectRoot 상대 의미를 유지한다. 프로젝트 파일을 명시하려면 `./프로그램`을 사용한다. 실제 호출 경로와 symlink 대상 신원을 함께 수집하고 실행 직전 수집한 호출 경로를 그대로 실행한다. 실행 시 지정 환경만 전달하므로 필요한 PATH·설정·도구체인 선택을 명시한다. 코드·helper·fixture·설정·위치 의존 여부는 root가 실제 호출 관계를 검토해 정의한다. Ody가 의미 의존성을 자동 추론하지 않는다.
+`definition.checks`의 각 항목은 `id`, `acceptance`, `dependencies`, `command`, `environment_sensitive`를 모두 갖고, 새 definition3에는 `requires_success` 목록이 필수다. 독립 검사는 `[]`를 명시한다. `command`는 `{"program":"/exact/tool/path","args":["literal","arguments"],"cwd":".","environment":{}}` 형식이다. 프로그램은 절대 경로나 ProjectRoot 상대 경로다. `/` 없는 이름에 `environment.PATH`를 명시하면 그 PATH에서 찾으며 상대/빈 PATH 항목은 명령 cwd 기준이다. PATH가 없으면 기존 ProjectRoot 상대 의미를 유지한다. 프로젝트 파일을 명시하려면 `./프로그램`을 사용한다. 실제 호출 경로와 symlink 대상 신원을 함께 수집하고 실행 직전 수집한 호출 경로를 그대로 실행한다. 실행 시 지정 환경만 전달하므로 필요한 PATH·설정·도구체인 선택을 명시한다. 코드·helper·fixture·설정·위치 의존 여부는 root가 실제 호출 관계를 검토해 정의한다. Ody가 의미 의존성을 자동 추론하지 않는다.
 
 도구는 정의와 실제 파일/구간/트리, 명령·환경·실행파일 바이트를 결속한다. 선택한 Cargo proxy가 호스트 PATH에서 독립적으로 발견한 Rustup과 같은 실제 파일/내용일 때만 호스트 Rustup의 고정 `which` 조회로 선택된 Cargo·rustc·해당 fmt/clippy/rustdoc 도구 신원을 수집한다. 명령의 PATH·파일 이름만으로 자동 실행을 허용하지 않고, 조회 환경은 HOME/CARGO_HOME/RUSTUP_HOME/RUSTUP_TOOLCHAIN 및 자동 설치 금지 값으로 한정한다. `+toolchain`과 실제 cwd를 반영한다. compiler 버전 조회를 위한 실행은 하지 않으며 선택된 compiler driver/LLVM 파일을 읽어 변경을 검출한다. 같은 pass의 파일 해시를 공유한다. 미확인 proxy도 일반 실행 도구로 선택할 수 있으나 자동 metadata 조회를 하지 않는다. 추가 wrapper·플러그인·공유 라이브러리·외부 상태 의존은 명시적으로 검토하며 현재 입력으로 입증할 수 없으면 `environment_sensitive:true` 또는 판정 보류로 남긴다. 후속 compiler runtime 신원 때문에 기존 snapshot과 달라지면 정식 입력 변경 검토로 처리하고 과거 정의·영수증·재생 자료를 재작성하지 않는다.
 
@@ -24,17 +24,42 @@ root는 `current_task`에 준비 산출물·준비 담당 역할/단계·실제 
 
 정의·명령의 좁은 보완이나 명시적 사용자 제외는 아래 v3 개정으로 기존 승인과 유효한 근거를 유지한다. 목표·구조·수용 조건을 다시 세우는 변경은 미수행 요구로 보고하고 현재 싸이클을 종료한다. 새 계획은 실제 사용자 Start 뒤 다음 싸이클에서 승인받는다. 문자열 변경만으로 전체 재계획을 결정하지 않는다. 현재 검증 역할 안의 준비 보완과 필요한 재검사는 정식 새 Stage8 시도로 처리하고, 제품 수정이 필요한 준비는 미수행으로 보고한다. 이미 시작/완료했거나 효과가 불명인 예약을 호스트 권한 변경·명령 수정으로 재시작하지 않는다.
 
+<a id="success-prerequisites"></a>
+
+### definition3: 순서와 성공 선행조건
+
+`dependencies`는 실제 입력 바이트이고 `requires_success`는 성공해야 하는 검사 ID다. `execution_order`는 실행 순서일 뿐 성공 관계가 아니다. A·B·D는 `requires_success:[]`, C만 `["A"]`이면 A 실패 뒤 B와 D를 실행하고 C는 A 실패로 UNRUN이다. 필요한 이유는 기존 `current_task`와 검토 사유에 쓴다. 존재하지 않는 ID·중복·자기 참조·순환은 준비 오류다. 개정에서는 제외를 포함한 전체 요구로 ID를 검증하며, 실제 실행할 선행 항목은 채택을 통한 간접 관계까지 앞에 배치한다.
+
+adapter는 준비한 검사만 `snapshot.checks`에 넣고 실제로 읽지 못한 검사에는 `unavailable_checks[id]:{field,target,error}`를 기록한다. 두 집합이 활성 검사를 정확히 나눠 덮으며 caller가 이 관측을 제출하거나 빈 정상 inputs·가짜 hash로 대체할 수 없다. 공통 source/envelope/binary 실패·경로/권한 손상은 전체 오류다. 원래 준비 불가였던 검사는 같은 시도에서 몰래 실행 가능으로 바꾸지 않고, 후속 capture는 그 관측을 보존하면서 공통 입력과 처음 준비된 검사를 확인한다. 준비됐던 입력이 나중에 사라지면 기존 전체 입력 보호를 적용한다.
+
+후보의 과거 PASS 유효성과 이번 성공 선행조건은 별개다. 아직 선행 검사가 진행 전이면 계획 준비를 거부하지 않고 기다리며, 선행 FAIL·제외·준비 불가로 막히면 이번 채택 행은 UNRUN이다. 기존 PASS 원문은 유지한다. Reserved/Started의 종료 불명은 다른 실행도 막고 NotStarted는 실제 미시작 사실로 보존하며 같은 예약을 재사용하지 않는다.
+
+모든 실행 가능한 선택 항목을 처리한 뒤 `result`로 봉인한다. 진행 조회는 status/current_view를 사용한다. 실제 저장된 철회나 검토된 과제 변경이면 남은 실행을 강제하지 않고 실제 결과를 반환한다. 입력 손상·효과 불명도 보호하며 이를 가짜 결과로 봉합하지 않는다. 새 일반/개정 출력 선언은 각각 `ODY_STAGE8_INDEPENDENT_CHECK_MATRIX_CONTRACT_V1/V2`로 선택하며 matrix의 기존 V1/V2 행·출처 의미를 유지한다. 과거 정의1/2와 출력 선언은 원래 직렬화·첫 실패 정책으로 판독한다. 설치만으로 진행 중인 정의를 바꾸지 않는다.
+
+새 요청의 최소 구조 예시다. 파일·도구·수용 조건은 실제 승인 작업에 맞춰 작성한다.
+
+```json
+{"schema":"ody.stage8-work-request.v2","current_task":"승인된 검사와 실제 성공 의존성 검토","change_summary":"현재 정의와 준비 근거",
+ "definition":{"version":3,"frozen":{
+   "source":[{"id":"source","source":{"kind":"tree","path":".","exclude":["target"]}}],
+   "envelope":[{"id":"check","source":{"kind":"file","path":"verify.sh","allow_missing":false}}],
+   "binary":[{"id":"candidate","source":{"kind":"file","path":"candidate","allow_missing":false}}]},
+   "checks":[{"id":"A","acceptance":"승인된 실제 기대 동작","dependencies":[{"id":"check","source":{"kind":"file","path":"verify.sh","allow_missing":false}}],
+     "command":{"program":"/bin/sh","args":["verify.sh"],"cwd":".","environment":{}},"environment_sensitive":false,"requires_success":[]}]},
+ "selections":[{"id":"A","action":{"kind":"execute"},"reason":"현재 실행이 필요한 근거","reviewed_changes":[]}],"execution_order":["A"]}
+```
+
 <a id="definition-revision"></a>
 
 ## v3: 기존 승인 안의 좁은 정의 개정
 
-`definition.version`(1/2)은 argv 표현 형식이다. 별도의 `definition_revision`은 같은 승인 아래 정의가 바뀐 이력이며, 새 요청에서는 **저장된 개정 전환의 record_id**를 지정한다. Ody가 직전 유효 정의·고정 사건·단조 증가 순번·실제 사용자 참조를 산출한다. 기존 v1/v2 바이트·영수증·FAIL/UNRUN을 재작성하지 않는다.
+`definition.version`(1/2/3)은 argv와 성공 의존성의 정책 버전이다. 별도의 `definition_revision`은 같은 승인 아래 정의가 바뀐 이력이며, 새 요청에서는 **저장된 개정 전환의 record_id**를 지정한다. Ody가 직전 유효 정의·고정 사건·단조 증가 순번·실제 사용자 참조를 산출한다. 기존 v1/v2 바이트·영수증·FAIL/UNRUN을 재작성하지 않는다.
 
 1. 현재 담당의 실행·불명 효과를 정리하고 실제 반환 및 새 입력을 검토한다. 정의가 같고 현재 역할 안에서 새 실행이 필요하면 정식 같은 단계 재시도를 사용한다. 제품 파일/fixture 수정은 하지 않는다. 정의 변경이 필요하면 읽기 호출 `cycle transition`이 제공하는 실제 근거와 쓰기 argv를 사용한다.
 2. 기존 전환 요청에 `verification_revision`을 추가한다. Stage8에서는 `target:8`, `change_kind:scoped-work|preparation`을 사용한다. `target:7` 역단계나 `target:2/full-replan`은 신규 실행 경로가 아니다. 기존 현재 반환·유지 산출물·의존성 검토는 그대로 필요하다. 추가 객체는 `{definition, changes:[{check_id,reason}], exclusions:[{check_id,selector,user_input_record_id,reason,limitation}], scope_reason}`다. `changes`는 유지·수정·추가·제외할 전체 요구를 정확히 한 번씩 검토한다. `scope_reason`에 목표·구조·수용 조건이 기존 승인 안인 이유를 설명한다.
 3. 전환은 `ody.stage-transition.v2`로 개정과 새 시도를 원자적으로 저장한다. 전체 제외 항목은 새 `definition.checks`에서 빼되 기존 전체 요구와 제외 근거에 남긴다. `selector:null`은 전체 검사 제외, 문자열은 정확한 하위 검사 선택자다. 처음 하위 항목을 제외할 때는 그 명령을 실제로 수정해 새로 실행하며 aggregate PASS를 개별 하위 검사 PASS로 분해하지 않는다. 선택자의 앞뒤 공백·제어문자는 저장 전에 거절하고 자동 trim하지 않는다. 나중에 전체 검사 제외로 넓히면 기존 하위 제외 객체를 그대로 남기고 새 전체 제외와 실제 사용자 근거를 추가한다. 해당 검사는 실행하지 않으며 전체 행 하나를 UNRUN으로 유지한다. 제외는 같은 승인 뒤 실제 UserBoundary를 참조하고 기존 제외를 조용히 취소하지 않는다. 빈 적용 정의·수용 조건 완화·환경 민감성 해제는 좁은 개정으로 허용하지 않는다.
 4. 새 Stage8 요청은 `schema:ody.stage8-work-request.v3`, `definition_revision:<저장한 전환 ID>`와 그 전환의 정확한 활성 `definition`을 사용한다. 나머지 선택·실제 capture·준비/위임은 기존 계약을 따른다. 저장 지시는 `ody.stage8-work-plan.v3`, 실제 영수증은 `ody.verification-run.v3`이며 같은 개정에 결속된다. 형식만 v3로 바꾸거나 과거 개정을 참조해 정의를 바꿀 수 없다.
-5. 영향 없는 직접 원본 PASS만 현재 입력·모든 중간 변경과 개정 검토 후 채택한다. 바뀐 명령·이후 FAIL·A→B→A·환경 민감 결과와 다른 Adopt는 재사용하지 않는다. 새 입력 대기·단일 예약·첫 실패 중단·원래 결과 반환·봉인 뒤 실행 금지·누적 사용자 철회는 그대로 적용한다.
+5. 영향 없는 직접 원본 PASS만 현재 입력·모든 중간 변경과 개정 검토 후 채택한다. 바뀐 명령·이후 FAIL·A→B→A·환경 민감 결과와 다른 Adopt는 재사용하지 않는다. 새 입력 대기·단일 예약·버전별 실패 범위·원래 결과 반환·봉인 뒤 실행 금지·누적 사용자 철회를 유지한다. 검토된 1/2→3 전환에서 성공 선행조건이 없는 검사에 None→명시적 빈 목록만 추가된 경우는 기존 의미가 같다고 판정한다. 관계 추가/삭제·명령/입력 변경·제외·A→B→A는 계속 재사용을 막고 정책 버전 역행은 허용하지 않는다.
 
 공식 `result`는 정확한 correlation line 뒤 `XAVI_STAGE8_CHECK_MATRIX_V2`와 `xavi.stage8-check-matrix.v2` JSON을 만든다. `definition_revision`, 전체 `rows`, `coverage.required/active/excluded`, `scope`, `limitations`, 검사별 상세·실제 영수증 근거가 함께 저장·검증된다. 전체 제외 행은 UNRUN이다. **RequiredSetSatisfied**는 현재 적용 검사가 충족됐다는 별도 판정이며 제외 항목의 PASS가 아니다. Stage9는 현재 적용 항목과 정확한 제외 근거를 함께 검증하고 보고서에 개정·전체/적용 수·제외 사유·미검증·신규/채택 수를 표시한다. 빈 적용 집합이나 미충족 항목을 성공으로 처리하지 않고 최종 완료 판단은 실제 남은 수용 조건에 따른다.
 
@@ -42,7 +67,7 @@ root는 `current_task`에 준비 산출물·준비 담당 역할/단계·실제 
 
 ### 정의를 유지하는 시도별 argv
 
-`definition.version:2`에서는 `command.argument_bindings`의 0부터 시작하는 argv 위치에 빈 문자열 슬롯을 명시한다. 예를 들어 `args:["scripts/verify.sh","--attempt","","--output-root",""]`, `argument_bindings:{"2":{"kind":"attempt-id"},"4":{"kind":"runtime-directory","path":"adapter/output"}}`를 사용한다. 등록된 결속 규칙도 불변 정의에 포함된다. runner는 원래 주입의 cycle/attempt와 저장된 BootstrapRoot에서만 다음 값을 계산한다.
+`definition.version:2/3`에서는 `command.argument_bindings`의 0부터 시작하는 argv 위치에 빈 문자열 슬롯을 명시한다. 예를 들어 `args:["scripts/verify.sh","--attempt","","--output-root",""]`, `argument_bindings:{"2":{"kind":"attempt-id"},"4":{"kind":"runtime-directory","path":"adapter/output"}}`를 사용한다. 등록된 결속 규칙도 불변 정의에 포함된다. runner는 원래 주입의 cycle/attempt와 저장된 BootstrapRoot에서만 다음 값을 계산한다.
 
 - `attempt-id`: `<cycle-id>-stage8-attempt<sequence>`.
 - `runtime-directory`: `<BootstrapRoot>/.xavi/validation/<cycle-id>/stage8-attempt<sequence>/runtime/<path>`. `path`는 빈 구성요소·`.`·`..`·절대 경로·역슬래시·제어문자가 없는 상대 경로다. runner가 현재 시도의 이 디렉터리를 준비하고 기존 scope/effect 검사를 실제 argv에 적용한다.
@@ -51,13 +76,23 @@ root는 `current_task`에 준비 산출물·준비 담당 역할/단계·실제 
 
 유효한 원래 PASS가 있으면 근거 없는 Execute를 거절한다. root가 실제 변경을 검토한 Adopt 또는 필요한 새 실행으로 정리한다. 명시적 재실행에는 해당 selection의 `rerun_request`로 실제 UserBoundary의 SourceRef(`record_id`, `order`, `payload_sha256`, `envelope_sha256`)를 연결한다. root는 원문이 그 검사의 재실행 요청인지 해석해야 하며 임의 사용자 메시지를 근거로 삼지 않는다. 요청은 원래 PASS 뒤에 있어야 하고 검사별 실행 예약 때 한 번 소비된다. producer의 실제 NotStarted가 확인되면 정식 새 시도에서 원래 요청을 이어 사용할 수 있지만, 효과 불명·실제 시작 이후에는 같은 요청으로 재실행하지 않는다. 정의·명령·필수 목록은 실제 위임 Pre 이후 같은 승인 아래 임의 변경할 수 없다. 정상 파일 내용 변경은 정의를 바꾸지 않고 새 스냅샷으로 반영한다. 실제 정의 변경은 아래 좁은 정의 개정 또는 전체 재계획으로 검토하며 미실행 지시의 기존 Revise 경로는 유지한다.
 
-현재 Test 담당은 주입된 절대 `verification run --repo-root ... --injection-record-id ... --check-id ...`를 단독 명령으로 호출한다. embedded command를 따로 실행하지 않는다. runner가 기존 범위 검사·담당/주입·PASS 필요성·전체 입력·순서·앞선 FAIL을 확인하고 SQLite에 단일 실행 예약을 먼저 저장한다. 같은 cycle/attempt/check는 도구 ID가 달라도 하나의 실행이다. 동시 요청의 승자만 시작하며 재전달은 기존 영수증 요약을 반환한다. 기존 경로 정책·host 권한을 넓히지 않고 현재 지시의 tmp/runtime과 새 출력 파일만 준비한다. 첫 FAIL 뒤 다음 검사는 시작하지 않는다.
+현재 Test 담당은 주입된 절대 `verification run --repo-root ... --injection-record-id ... --check-id ...`를 단독 명령으로 호출한다. embedded command를 따로 실행하지 않는다. runner가 기존 범위 검사·담당/주입·PASS 필요성·전체 입력·순서·버전별 성공 선행조건을 확인하고 SQLite에 단일 실행 예약을 먼저 저장한다. 같은 cycle/attempt/check는 도구 ID가 달라도 하나의 실행이다. 동시 요청의 승자만 시작하며 재전달은 기존 영수증 요약을 반환한다. 기존 경로 정책·host 권한을 넓히지 않고 현재 지시의 tmp/runtime과 새 출력 파일만 준비한다. definition3은 종료가 확인되고 입력이 보존된 실패 뒤 독립 검사를 계속하며 성공 선행조건을 충족하지 못한 검사만 UNRUN으로 남긴다. 과거 definition1/2는 첫 FAIL 뒤 신규 실행을 중단한다.
 
 `verification status --repo-root ... --run-id ...`는 실제 마지막 관측을 반환한다. `start-unconfirmed`는 예약 후 시작 여부 불명, `completion-unobserved`는 spawn 관측 후 종료 불명이며 둘 다 재실행 근거가 아니다. `not-started`는 producer가 실제 setup/spawn 실패를 확인한 경우다. 같은 예약을 다시 시작하지 않으며 정식 반환 검토·새 시도를 거친다. host 승인 대기/거부는 기존 host 증거로 판단한다. PID 부재·시간 만료·응답 유실로 종료/실패를 합성하거나 대기 시간을 실행 제한으로 사용하지 않는다.
 
 `verification result --repo-root ... --injection-record-id ... --scope <실제 범위> --limitations <한계>`가 최종 전체 입력과 실제 출력 파일 해시를 확인하고 CHECK 표·타입·경로·해시·실행/채택 근거를 조립한다. 모두 Adopt인 경우도 최종 입력 관측이 필요하다. AI는 설명만 제공하고 도구의 정확한 correlated 반환을 사용한다. PASS는 이 계약에서 **완전한 검사 프로그램의 exit 0**을 뜻한다. 단순 준비·screenshot 생성·브라우저 기동 성공을 품질 판정으로 등록하지 않는다. 수동/live 판단이 필수이면 그 판정까지 포함하는 검증 adapter가 필요하며 근거가 없으면 UNRUN/보류로 남긴다.
 
-실행 영수증은 기존 canonical DB의 typed control(`VerificationExecution`, 코드 14)에 원래 주입·binding과 결속된다. 원문/해시는 보존하고 현재 관측·반환 수락·판단 대안·보고 재생이 같은 검증을 사용한다. 출력 일부가 유실돼도 실제 비정상 종료와 유효한 전후 입력이 확인되면 FAIL·잔여 UNRUN을 반환하며, 관측 오류(`observation_error`)와 남아 있는 출력 해시를 그대로 포함한다. 관측 오류가 있는 exit 0을 PASS로 인증하거나 오류를 반환에서 숨기는 것은 거절한다. 설명 정정은 기존 FAIL/UNRUN을 유지하며 재실행 권한이 아니다. 시작/종료가 불명인 프로세스를 자동 복구·재시작하는 기능은 제공하지 않는다. source/envelope/binary의 전후 대조는 파일 잠금이나 등록 스크립트 내부의 임의 실행 sandbox를 뜻하지 않는다.
+실행 영수증은 기존 canonical DB의 typed control(`VerificationExecution`, 코드 14)에 원래 주입·binding과 결속된다. 원문/해시는 보존하고 현재 관측·반환 수락·판단 대안·보고 재생이 같은 검증을 사용한다. 출력 일부가 유실돼도 실제 비정상 종료와 유효한 전후 입력이 확인되면 그 FAIL과 실제 후속 PASS/FAIL/UNRUN을 반환하며, 관측 오류(`observation_error`)와 남아 있는 출력 해시를 그대로 포함한다. 관측 오류가 있는 exit 0을 PASS로 인증하거나 오류를 반환에서 숨기는 것은 거절한다. 설명 정정은 기존 FAIL/UNRUN을 유지하며 재실행 권한이 아니다. 시작/종료가 불명인 프로세스를 자동 복구·재시작하는 기능은 제공하지 않는다. source/envelope/binary의 전후 대조는 파일 잠금이나 등록 스크립트 내부의 임의 실행 sandbox를 뜻하지 않는다.
+
+<a id="read-verification-evidence"></a>
+
+### 완료된 실행의 로그 읽기
+
+`verification read-evidence --repo-root <BootstrapRoot> --run-id <원래 실행> --path <정확한 BootstrapRoot 상대 파일>`은 저장된 완료 실행에 연결된 기존 자료만 읽는다. status의 `artifact_read_argv`는 원래 stdout/stderr와 run을 채운 명령이고, 주입의 `read_evidence_argv`는 정확한 선언 파일을 지정할 형식이다. 임의 `tar`나 인터프리터 실행 권한을 넓히지 않는다. 현재 root는 같은 활성 cycle의 이전 실행도, 현재 Test는 자기 원래 지시의 실행만 읽는다. FAIL·입력 검토 대기·봉인은 읽기를 막지 않으며 FinalClose 뒤 새 요청이나 과거 Test의 실행권은 허용하지 않는다.
+
+자료 범위는 원영수증의 artifact, 원래 시도의 정확한 `verification_evidence_files`, 또는 `runtime_paths.output_roots` 중 해당 검사 명령에만 결속된 출력 디렉터리의 정확한 파일이다. 여러 검사 명령이 같은/겹치는 runtime을 사용하면 그것만으로 파일 소유를 확정하지 않는다. 필요한 archive를 정확히 선언하는 기존 준비 계약을 사용한다. `original_sha256`은 완료 당시 실제로 저장된 해시이며, 최초 해시가 없는 archive에서는 null이다. `observed_sha256`과 `member_sha256`은 이번 조회의 관측이며 소급 실행 영수증·검사 PASS가 아니다.
+
+plain tar의 한 일반 파일은 `--member './process/example.stderr'`로 읽는다. 선행 `./`만 비교 시 허용하며 원래 member 이름도 반환한다. 링크·중복 member·절대/상위 이탈·파일 변조는 거부하고 디스크로 추출하지 않는다. `--max-bytes`는 JSON·연속 읽기 명령·개행을 포함한 총 응답 바이트 예산이다(기본8192). UTF-8 로그의 `content`와 범위를 확인하고 다음 페이지는 `next_argv`의 `--offset`·관측 `--sha256`을 그대로 사용한다. 출력 예산이 신원과 원문을 담기에 부족하거나 로그가 UTF-8이 아니면 해당 읽기의 오류로 알린다. 경로/member/해시 오류는 원래 DB·파일·FAIL/UNRUN·봉인·권한을 변경하지 않으며 독립 실행의 중단 사유가 아니다.
 
 <a id="input-review-and-confirmed-no-commit"></a>
 
@@ -65,7 +100,7 @@ root는 `current_task`에 준비 산출물·준비 담당 역할/단계·실제 
 
 새 대화 원문은 계속 정식 UserBoundary로 저장한다. 현재 root는 `verification review-inputs --repo-root <BootstrapRoot> --injection-record-id <현재 주입>`으로 아직 검토하지 않은 원문과 정확한 참조를 읽는다. 같은 명령에 `--input-json '{"through":"<마지막 입력 record_id>","decision":"continue-unchanged","reason":"<범위·수용 조건·입력에 미치는 실제 영향 판단>"}'`를 넣으면 해당 입력까지 빠짐없이 검토를 저장한다. 실제 변경이면 `change-required`를 쓴다. 문구·키워드로 의미를 자동 판정하지 않는다. Test 담당은 읽기만 가능하다.
 
-새 검토는 별도 canonical control `VerificationInputReview`(wire16, `ody.verification-input-review.v2`)이며 현재 root·원래 주입·정확한 입력 원문 참조에 묶인다. 작성자 신원은 정식 `RecoveryAuthority`와 현재 root 경계의 실제 session/turn으로 구성하고, `root`·`inputs`에는 원래 사용자 출처의 정확한 참조를 보존한다. 기존 지시·채택 검토·승인·attempt를 수정하지 않는다. 미검토 상태에서는 신규 예약과 최초 결과 봉인을 기다리고, 무영향 검토 뒤 같은 시도의 미예약 검사만 계속한다. 이미 봉인된 결과는 새 입력 검토가 남아 있어도 원래 result 명령으로 읽기 전용 조립·반환한다. root는 새 입력을 검토하기 전에는 그 반환을 판단할 수 없다. 이미 실행한 PASS/FAIL·효과 불명 예약을 재실행할 권한이 아니다. source/envelope/binary·수용 조건·선행 FAIL 검사는 그대로 적용한다.
+새 검토는 별도 canonical control `VerificationInputReview`(wire16, `ody.verification-input-review.v2`)이며 현재 root·원래 주입·정확한 입력 원문 참조에 묶인다. 작성자 신원은 정식 `RecoveryAuthority`와 현재 root 경계의 실제 session/turn으로 구성하고, `root`·`inputs`에는 원래 사용자 출처의 정확한 참조를 보존한다. 기존 지시·채택 검토·승인·attempt를 수정하지 않는다. 미검토 상태에서는 신규 예약과 최초 결과 봉인을 기다리고, 무영향 검토 뒤 같은 시도의 미예약 검사만 계속한다. 이미 봉인된 결과는 새 입력 검토가 남아 있어도 원래 result 명령으로 읽기 전용 조립·반환한다. root는 새 입력을 검토하기 전에는 그 반환을 판단할 수 없다. 이미 실행한 PASS/FAIL·효과 불명 예약을 재실행할 권한이 아니다. source/envelope/binary·수용 조건·버전별 성공 선행조건 검사는 그대로 적용한다.
 
 과거 `ody.verification-input-review.v1`은 당시의 runtime 복사·참조 계약으로 읽는다. 사용자 신원을 작성자로 복사한 v1을 올바른 root 신원으로 보정하지 않으며, 공통 복구는 계속 `Ambiguous`로 판정한다. 정상 root 신원을 갖춘 v1은 `Exact`를 유지한다. 기존 기록 바이트·해시·종료 상태는 변경하지 않는다.
 
@@ -126,9 +161,11 @@ dispatch는 선택을 실행 전 검증하고 현재 cycle·attempt·owner·승�
 3. 기존 `static` 묶음의 format·regression·release를 각각 호출할 수 있게 분리한다. 이들을 하나의 필수 검사로 승인했다면 root가 요구를 유지하며 하위 검사 계획을 먼저 명시해야 한다. 부분 실행을 전체 묶음의 신규 실행 성공으로 기록하지 않는다.
 4. 채택 근거는 별도 `adopted` 항목으로 원래 반환/검사·입력·변경 검토에 연결한다. `.status` 파일을 복사하지 않고 `executed` 목록에도 넣지 않는다. 전체 필수 검사표에는 해당 성공이 채택임을 남긴다.
 5. 매 실제 실행 전후에 같은 시도의 source·envelope·binary 전체 snapshot을 대조한다. 중간 수정은 거절하고 새 시도에서 영향을 다시 판단한다. 전체 hash 보호를 항목별 hash로 대체하지 않는다.
-6. `execution_order`만 실행한다. 첫 필수 FAIL이면 후속 신규 실행을 중단하고 UNRUN으로 유지한다. 이미 검토한 유효한 채택 PASS·원래 FAIL·남은 UNRUN을 서로 구분한다. live checkpoint·승인·실제 결과 검토를 자동 통과시키지 않는다.
+6. 제품 검증기에도 순서와 성공 선행조건을 구분한다. 새 definition3은 `execution_order` 안의 독립 검사를 계속하고 `requires_success`가 충족되지 않은 검사만 UNRUN으로 둔다. 자동 테스트 성공을 별도 빌드와 모든 기능 검사의 일괄 선행조건으로 삼지 않는다. 모델을 실제로 쓰는 검사만 모델 가용성에 연결하고, 기존 binary를 사용하면 새 빌드 성공의 산출물로 꾸미지 않는다. 과거 v1/definition1·2 결과는 당시 첫 실패 중단 계약으로 읽는다. 이미 검토한 유효한 채택 PASS·원래 FAIL·남은 UNRUN을 서로 구분한다. live checkpoint·승인·실제 결과 검토를 자동 통과시키지 않는다.
 
 로그 준비/append 분기만 수정했다면 새 전체 envelope를 고정하고 그 분기와 남은 필수 검사만 선택할 수 있다. 공통 helper·제품/binary/fixture/config가 바뀌었다면 관련 항목을 함께 다시 검사한다. 범위가 불명확하면 이유와 필요한 검사를 명시한다. 자동 전체 재사용/자동 전체 재실행 규칙을 두지 않는다.
+
+제품의 최종 정리 확인에서는 원래 관측 읽기와 성공 요구를 분리한다. `prior` 같은 조회가 PASS만 제공하면 PASS/FAIL/UNRUN/기록 없음과 실제 정리 사실을 읽도록 별도 제품 과제에서 보완한다. Ody 수정만으로 wrapper 내부의 독립 하위 검사나 수신자 제품 소스가 수정됐다고 하지 않는다.
 
 ## 반환·복구·보고
 
@@ -172,7 +209,7 @@ dispatch는 선택을 실행 전 검증하고 현재 cycle·attempt·owner·승�
 }
 ```
 
-위 hash는 예시 자리표시자이며 실제 입력/반환에는 도구가 계산한64자리 값을 사용한다. `frozen_before/after`는 계획의 전체 목록과 일치해야 한다. `executed`는 계획 순서의 앞부분이며 첫 FAIL 뒤 새 실행을 포함할 수 없다. 미실행 사유는 각 검사의 실제 결과 설명에 남긴다. 채택 항목은 원래 출처와 PASS를 유지하고 실행했다고 표시하지 않는다.
+위 hash는 예시 자리표시자이며 실제 입력/반환에는 도구가 계산한64자리 값을 사용한다. `frozen_before/after`는 계획의 전체 목록과 일치해야 한다. 기존 v1/definition1·2에서 `executed`는 계획 순서의 앞부분이며 첫 FAIL 뒤 새 실행을 포함할 수 없다. 새 definition3은 실제 영수증 순서와 일치하는 중복 없는 부분열이고, 건너뛴 항목에는 실제 준비 불가·선행 실패/제외/미결정의 근거가 있어야 한다. 채택 후보도 현재 선행조건이 막히면 이번 행은 UNRUN이며 원래 PASS를 수정하지 않는다. 채택 수는 이번 실제 PASS 채택 행만 센다. 미실행 사유는 각 검사의 실제 결과 설명에 남긴다. 채택 항목은 원래 출처와 PASS를 유지하고 실행했다고 표시하지 않는다.
 
 반환은 정식 저장·root 검토를 거친다. 선택 검증의 같은 시도에서는 후속 반환도 기존 FAIL 항목과 잔여 UNRUN을 유지해야 한다. 전체 결과를 FAIL로 남긴 채 실패 항목만 PASS로 바꾸거나 잔여 검사를 실행하는 것도 거절한다. 같은 검사 결과의 설명·근거만 정정하는 후속 반환은 가능하다. 거절된 실제 최종 반환은 기존 복구 증거로 보존하며 원래 FAIL을 덮지 않는다. 필요한 재실행은 정식 판단을 거친 새 시도에서 수행한다. 정상 전이, 미확정 효과의 복구, 실제 Stop/FinalClose는 바꾸지 않는다. 보고 입력·HTML은 신규 실행/이전 PASS 채택/UNRUN 수를 분리하며 모든 과거 실패를 보존한다. 단위 검사·입력 크기·설치 성공을 실전 토큰 절감이나 전체 원인 해결로 보고하지 않는다.
 
