@@ -1660,24 +1660,31 @@ fn delegated_execution_contract(
     if stage == CanonicalStage::Verification {
         return Ok((
             STAGE8_CHECK_MATRIX_OUTPUT_CONTRACT,
-            "실행 또는 결과 근거를 조작하지 마세요. Stage 9 재조회까지 모든 검증 근거를 \
-             보존하고 갱신·삭제·이동·덮어쓰기를 하지 마세요. 관리형 v2는 runner가 생성한 출력만 \
-             허용하며 기존 자유형 출력 파일은 명시적으로 선언해야 합니다.",
-            "테스트 starter의 실행, 증거 및 입력 검토 규칙 전체를 적용하세요. \
-             exit_code와 명시적인 결과 계약을 확인하세요. 진단용 stderr만으로는 FAIL이 아닙니다. \
-             실행기 또는 선언된 직접 캡처를 통해 원시 바이트를 보존하세요. \
-             모델에 표시된 출력에서 원시 바이트를 재구성하지 마세요. 식별자/해시는 도구 코드에서 비교하세요. \
-             필수 실시간 검토를 유지하세요. EOF는 입력 누락이지 통과한 체크포인트가 아닙니다. \
+            "실행이나 결과 근거를 만들어 내지 마세요. 모든 검증 근거를 \
+             Stage 9 재확인까지 보존하고 수정·삭제·이동·덮어쓰기를 하지 마세요. 관리형 v2는 \
+             실행기가 생성한 출력만 허용하며, 레거시 출력 파일은 명시적으로 선언해야 합니다.",
+            "Test starter의 실행, 근거 및 입력 검토 규칙 전체를 적용하세요. \
+             exit_code와 명시적 결과 계약을 확인하세요. 진단용 stderr만으로는 FAIL이 아닙니다. \
+             실행기 또는 선언된 직접 캡처를 통해 원시 바이트를 보존하세요. 모델에 표시된 출력에서 이를 재구성하지 \
+             마세요. 도구 코드에서 식별자/해시를 비교하세요. 필수 실시간 검토를 \
+             유지하세요. EOF는 입력 누락이며 통과한 체크포인트가 아닙니다. 관리형 \
+             실행기의 stdin은 닫혀 있으며 실시간 프로그램 입력은 지원되지 않습니다. definition3의 \
+             command.input_mode를 선언하세요. 대화형 입력 요구사항은 preparation-unavailable이며 PASS가 아닙니다. \
+             query_grants_execution은 조회 권한으로만 해석하세요. current_execution은 \
+             현재 시작/봉인 조건을 설명합니다. 더 이상 권장되지 않는 execution_authorized 별칭은 \
+             기존 권한을 취소하지 않습니다. 실행 전에 충족되어야 할 조건을 다시 확인합니다. \
+             외부 PTY와 root의 review-inputs는 프로그램 stdin을 제공할 수 없습니다. 권한이 있는 \
+             native/free-form 경로만 실시간 입력을 사용할 수 있습니다. 관리형 정의를 하위 버전으로 낮추지 마세요. \
              승인된 작업에 브라우저 검증이 포함된 경우에만 먼저 \
-             skills/ody_skills/references/browser-verification.md 파일을 BootstrapRoot 아래에서 읽으세요. \
-             시간 경과에 따른 만료는 실행 권한을 부여하거나 제거하지 않습니다.",
-            "모든 필수 검사를 실제 근거와 사유를 갖춘 PASS·FAIL·UNRUN으로 반환하세요; \
-             실제 반환은 루트 검토 전까지 미판정 상태입니다.",
-            "첫 예상 밖 필수 검사 실패 또는 필수 근거 불일치 뒤에는 \
-             남은 검사를 중단하고 FAIL/UNRUN을 보존하세요. 계획된 negative 검사는 \
-             해당 계약으로 판단하세요. 같은 시도에서 제품·테스트·fixture 코드를 수정하거나 실패한 검사를 \
-             재실행하지 마세요. 보조 오류만으로 실행 중인 프로세스를 종료하거나 \
-             필수 실시간 검수를 우회하지 마세요; Test starter의 교정 절차를 따르세요.",
+             skills/ody_skills/references/browser-verification.md 문서를 BootstrapRoot 아래에서 읽으세요. \
+             경과 시간에 따른 만료는 실행 권한을 부여하거나 제거하지 않습니다.",
+            "모든 필수 검사를 실제 근거와 사유를 붙여 PASS, FAIL 또는 UNRUN으로 반환하세요. \
+             실제 반환은 root 검토 전까지 미판정 상태입니다.",
+            "예상하지 못한 첫 필수 검사 실패나 필수 근거 불일치가 발생하면 \
+             남은 검사를 중단하고 FAIL/UNRUN을 보존하세요. 계획된 부정 검사는 \
+             해당 계약에 따라 평가하세요. 제품/테스트/픽스처 코드를 수정하거나 실패한 검사를 \
+             같은 시도에서 다시 실행하지 마세요. 보조 오류만으로 실행 중인 프로세스를 종료하거나 \
+             필수 실시간 검토를 건너뛰지 말고 Test starter의 교정 절차를 따르세요.",
         ));
     }
     if matches!(stage, CanonicalStage::Implementation | CanonicalStage::Correction) {

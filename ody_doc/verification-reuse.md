@@ -8,6 +8,8 @@
 
 ## v2 입력과 실제 실행
 
+관리형 runner의 stdin은 닫혀 있으며 프로그램 실행 중 입력을 보내는 기능은 없다. definition3 `command.input_mode`에 `noninteractive` 또는 `interactive`를 선택적으로 선언한다. 명시된 대화형 요구는 준비 불가로 보존하고 해당 검사와 성공 의존 검사만 UNRUN으로 두며 독립 검사는 기존 조건으로 처리한다. 생략한 과거 정의의 직렬화와 EOF/실패 결과는 바꾸지 않는다. 외부 PTY나 아래 root의 후속 입력 검토는 프로그램 stdin 통로가 아니다.
+
 새 요청에는 `schema`, `current_task`, `change_summary`, `definition`, `selections`, `execution_order`를 넣는다. `verification_evidence_files`와 기존 `runtime_paths`는 선택 사항이다. 새 정의는 `definition.version:3`으로 성공 선행조건을 명시한다. 과거 1은 literal argv, 2는 시도별 argv 결속을 지원하며, 3도 그 결속을 유지한다. 이 번호는 request/plan v2 및 개정 request/plan v3와 별도다. 어느 버전도 `frozen`에는 `source`·`envelope`·`binary` 세 묶음이 모두 있어야 한다. 각 묶음과 검사의 `dependencies`는 `{id, source}` 목록이다.
 
 - 파일: `{"id":"config","source":{"kind":"file","path":"config.json","allow_missing":false}}`. 경로는 ProjectRoot 기준이다. 없음을 입력으로 사용할 의도가 있을 때만 `allow_missing:true`를 사용한다.
@@ -18,7 +20,7 @@
 
 도구는 정의와 실제 파일/구간/트리, 명령·환경·실행파일 바이트를 결속한다. 선택한 Cargo proxy가 호스트 PATH에서 독립적으로 발견한 Rustup과 같은 실제 파일/내용일 때만 호스트 Rustup의 고정 `which` 조회로 선택된 Cargo·rustc·해당 fmt/clippy/rustdoc 도구 신원을 수집한다. 명령의 PATH·파일 이름만으로 자동 실행을 허용하지 않고, 조회 환경은 HOME/CARGO_HOME/RUSTUP_HOME/RUSTUP_TOOLCHAIN 및 자동 설치 금지 값으로 한정한다. `+toolchain`과 실제 cwd를 반영한다. compiler 버전 조회를 위한 실행은 하지 않으며 선택된 compiler driver/LLVM 파일을 읽어 변경을 검출한다. 같은 pass의 파일 해시를 공유한다. 미확인 proxy도 일반 실행 도구로 선택할 수 있으나 자동 metadata 조회를 하지 않는다. 추가 wrapper·플러그인·공유 라이브러리·외부 상태 의존은 명시적으로 검토하며 현재 입력으로 입증할 수 없으면 `environment_sensitive:true` 또는 판정 보류로 남긴다. 후속 compiler runtime 신원 때문에 기존 snapshot과 달라지면 정식 입력 변경 검토로 처리하고 과거 정의·영수증·재생 자료를 재작성하지 않는다.
 
-`selections`는 모든 필수 ID마다 `{id, action, reason, reviewed_changes}`를 갖는다. action은 `{"kind":"execute"}`, `{"kind":"adopt","source":<직접 원본 SourceRef>}`, `{"kind":"undetermined"}`다. 실행 ID만 `execution_order`에 넣고 임의 해시나 저장된 work-plan을 새 요청으로 제출하지 않는다. `verification prepare --repo-root <BootstrapRoot> --input-json <새 요청>`은 재사용 후보·변경 검토 참조·미확인 실행 ID와 실제 dispatch와 같은 `dispatch_preflight.valid/error`·`definition_locked_by`를 보여 준다. 체크가 한 번도 시작되지 않았어도 위임 Pre로 정의가 고정될 수 있다. prepare의 JSON 반환 성공과 실행 허가는 다르며 `execution_authorized`는 false다. 실제 도구 경로는 설치된 Ody의 절대 경로를 사용한다. 현재 입력은 정식 `cycle dispatch` stdin에 전달하며 dispatch가 다시 산출·검증한다.
+`selections`는 모든 필수 ID마다 `{id, action, reason, reviewed_changes}`를 갖는다. action은 `{"kind":"execute"}`, `{"kind":"adopt","source":<직접 원본 SourceRef>}`, `{"kind":"undetermined"}`다. 실행 ID만 `execution_order`에 넣고 임의 해시나 저장된 work-plan을 새 요청으로 제출하지 않는다. `verification prepare --repo-root <BootstrapRoot> --input-json <새 요청>`은 재사용 후보·변경 검토 참조·미확인 실행 ID와 실제 dispatch와 같은 `dispatch_preflight.valid/error`·`definition_locked_by`를 보여 준다. 체크가 한 번도 시작되지 않았어도 위임 Pre로 정의가 고정될 수 있다. prepare의 JSON 반환 성공과 실행 허가는 다르다. `query_grants_execution:false`는 이 조회가 새 실행권을 주지 않는다는 뜻이며 `execution_authorized:false`는 같은 뜻의 deprecated 호환 별칭이다. 현재 실행 조건과 실제 실행 직전의 판정을 이 별칭으로 대신하지 않는다. 실제 도구 경로는 설치된 Ody의 절대 경로를 사용한다. 현재 입력은 정식 `cycle dispatch` stdin에 전달하며 dispatch가 다시 산출·검증한다.
 
 root는 `current_task`에 준비 산출물·준비 담당 역할/단계·실제 완료 근거·알려진 호스트 조건을 명시한다. 해당 check의 실제 명령·현재 호출에 적용 가능한 승인 근거 또는 미확인점·사용자 제외와 출처를 함께 연결한다. Ody 승인·OS 접근성/화면 기록 권한·호스트 sandbox 실행 허용·검사의 실제 환경 의존성을 구분하며, 구체적인 선택·전달 판단은 [운영 스킬](../skills/ody_skills/references/verification-selection.md#host-conditions-and-explicit-exclusions)을 따른다. 제품 준비는 승인된 Implementation/Correction 단계에서 완료하거나, 승인된 완전한 검사의 일부로 등록한 adapter가 수행한다. v2 Test 담당은 runner 밖에서 mkdir/redirect/Add File 또는 제품 prep을 실행하지 않는다. 증거 파일 선언은 runner 밖 쓰기 허가가 아니다. 준비가 없으면 실제 검사 미실행을 UNRUN과 구체적인 사유로 반환하고 root가 정상 matrix와 미수행 준비를 검토해 Stage9에 보고한다. 현재 Stage8에서 제품·fixture를 수정하거나 이전 단계로 돌아가지 않는다. 수정 권한을 얻으려고 FAIL을 만들지 않는다. 사용자 제외를 먼저 적용하며, 포함된 검사의 정확한 현재 `run_argv`에 필요한 호스트 승인이 이미 적용되지 않을 때 최초 시작 전에 요청한다. 이전 injection의 성공만으로 승인을 추정하거나 현재 호출을 포함하는 유효 승인에 재요청하지 않는다. `environment_sensitive`는 PASS 재사용 조건이며 호스트 권한이 아니다.
 
@@ -97,6 +99,8 @@ plain tar의 한 일반 파일은 `--member './process/example.stderr'`로 읽�
 <a id="input-review-and-confirmed-no-commit"></a>
 
 ## 실행 중 입력 검토와 확정 미커밋의 재처리
+
+`query_grants_execution:false`는 조회가 새 권한을 발급하지 않는다는 뜻이다. `execution_authorized:false`는 호환용 deprecated 별칭이며 현재 배정의 금지 판정이 아니다. 명시적인 `review-inputs`의 `current_execution`은 현재 담당·검토 상태·제한·미확정 예약·시작/봉인 조건을 기존 실행 판정으로 설명한다. 호스트 승인은 미확인으로 두고 실제 시작 때 재확인한다. 일반 run/result와 현재 상태 보기는 간단한 배정 상태만 사용하며 상세 설명을 매번 다시 계산하지 않는다. 조회 뒤 새 입력·철회가 오면 실제 최신 판정이 우선하고, 봉인·반환을 재개하지 않는다.
 
 새 대화 원문은 계속 정식 UserBoundary로 저장한다. 현재 root는 `verification review-inputs --repo-root <BootstrapRoot> --injection-record-id <현재 주입>`으로 아직 검토하지 않은 원문과 정확한 참조를 읽는다. 같은 명령에 `--input-json '{"through":"<마지막 입력 record_id>","decision":"continue-unchanged","reason":"<범위·수용 조건·입력에 미치는 실제 영향 판단>"}'`를 넣으면 해당 입력까지 빠짐없이 검토를 저장한다. 실제 변경이면 `change-required`를 쓴다. 문구·키워드로 의미를 자동 판정하지 않는다. Test 담당은 읽기만 가능하다.
 

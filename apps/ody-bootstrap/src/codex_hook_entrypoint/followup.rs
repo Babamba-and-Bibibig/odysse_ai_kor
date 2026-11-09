@@ -357,7 +357,7 @@ pub(super) fn pre_with_observer(
         }))
     })();
     Ok(match result {
-        Ok(Some(notice)) => CodexHookResponse::Continue.with_notice(notice),
+        Ok(Some(notice)) => CodexHookResponse::Continue.with_notice_kind(CodexHookNoticeKind::Status, notice),
         Ok(None) => CodexHookResponse::Continue.without_notice(),
         Err(error) => {
             CodexHookResponse::DenyPreTool { reason: format!("Ody 추가 지시 거부: {error}") }
@@ -424,7 +424,7 @@ pub(super) fn post(
     if failed {
         return Ok(CodexHookResponse::AddPostToolContext { context: "후속 전송 실패를 기록했습니다. 원래 오류를 검토해야 하며 같은 예약으로 재전송할 수 없습니다.".to_owned() });
     }
-    Ok(CodexHookResponse::Continue.with_notice("후속 지시 접수 확인"))
+    Ok(CodexHookResponse::Continue.with_notice_kind(CodexHookNoticeKind::Status, "후속 지시 접수 확인"))
 }
 
 pub(super) fn stop(

@@ -152,7 +152,8 @@ pub(super) fn segment_token_scope(
         }
         if inside { bindings.push(binding.clone()); }
     }
-    OperationalSelectedTokenScope::new(cycle.logical_cycle_id(), cycle.cutoff().clone(), bindings).ok()
+    OperationalSelectedTokenScope::new(cycle.logical_cycle_id(), cycle.cutoff().clone(), bindings)
+        .ok().map(|scope| scope.with_canonical_context(records))
 }
 
 fn child_pending_at(observations: &[&StoredCanonicalSource], order: u64) -> bool {

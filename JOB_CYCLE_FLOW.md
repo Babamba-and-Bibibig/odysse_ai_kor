@@ -652,13 +652,14 @@ Ody가 제공한 `xavi.clarification_candidate.v1`는 답변 후보이며, 오�
   사용자에게 보이지 않는 승인 요청, 종료 뒤 남은 승인 알림, 현재 허용 동작과 모순되는 Stop 안내 등
   실제 이상 근거를 받으면 즉시 확인한다. 단순히 오래 걸리거나 wait가 만료됐다는 이유로 장애를 만들지 않는다.
   증거 수집이 끝날 때까지 침묵하지 말고 현재 단계·시도, 마지막 성공, 직접 확인한 차단과 다음 확인 항목을 먼저 알린다.
-- **조회 범위:** 현재 cycle의 공식 status와 연결 상태, 필요한 canonical 기록, 해당 담당의 최근 trace와
+- **조회 범위:** 이미 받은 진단·실제 반환·직접 근거에서 먼저 다음 행동을 결정한다. 부족한 사실이 있을 때만 현재 cycle의 공식 status와 연결 상태, 필요한 canonical 기록, 해당 담당의 최근 trace와
   원래 지시·반환을 대조한다. cycle/head, root와 child의 session/turn, dispatch/tool/event ID,
   거절 사유, 승인 요청·결정·실행 결과, 변경 파일·검사 결과·남은 일을 모은다. 필요할 때만 표시 이름을
   정확한 runtime ID와 연결한다. 확인하지 못한 항목은 미확정으로 남기고 전체 DB·전체 세션을 반복 출력하지 않는다.
   직접 SQL은 `sqlite3 -readonly -safe -init /dev/null '<DB>' '<SELECT>'`를 사용하고 필요한 열·행으로 제한한다.
   schema가 불명확하면 한 번 확인한다. DB 쓰기·경로 우회·범위 밖 호스트 조사는 하지 않는다.
   필요한 기록 선택·본문 확인·다음 지시 구성은 [DB 조회와 근거 사용 절차](skills/ody-orchestration/references/evidence-lookup.md)를 적용한다.
+  같은 Blocked 상태의 조회 argv는 반복할 작업이 아니다. 정확한 인자 교정은 제공된 값으로 처리하고, 실행 중이면 원래 결과를 수신한다. 정상 FAIL/UNRUN·부분 결과는 기존 보고 권위를 쓰며 실제 Ody 진행 불가만 failure-review→허용 마감→현재 root Stop으로 연결한다. 이미 충분한 근거를 status/help/다른 담당으로 다시 모으거나 작업싸이클 안에서 Ody 내부 수리를 탐색하지 않는다.
 - **판정:** `running`, PermissionRequest, 승인 결정, 실제 실행 시작/종료, 정상 final, canonical 채택을 구분한다.
   실행 전 거절은 미실행이지만 결과가 없는 호출은 효과 불명일 수 있다. 읽기 거절은 파일 유실·손상의 증거가 아니다.
   일반 사용자 입력이 같은 싸이클 연결을 복원할 수 있으므로 모든 경우에 복구 키워드가 필요하다고 단정하지 않는다.

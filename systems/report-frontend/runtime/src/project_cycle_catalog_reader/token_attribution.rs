@@ -351,7 +351,8 @@ fn project_cycle_selection(
             reason.code()
         ))
     })?;
-    Ok(CycleOperationalTokenSelection { session_requests, selected_scope })
+    Ok(CycleOperationalTokenSelection { session_requests,
+        selected_scope:selected_scope.with_canonical_context(prefix) })
 }
 
 fn reconcile_child_binding(

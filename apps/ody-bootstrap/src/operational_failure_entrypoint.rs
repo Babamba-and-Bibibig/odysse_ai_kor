@@ -28,6 +28,38 @@ use serde_json::json;
 use std::{error::Error, path::Path};
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
+
+/// Read-only explanation of the same review and pending-boundary validators used by Stop.
+/// The supplied operation has already been constrained by current external admissions.
+fn review_context(
+    snapshot: &CanonicalCycleSnapshot,
+    raw: Option<&ody_domain::raw_evidence::RawEvidenceRecord>,
+    next_operation: serde_json::Value,
+) -> Result<serde_json::Value> {
+    let rows = snapshot.records();
+    let current_review = match failure::current(rows, snapshot.state()) {
+        Ok(Some((row, data))) => json!({"status":"current", "record_id":row.source().record_id(),
+            "reason":data.reason,"unfinished":data.unfinished}),
+        Ok(None) => json!({"status":"absent"}),
+        Err(reason) => json!({"status":"stale","reason":reason}),
+    };
+    let observation_context = raw.map(|raw| {
+        let parsed = serde_json::from_str::<OperationalFailureObservationV1>(&raw.body);
+        match parsed {
+            Ok(observation) => json!({"event_id":raw.event_id,
+                "validation_error":observation.validate(rows).err(),
+                "matches_current_state":observation.state_sha256 == CycleStateFingerprint::of(snapshot.state()).digest().to_string(),
+                "original_root":observation.root,"original_head":observation.head}),
+            Err(error) => json!({"event_id":raw.event_id,"validation_error":error.to_string()}),
+        }
+    });
+    let pending = ControlBoundaryService::operational_failure_pending_boundary(rows, snapshot.state())?;
+    Ok(json!({"query_grants_execution":false,"current_review":current_review,
+        "observation_context":observation_context,"pending_boundary":pending,
+        "next_operation":next_operation,
+        "guidance":"관측된 막힘과 마지막 실제 결과를 지금 알리세요. 관측이 없으면 기록된 Ody 장애도 없는 것이므로, 다른 명령을 실패시켜 장애를 만들지 마세요. 현재 검토, 원래 결과, 제공된 대기 경계를 사용하세요. 오래된 검토는 변경된 근거만 재검토하면 됩니다. 정상 대기와 프로젝트 FAIL/UNRUN은 별개로 유지합니다. 실제 Ody 진행이 불가능해지면 명시적 검토를 기록하고 결과를 보존하며 허용된 문서 마감을 완료한 뒤 현재 root의 Stop이 실행되도록 하세요. 이를 status/help 반복, 새 검사나 위임으로 대체하지 마세요. Stop은 현재 담당 주체, 최종 기록, 실행 허가, 반환과 문서를 다시 확인하며, 이 조회는 종료 권한을 부여하지 않습니다."}))
+}
+
 pub(crate) fn is_command(args: &[String]) -> bool {
     args.get(1).is_some_and(|s| s == "cycle") && args.get(2).is_some_and(|s| s == "failure-review")
 }
@@ -145,23 +177,32 @@ pub(crate) fn diagnostic(
     error: &str,
     effect: FailureEffect,
 ) -> String {
-    let recorded = match CanonicalEvidenceStoreFactory.load_snapshot(database, cycle) {
+    let snapshot = CanonicalEvidenceStoreFactory.load_snapshot(database, cycle);
+    let guidance = match &snapshot {
+        Ok(snapshot) if snapshot.state().attempt().is_some() =>
+            "현재 root는 이 실제 장애를 알리고 cycle failure-review로 아직 부족한 검토를 마친 뒤 현재 Stop을 처리하세요. 같은 근거의 status/help 반복·새 검사·재위임은 복구가 아닙니다.",
+        Ok(_) =>
+            "이미 저장된 종료를 다시 만들지 마세요. 마지막 실제 결과와 미완료 History·해제 상태를 지금 알리고 승인된 유지보수로 넘기세요. 종료된 싸이클의 failure-review를 반복하지 않습니다.",
+        Err(_) =>
+            "정식 기록을 읽을 수 없습니다. 마지막 확인 근거와 미확정 효과·미완료를 지금 알리고 현재 경계의 오류 처리 결과를 보존하세요. 같은 실패 조회·재실행을 반복하지 말고 승인된 유지보수로 넘기세요.",
+    };
+    let recorded = match snapshot {
         Ok(snapshot) if snapshot.state().attempt().is_some() => {
             observe(root, &snapshot, point, operation, event, error, effect)
         }
         result => {
             let last_state = match result {
-                Ok(_) => "canonical terminal; no new termination".to_owned(),
-                Err(e) => format!("canonical unavailable: {e}"),
+                Ok(_) => "정식 기록은 종료 상태입니다. 새로 종료하지 않습니다".to_owned(),
+                Err(e) => format!("정식 기록 확인 불가: {e}"),
             };
             write(root, cycle, None, "ody.operational-failure-partial.v1",
                 json!({"cycle_id":cycle,"point":point,"operation":operation,"event_ref":event,"error":error,"effect":effect,
-                    "canonical_status":last_state,"history_release":"unconfirmed"}).to_string(), "Partial failure recording; no new canonical termination")
+                    "canonical_status":last_state,"history_release":"unconfirmed"}).to_string(), "장애 부분 기록; 새로운 정식 종료 없음")
         }
     };
     match recorded {
         Ok((id, _)) => format!(
-            "원래 오류: {error}\n운영 실패 관측 저장: {id}. 정식 종료·History·해제 성공을 의미하지 않습니다. 현재 root는 cycle failure-review 조회 후 실제 근거를 검토하세요."
+            "원래 오류: {error}\n운영 실패 관측 저장: {id}. 정식 종료·History·해제 성공을 의미하지 않습니다. {guidance}"
         ),
         Err(record_error) => format!(
             "원래 오류: {error}\n운영 실패 관측도 미저장/미확정: {record_error}. 마지막 확인 근거와 원래 실행 효과를 보존하며 정식 종료·연결 해제 성공을 주장하지 않습니다."
@@ -215,14 +256,25 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
             return Err("root-record-id에는 입력 검토가 필요합니다".into());
         }
         let raw = reader.latest_cycle_kind(cycle, failure::OBSERVATION_KIND, None)?;
+        let contract = ody_application::services::next_operation_service::NextOperationService::project_snapshot(cycle, &snapshot)?;
+        let contract = crate::codex_hook_entrypoint::constrain_next_operation(contract, root, &database)?;
+        let executable = crate::project_context::current_executable()?;
+        let next_operation = serde_json::from_str(&crate::next_operation_renderer::render_actionable(
+            &contract, crate::next_operation_renderer::RenderContext {
+                executable: executable.to_str().ok_or("실행 파일 경로가 UTF-8이 아닙니다")?,
+                database: database.to_str().ok_or("데이터베이스 경로가 UTF-8이 아닙니다")?,
+                repository_root: root.to_str(),
+            })?)?;
+        let context = review_context(&snapshot, raw.as_ref(), next_operation)?;
         println!(
             "{}",
             json!({"cycle_id":cycle,"root_record_id":latest_root(snapshot.records()).map(|r| r.source().record_id()),
             "observation":raw.map(|r| json!({"event_id":r.event_id,"body":r.body})),
+            "context":context,
             "request_fields":["observation_id","classification=ody_progress_impossible","reason","unfinished"],
             "record_argv_prefix":[crate::project_context::current_executable()?,"cycle","failure-review","--repo-root",root,
-                "--root-record-id",latest_root(snapshot.records()).ok_or("루트가 없습니다")?.source().record_id()],
-            "guidance":"실제로 실패한 Ody 기능과 수행 불가능한 다음 작업을 분류하세요. 일반적인 대기, 거절된 입력 및 프로젝트 FAIL은 Ody 장애가 아닙니다. 사례를 기록하고 미완료 작업을 보존한 뒤 실제 Stop을 수행하세요."})
+                "--root-record-id",latest_root(snapshot.records()).ok_or("root가 없습니다")?.source().record_id()],
+            "guidance":"실제로 실패한 Ody 기능과 불가능한 다음 행동을 분류하세요. 정상 대기, 거부된 입력과 프로젝트 FAIL은 Ody 장애가 아닙니다. 실제 Stop 전에 사례를 기록하고 미완료 작업을 보존하세요."})
         );
     }
     Ok(())

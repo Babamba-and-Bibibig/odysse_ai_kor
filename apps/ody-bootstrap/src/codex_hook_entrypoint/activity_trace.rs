@@ -151,6 +151,19 @@ pub(super) fn tool_notice(
     tool_notice_with_closeout(input, response, trace, None)
 }
 
+pub(super) fn tool_notice_kind(input: &CodexHookInput, response: &CodexHookResponse) -> CodexHookNoticeKind {
+    if matches!(response.control_response(), CodexHookResponse::DenyPreTool { .. }
+        | CodexHookResponse::DenyPermission { .. } | CodexHookResponse::Block { .. }) {
+        return CodexHookNoticeKind::ActionRequired;
+    }
+    if input.tool_activity().is_some_and(|tool| tool.failure_notice().is_some()
+        || tool.response.and_then(|value| value.get("exit_code")).and_then(Value::as_i64)
+            .is_some_and(|code| code != 0)) {
+        return CodexHookNoticeKind::Error;
+    }
+    response.notice_kind().unwrap_or(CodexHookNoticeKind::ActionRequired)
+}
+
 pub(super) fn tool_notice_with_closeout(
     input: &CodexHookInput,
     response: &CodexHookResponse,
@@ -175,6 +188,17 @@ pub(super) fn tool_notice_with_closeout(
             notice.push_str(&format!("\n추가 확인: {prior}"));
         }
         return Some(notice);
+    }
+    let exit_code = tool.response.and_then(|value| value.get("exit_code")).and_then(Value::as_i64);
+    let kind = tool_notice_kind(input, response);
+    if kind == CodexHookNoticeKind::Status
+        && matches!(response.control_response(), CodexHookResponse::Continue
+            | CodexHookResponse::AddPostToolContext { .. }
+            | CodexHookResponse::AddUserPromptContext { .. })
+    {
+        // Only the producer declares a normal status. Exact instructions and identities
+        // remain in the injection/trace; no prose parsing or control change is involved.
+        return prior.map(str::to_owned);
     }
     if prior.is_none() && denied.is_none() && tool.delegated_wait_outcome()
         == Some(ody_project_system::codex_hook::activity::DelegatedWaitOutcome::TimedOut) {
@@ -266,10 +290,9 @@ pub(super) fn tool_notice_with_closeout(
     } else {
         "도구 요청과 결과 확인"
     };
-    let exit_code = tool.response.and_then(|value| value.get("exit_code")).and_then(Value::as_i64);
     let result = if denied.is_some() {
         "실행 전에 차단됐습니다. 아래 이유를 확인해 요청을 바로잡아야 합니다."
-    } else if tool.failure_notice().is_some() || exit_code.is_some_and(|code| code != 0) {
+    } else if kind == CodexHookNoticeKind::Error {
         "오류가 반환됐습니다. 오류 내용을 확인한 뒤 다음 작업을 판단해야 합니다."
     } else if prior.is_some() {
         "확인할 안내가 있습니다. 아래 결과 안내를 확인해야 합니다."

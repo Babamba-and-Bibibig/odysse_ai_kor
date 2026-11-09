@@ -5,7 +5,7 @@ use std::io::Write;
 use std::path::Path;
 
 use serde_json::{Value, json};
-use ody_project_system::codex_hook::{CodexHookInput, CodexHookResponse, CompactPhase, HookRoute};
+use ody_project_system::codex_hook::{CodexHookInput, CodexHookNoticeKind, CodexHookResponse, CompactPhase, HookRoute};
 use ody_project_system::project_codex_hooks::{ProjectCodexHookManager, ProjectHookState};
 use ody_project_system::short_term_memory::MemoryStore;
 
@@ -218,8 +218,8 @@ fn save_guidance(args: &[String], input: &CodexHookInput, response: CodexHookRes
     })();
     fn attach(response: CodexHookResponse, addition: String) -> CodexHookResponse {
         match response {
-            CodexHookResponse::WithNotice { response, notice } => CodexHookResponse::WithNotice {
-                response: Box::new(attach(*response, addition)), notice },
+            CodexHookResponse::WithNotice { response, notice, kind } => CodexHookResponse::WithNotice {
+                response: Box::new(attach(*response, addition)), notice, kind },
             CodexHookResponse::Continue => CodexHookResponse::AddUserPromptContext { context: addition },
             CodexHookResponse::AddUserPromptContext { context } => CodexHookResponse::AddUserPromptContext {
                 // Existing document delivery receipts occupy the final line.
@@ -235,9 +235,10 @@ fn save_guidance(args: &[String], input: &CodexHookInput, response: CodexHookRes
 
 fn attach_context(response: CodexHookResponse, context: String) -> CodexHookResponse {
     match response {
-        CodexHookResponse::WithNotice { response, notice } => CodexHookResponse::WithNotice {
+        CodexHookResponse::WithNotice { response, notice, kind } => CodexHookResponse::WithNotice {
             response: Box::new(attach_context(*response, context)),
             notice,
+            kind,
         },
         CodexHookResponse::Continue => CodexHookResponse::AddSessionStartContext { context },
         other => other,
@@ -267,12 +268,13 @@ pub(crate) fn acknowledge_output(
 
 fn append_notice(response: CodexHookResponse, text: &str) -> CodexHookResponse {
     match response {
-        CodexHookResponse::WithNotice { response, notice } => CodexHookResponse::WithNotice {
+        CodexHookResponse::WithNotice { response, notice, .. } => CodexHookResponse::WithNotice {
             response,
+            kind: CodexHookNoticeKind::Error,
             notice: Some(
                 notice.map_or_else(|| text.to_owned(), |prior| format!("{prior}; {text}")),
             ),
         },
-        other => other.with_notice(text),
+        other => other.with_notice_kind(CodexHookNoticeKind::Error, text),
     }
 }

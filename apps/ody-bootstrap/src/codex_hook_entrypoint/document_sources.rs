@@ -47,8 +47,8 @@ fn invoke(root: &Path, command: &str, session: &str, review_id: Option<u64>) -> 
 
 fn attach(response: CodexHookResponse, context: String, prompt: bool) -> CodexHookResponse {
     match response {
-        CodexHookResponse::WithNotice { response, notice } => CodexHookResponse::WithNotice {
-            response: Box::new(attach(*response, context, prompt)), notice },
+        CodexHookResponse::WithNotice { response, notice, kind } => CodexHookResponse::WithNotice {
+            response: Box::new(attach(*response, context, prompt)), notice, kind },
         CodexHookResponse::Continue if prompt => CodexHookResponse::AddUserPromptContext { context },
         CodexHookResponse::Continue => CodexHookResponse::AddPostToolContext { context },
         CodexHookResponse::AddUserPromptContext { context: old } =>
@@ -58,6 +58,7 @@ fn attach(response: CodexHookResponse, context: String, prompt: bool) -> CodexHo
         other => other,
     }
 }
+
 
 pub(super) fn after_hook(args: &[String], input: &CodexHookInput, response: CodexHookResponse) -> CodexHookResponse {
     if !eligible(input, &response) { return response; }
@@ -69,7 +70,7 @@ pub(super) fn after_hook(args: &[String], input: &CodexHookInput, response: Code
     match result {
         Ok(Some(value)) => attach(response, value.to_string(), input.user_prompt().is_some()),
         Ok(None) => response,
-        Err(error) => response.with_notice(format!("Ody 문서 원본 동기화 미완료: {error}")),
+        Err(error) => response.with_notice_kind(CodexHookNoticeKind::Error, format!("Ody 문서 원본 동기화 미완료: {error}")),
     }
 }
 

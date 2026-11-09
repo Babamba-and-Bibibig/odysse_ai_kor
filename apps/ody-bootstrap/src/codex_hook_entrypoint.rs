@@ -45,7 +45,7 @@ use ody_domain::canonical_evidence::{
 use ody_project_system::codex_hook::{
     ActiveCycleContext, BashAdmission, BashAdmissionExecutionKind, BashAdmissionPostOutcome,
     BashAdmissionStore, BashStdinExpectation, BashToolObservation, CodexHookInput,
-    CodexHookResponse, CompactPhase, DelegatedDispatchResultObservation, HookRoute,
+    CodexHookNoticeKind, CodexHookResponse, CompactPhase, DelegatedDispatchResultObservation, HookRoute,
     SubagentObservation, SubagentStopObservation, generate_hook_admission_token, route_compact,
     route_uncomposed_boundary,
 };
@@ -2146,7 +2146,7 @@ fn handle_project(
     if trace.is_some()
         && let Some(notice) = input.tool_activity().and_then(|tool| tool.failure_notice())
     {
-        response = response.with_notice(notice);
+        response = response.with_notice_kind(CodexHookNoticeKind::Error, notice);
     }
     if replayed == Some(true) && input.session_start().is_none() {
         response = response.without_notice();
@@ -2167,10 +2167,11 @@ fn handle_project(
             .and_then(|tool| tool.failure_notice())
             .map_or_else(String::new, |notice| format!("{notice}; "));
         response =
-            response.with_notice(format!("{failure}활동 기록 실패: {}", trace_errors.join("; ")));
+            response.with_notice_kind(CodexHookNoticeKind::Error, format!("{failure}활동 기록 실패: {}", trace_errors.join("; ")));
     }
     if let Some(notice) = activity_trace::tool_notice_with_closeout(&input, &response, trace.as_ref(), closeout) {
-        response = response.with_notice(notice);
+        let kind = activity_trace::tool_notice_kind(&input, &response);
+        response = response.with_notice_kind(kind, notice);
     }
     let response = project_documents::recover_output(args, &input, response);
     let response = document_sources::after_hook(args, &input, response);
@@ -2295,8 +2296,9 @@ fn handle_project_response_in_phase(
                 "Ody 명령 입력 안내: 첫 비어 있지 않은 줄의 맨 앞에 아래 표식을 정확히 쓰세요. 표식 뒤에는 설명을 붙일 수 있습니다.\n시작: {FORMAL_CYCLE_START_MARKER}\n계획 승인·정정: {FORMAL_CYCLE_PLAN_DECISION_MARKER}\n수동 복구: {FORMAL_CYCLE_RECOVERY_MARKER}\n수동 종료: {FORMAL_CYCLE_END_MARKER}\n이번 입력은 명령으로 실행하지 않았으며 일반 내용으로 전달합니다. 사례 설명이나 인용이었다면 다시 입력할 필요가 없습니다."
             );
             match response {
-                CodexHookResponse::WithNotice { response, notice } => CodexHookResponse::WithNotice {
+                CodexHookResponse::WithNotice { response, notice, .. } => CodexHookResponse::WithNotice {
                     response,
+                    kind: CodexHookNoticeKind::ActionRequired,
                     notice: Some(match notice {
                         Some(existing) => format!("{existing}\n{guidance}"),
                         None => guidance,
@@ -4976,6 +4978,14 @@ fn stage_work_name(stage: CanonicalStage) -> &'static str {
     }
 }
 
+fn delegated_status_notice(stage: CanonicalStage, started: bool) -> String {
+    let status = if started { "담당 시작" } else { "담당 위임 실행 허용" };
+    format!(
+        "{} {status}. 상세 목적·지시: 위임 기록(cycle context --delegated-review).",
+        stage_work_name(stage),
+    )
+}
+
 fn route(
     input: &CodexHookInput,
     database: &Path,
@@ -5140,18 +5150,14 @@ fn route_delegated_dispatch(
             stored_payload,
         )?;
         delegated.observe_pre_tool_use(state, records.len() as u64, source, boundary)?;
-        Ok(Some(format!(
-            "{} 담당 위임 실행 허용 — {}",
-            stage_work_name(injection.attempt().stage()),
-            injection.purpose()
-        )))
+        Ok(Some(delegated_status_notice(injection.attempt().stage(), false)))
     })();
 
     Ok(match result {
-        Ok(Some(notice)) => CodexHookResponse::Continue.with_notice(notice),
+        Ok(Some(notice)) => CodexHookResponse::Continue.with_notice_kind(CodexHookNoticeKind::Status, notice),
         Ok(None) => CodexHookResponse::Continue.without_notice(),
         Err(error) => CodexHookResponse::DenyPreTool {
-            reason: format!("Ody 위임 디스패치 거부: {error}"),
+            reason: format!("Ody 담당 위임 실행 거부: {error}"),
         },
     })
 }
@@ -5277,7 +5283,7 @@ fn route_delegated_post_in_snapshot(
     } else {
         format!("{} 담당 지시 접수 확인 — 결과 대기", stage_work_name(injection.attempt().stage()))
     };
-    Ok(CodexHookResponse::Continue.with_notice(notice))
+    Ok(CodexHookResponse::Continue.with_notice_kind(CodexHookNoticeKind::Status, notice))
 }
 
 fn bind_retained_start_after_post(database: &Path, root: &RootContext<'_>) -> EntryResult<()> {
@@ -5400,7 +5406,7 @@ fn route_subagent_start_in_snapshot(
             {
                 return Err("후속 Start가 디스패치된 기존 담당자를 지정하지 않습니다".into());
             }
-            return Ok(CodexHookResponse::Continue.with_notice("기존 담당의 후속 작업 시작"));
+            return Ok(CodexHookResponse::Continue.with_notice_kind(CodexHookNoticeKind::Status, "기존 담당의 후속 작업 시작"));
         }
         DurableDelegatedLifecycleView::DispatchPreObserved(observed) => {
             let injection = observed.reservation().injection();
@@ -5442,11 +5448,10 @@ fn route_subagent_start_in_snapshot(
             ) {
                 confirm_concurrent_start(database, &source, error)?;
             }
-            return Ok(CodexHookResponse::Continue.with_notice(format!(
-                "{} 담당 시작 — {}",
-                stage_work_name(injection.attempt().stage()),
-                injection.purpose()
-            )));
+            return Ok(CodexHookResponse::Continue.with_notice_kind(
+                CodexHookNoticeKind::Status,
+                delegated_status_notice(injection.attempt().stage(), true),
+            ));
         }
         DurableDelegatedLifecycleView::DispatchPostObserved(pending) => {
             let injection = pending.reservation().injection();
@@ -5490,11 +5495,10 @@ fn route_subagent_start_in_snapshot(
             if let Err(error) = delegated.bind_runtime(state, records.len() as u64, source.clone()) {
                 confirm_concurrent_start(database, &source, error)?;
             }
-            return Ok(CodexHookResponse::Continue.with_notice(format!(
-                "{} 담당 시작 — {}",
-                stage_work_name(active_stage),
-                injection.purpose()
-            )));
+            return Ok(CodexHookResponse::Continue.with_notice_kind(
+                CodexHookNoticeKind::Status,
+                delegated_status_notice(active_stage, true),
+            ));
         }
         DurableDelegatedLifecycleView::RuntimeBound(bound) => {
             if !bound_start_matches(&bound, observation) {

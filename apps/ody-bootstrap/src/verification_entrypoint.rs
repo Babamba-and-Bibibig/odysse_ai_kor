@@ -56,7 +56,7 @@ pub(crate) fn input_review_reply(
     records: &[ody_application::ports::canonical_evidence_store::StoredCanonicalSource],
     state: ody_domain::canonical_cycle::CycleState,
 ) -> Result<serde_json::Value> {
-    let mut review = managed::input_review::view(injection, records)?;
+    let mut review = managed::input_review::view_with_execution_conditions(injection, records)?;
     let mut notice = None;
     if review["assignment_returned"] == false && review["assignment_sealed"] == false
         && review["state"] != "awaiting-input-review"

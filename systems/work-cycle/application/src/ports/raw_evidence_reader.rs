@@ -100,6 +100,19 @@ pub trait RawEvidenceReader: Send + Sync {
         value: &str,
     ) -> RawEvidenceReadResult<Option<RawEvidenceRecord>>;
 
+    /// Reads the first exact-cycle/kind row with an exact string metadata field.
+    /// This preserves a delivery's original observation when later copies arrive.
+    ///
+    /// # Errors
+    /// Returns an adapter error without changing stored evidence.
+    fn first_cycle_kind_matching(
+        &self,
+        cycle_id: &str,
+        kind: &str,
+        field: &str,
+        value: &str,
+    ) -> RawEvidenceReadResult<Option<RawEvidenceRecord>>;
+
     /// Reads later prompt receipts for one exact cycle and session in durable row order.
     /// Metadata filters candidates only; the consumer must recheck each exact raw body.
     ///

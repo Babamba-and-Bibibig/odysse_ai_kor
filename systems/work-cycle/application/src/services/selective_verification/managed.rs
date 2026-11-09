@@ -16,6 +16,8 @@ pub mod diagnostics;
 pub mod revision;
 /// Definition-v3 success prerequisites, shared by start, sealing, results and replay.
 pub mod prerequisites;
+/// Read-only current conditions, separate from granting execution authority.
+pub mod conditions;
 
 
 
@@ -83,6 +85,27 @@ pub struct Command {
     /// Definition v2 and v3: whole argv slots resolved from the canonical attempt, never text substitution.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub argument_bindings: BTreeMap<usize, AttemptArgument>,
+    /// Definition v3 input need. Absence preserves the original noninteractive bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_mode: Option<InputMode>,
+}
+
+/// Explicit program input contract; root input-review is a separate control operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum InputMode {
+    /// No input is required after the program starts.
+    Noninteractive,
+    /// The program requires input while running; unsupported by the managed runner.
+    Interactive,
+}
+
+impl Command {
+    /// Shared preparation/reservation/spawn capability check; never infers stdin usage.
+    pub fn require_supported_input(&self) -> Result<()> {
+        require(self.input_mode != Some(InputMode::Interactive),
+            "Managed verification closes stdin and has no live input endpoint; required interactive input is unavailable")
+    }
 }
 
 /// Reviewed operational values, separate from immutable check meaning and dependencies.
@@ -386,6 +409,8 @@ pub fn validate_definition(definition: &Definition) -> Result<()> {
     let mut ids = BTreeSet::new();
     for check in &definition.checks {
         let mut validate = || -> Result<()> {
+            require(definition.version == 3 || check.command.input_mode.is_none(),
+                "explicit command input_mode requires definition version 3")?;
             require(
                 definition.version >= 2 || check.command.argument_bindings.is_empty(),
                 "attempt argv bindings require definition version 2 or 3",
@@ -802,6 +827,9 @@ pub(super) fn allow_start_with_review(
     let context = ValidationContext::new(records);
     let work = context.plan(injection)?.ok_or("managed instruction absent")?;
     require(work.managed.is_some(), "managed execution requires v2/v3")?;
+    work.managed.as_ref().unwrap().definition.checks.iter()
+        .find(|check| check.id == check_id).ok_or("check definition absent")?
+        .command.require_supported_input()?;
     let position = work
         .execution_order
         .iter()
@@ -858,11 +886,16 @@ pub fn review(text: &str, records: &[StoredCanonicalSource]) -> Result<Value> {
             "preparation_unavailable":unavailable(&work,&check.id)}));
     }
     Ok(json!({"schema":"ody.verification-review.v2","checks":checks,
+        "runner_capabilities":{"stdin":"closed","live_input":false,
+            "input_declaration":"definition3 command.input_mode: noninteractive or interactive; omitted legacy input is not inferred",
+            "root_review_inputs":"reviews later user instructions, not program stdin"},
         "definition":work.managed.as_ref().map(|managed| &managed.definition),
         "definition_revision":revision::resolve(&work, records)?.map(|(reference, revision)|
             json!({"reference":reference,"coverage":revision::coverage(&revision)})),
         "dispatch_preflight":{"valid":preflight.is_ok(),"error":preflight.err()},
-        "definition_locked_by":locked_by,"execution_authorized":false,
+        "definition_locked_by":locked_by,"execution_authorized":false,"query_grants_execution":false,
+        "execution_authorized_deprecated":"Alias of query_grants_execution, not the current assignment's start eligibility",
+        "current_execution":{"state":"preparation-only","host_permission":"unknown","instruction":"No assignment is created by this query; dispatch and execution recheck the current guards."},
         "preparation":"Read-only input capture and dispatch preflight; no product preparation, reservation, host permission, or execution was performed. Recheck current state at dispatch."}))
 }
 

@@ -1,7 +1,7 @@
 //! Exact operational-token attribution for canonical root and delegated child turns.
 mod segments;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ody_domain::canonical_evidence::CanonicalRole;
 use ody_domain::operational_token_usage::{
@@ -29,6 +29,19 @@ pub enum OperationalSelectedTokenPartition {
 pub struct OperationalSelectedTokenBinding {
     discovery_item: SelectedTokenDiscoveryItem,
     partition: OperationalSelectedTokenPartition,
+}
+
+/// Display evidence derived from the selected canonical prefix, never token arithmetic.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct OperationalTokenPartContext {
+    start_reason: String,
+    first_record_id: String,
+    first_record_order: u64,
+    last_record_id: String,
+    last_record_order: u64,
+    last_event: String,
+    stages: Vec<u8>,
+    cutoff_order: u64,
 }
 
 impl OperationalSelectedTokenBinding {
@@ -94,6 +107,7 @@ pub struct OperationalSelectedTokenScope {
     logical_cycle_id: String,
     cutoff: CanonicalAnchorV1,
     bindings: Vec<OperationalSelectedTokenBinding>,
+    part_contexts: BTreeMap<(String, String), OperationalTokenPartContext>,
 }
 
 impl OperationalSelectedTokenScope {
@@ -135,7 +149,7 @@ impl OperationalSelectedTokenScope {
                 OperationalTokenObservationUnavailableReason::CanonicalRuntimeJoinUnavailable,
             );
         }
-        Ok(Self { logical_cycle_id, cutoff, bindings })
+        Ok(Self { logical_cycle_id, cutoff, bindings, part_contexts: BTreeMap::new() })
     }
 
     /// Returns the logical cycle whose runtime targets were selected.
@@ -149,6 +163,47 @@ impl OperationalSelectedTokenScope {
     /// Returns the ordered selected target bindings.
     pub fn bindings(&self) -> &[OperationalSelectedTokenBinding] {
         &self.bindings
+    }
+
+    /// Attaches only observed root-turn bounds; missing origins remain explicitly unknown.
+    /// The caller already owns the validated prefix, so this adds no store/host reads.
+    pub fn with_canonical_context(mut self, rows: &[crate::ports::canonical_evidence_store::StoredCanonicalSource]) -> Self {
+        use ody_domain::canonical_evidence::{CanonicalSourceKind, PersistedCycleAction, PersistedControlKind};
+        self.part_contexts.clear();
+        let roots = self.bindings.iter().filter_map(|binding| match binding.target() {
+            OperationalTokenUsageTarget::Root { runtime_session_id, runtime_turn_id } => Some((runtime_session_id.as_str(), runtime_turn_id.as_str())),
+            _ => None,
+        }).collect::<BTreeSet<_>>();
+        for row in rows {
+            let source = row.source();
+            if source.cycle_id() != self.logical_cycle_id || row.order().get() > self.cutoff.cycle_order()
+                || !matches!(source.role(), CanonicalRole::User | CanonicalRole::Orchestra) { continue; }
+            let (Some(session), Some(turn)) = (source.runtime().runtime_session_ref().value(), source.runtime().runtime_turn_ref().value()) else { continue };
+            if !roots.contains(&(session, turn)) { continue; }
+            let reason = match (source.kind(), source.stage().number(), row.action()) {
+                (_, _, Some(PersistedCycleAction::Control(action))) if action.kind() == PersistedControlKind::RootTurnRecovery => "root-recovery",
+                (CanonicalSourceKind::UserBoundary, 1, _) => "user-request",
+                (CanonicalSourceKind::UserBoundary, 3, _) => "approval-or-correction-input",
+                (CanonicalSourceKind::UserApproval, _, _) => "user-approval",
+                (CanonicalSourceKind::UserBoundary, _, _) => "user-input",
+                _ => "unconfirmed",
+            };
+            let context = self.part_contexts.entry((session.into(), turn.into())).or_insert_with(|| OperationalTokenPartContext {
+                start_reason:reason.into(),first_record_id:source.record_id().into(),
+                first_record_order:row.order().get(),last_record_id:String::new(),
+                last_record_order:row.order().get(),last_event:String::new(),stages:Vec::new(),
+                cutoff_order:self.cutoff.cycle_order(),
+            });
+            context.last_record_id = source.record_id().into();
+            context.last_record_order = row.order().get();
+            context.last_event = match row.action() {
+                Some(PersistedCycleAction::Judgment(action)) => format!("{:?}", action.kind()),
+                _ => format!("{:?}", source.kind()),
+            };
+            if !context.stages.contains(&source.stage().number()) { context.stages.push(source.stage().number()); }
+        }
+        for context in self.part_contexts.values_mut() { context.stages.sort_unstable(); }
+        self
     }
 }
 
@@ -213,6 +268,7 @@ pub struct OperationalTokenPart {
     runtime_session_id: String,
     runtime_turn_id: String,
     total: OperationalTokenTotal,
+    context: Option<OperationalTokenPartContext>,
 }
 impl OperationalTokenPart {
     /// Runtime session used by the outer caller to select the existing display session.
@@ -223,6 +279,8 @@ impl OperationalTokenPart {
     pub const fn total(&self) -> &OperationalTokenTotal {
         &self.total
     }
+    /// Observed canonical execution bounds, separate from the provider usage cutoff.
+    pub fn context(&self) -> Option<&OperationalTokenPartContext> { self.context.as_ref() }
 }
 impl OperationalSelectedTokenUsage {
     /// Cycle owning these values.
@@ -420,10 +478,12 @@ pub(super) fn fold_selected_snapshot(
                     runtime_session_id: session.to_owned(),
                     runtime_turn_id: turn.to_owned(),
                     total: OperationalTokenTotal::default(),
+                    context: None,
                 });
                 result.parts.len() - 1
             });
         result.parts[index].total.include(reading);
+        result.parts[index].context = scope.part_contexts.get(&(session.to_owned(), turn.to_owned())).cloned();
     }
     Ok(result)
 }

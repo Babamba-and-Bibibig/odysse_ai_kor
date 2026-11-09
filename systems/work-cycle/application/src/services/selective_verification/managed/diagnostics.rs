@@ -27,6 +27,13 @@ pub fn inspect(records: &[StoredCanonicalSource], state: CycleState) -> Result<V
                     "logical_agent_id":instruction.logical_agent_id(),
                     "role":format!("{:?}",instruction.target_role())})))
         }).transpose()?.flatten();
+    let current_execution = records.iter().rev()
+        .find(|row| row.source().kind() == CanonicalSourceKind::InjectionBundle)
+        .and_then(|owner| context.instruction(owner).ok())
+        .filter(|instruction| instruction.state_fingerprint() == ody_domain::canonical_evidence::CycleStateFingerprint::of(state)
+            && is_managed(instruction.stage_work_input()))
+        .map(|instruction| conditions::view(&instruction, records)
+            .unwrap_or_else(|error| json!({"state":"unavailable","reason":error,"host_permission":"unknown"})));
     for row in records.iter().rev().filter(|row| execution::is_record(row)) {
         execution_history_present = true;
         let receipt = context.receipt(row)?;
@@ -50,6 +57,7 @@ pub fn inspect(records: &[StoredCanonicalSource], state: CycleState) -> Result<V
     Ok(json!({
         "managed_selected":managed_selected,
         "current_assignment":current_assignment,
+        "current_execution":current_execution,
         "definition_locked_by":locked_by,
         "definition_revision":if records.iter().any(|r| r.source().kind() == CanonicalSourceKind::UserApproval) {
             revision::latest_revision(records)?.map(|(reference, revision)|json!({"reference":reference,"coverage":revision::coverage(&revision)}))
@@ -57,13 +65,15 @@ pub fn inspect(records: &[StoredCanonicalSource], state: CycleState) -> Result<V
         "execution_history_present":execution_history_present,
         "runs":runs,
         "execution_authorized":false,
+        "query_grants_execution":false,
+        "execution_authorized_deprecated":"This query grants no new authority; current assignment eligibility is separate",
         "selection_guidance":if managed_selected {
             "This cycle selected managed verification; an unlocked definition does not permit a legacy/free-form downgrade."
         } else {
             "No managed contract is stored. A fresh managed or legacy request still requires the current role, stage and dispatch guards; this is not direct execution permission."
         },
         "correction_guidance":if locked_by.is_some() {
-            "Preserve the locked definition and actual return. A narrow command/preparation change or explicit user exclusion uses a reviewed verification_revision transition to Stage 7 preparation or fresh Stage 8, then its v3 request. New goals, architecture or acceptance require Stage 2 and fresh Stage 3 approval; no executions observed is not an unlock."
+            "Preserve the locked definition and actual return. A narrow command/preparation change or explicit user exclusion uses the current reviewed verification_revision transition to a fresh Stage 8 attempt, then its v3 request. Earlier-stage work and changed goals, architecture or acceptance remain unperformed in the current report; they require a new user Start after closure. Use the supplied current next_operation; no executions observed is not an unlock."
         } else {
             "Correct the rejected input within the approved scope, then use the current operation. Missing preparation is UNRUN, not a manufactured FAIL."
         },

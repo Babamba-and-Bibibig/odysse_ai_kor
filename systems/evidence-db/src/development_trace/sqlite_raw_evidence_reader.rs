@@ -136,6 +136,17 @@ const LATEST_DISTINCT_CYCLE_KIND_SQL: &str = "
         SELECT MAX(id) FROM transitions WHERE previous IS NULL OR identity != previous
     )
 ";
+const FIRST_MATCHING_CYCLE_KIND_SQL: &str = "
+    SELECT id, event_id, cycle_id, user_turn_id, kind, role_name,
+        summary, body, metadata_json, sequence_no, content_hash, created_at
+    FROM development_trace_entries AS entry
+    WHERE cycle_id = ?1 AND kind = ?2 AND EXISTS (
+        SELECT 1 FROM json_each(CASE WHEN json_valid(entry.metadata_json)
+            THEN entry.metadata_json ELSE '{}' END) AS metadata
+        WHERE metadata.key = ?3 AND metadata.type = 'text' AND metadata.value = ?4
+    )
+    ORDER BY id ASC LIMIT 1
+";
 
 /// `SQLite` reader that cannot create, migrate, or write its database.
 pub struct SqliteRawEvidenceReader {
@@ -319,6 +330,17 @@ impl RawEvidenceReader for SqliteRawEvidenceReader {
         value: &str,
     ) -> RawEvidenceReadResult<Option<RawEvidenceRecord>> {
         self.connection()?.query_row(LATEST_MATCHING_CYCLE_KIND_SQL,
+            params![cycle_id, kind, field, value], row_to_record).optional().map_err(Into::into)
+    }
+
+    fn first_cycle_kind_matching(
+        &self,
+        cycle_id: &str,
+        kind: &str,
+        field: &str,
+        value: &str,
+    ) -> RawEvidenceReadResult<Option<RawEvidenceRecord>> {
+        self.connection()?.query_row(FIRST_MATCHING_CYCLE_KIND_SQL,
             params![cycle_id, kind, field, value], row_to_record).optional().map_err(Into::into)
     }
 

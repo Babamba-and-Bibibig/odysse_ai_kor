@@ -26,8 +26,11 @@ pub(super) fn rejected(error: &dyn std::fmt::Display,
         Err(error) => (None, Some(error)),
     };
     json!({"schema":"ody.verification-preparation-failure.v1","error":error.to_string(),
-        "execution_authorized":false,"recovery":recovery,"diagnostic_error":diagnostic_error,
-        "effect":"Input preparation failed before this request reserved or ran a check. This does not classify earlier executions."}).to_string()
+        "execution_authorized":false,"query_grants_execution":false,
+        "execution_authorized_deprecated":"This rejected query grants no new authority; it does not revoke an existing assignment",
+        "recovery":recovery,"diagnostic_error":diagnostic_error,
+        "effect":"Input preparation failed before this request reserved or ran a check. This does not classify earlier executions.",
+        "next_action":"Report this blocker with the last actual result now. Correct the identified input directly under current authority; consume an existing pending result through its original session. Use recovery.next_operation for reporting or reviewed recovery. Do not cycle through status/help or new attempts for facts already provided; a preparation rejection alone is not an Ody failure."}).to_string()
 }
 
 pub(crate) fn describe(snapshot: &CanonicalCycleSnapshot, database: &str, project: &Path)

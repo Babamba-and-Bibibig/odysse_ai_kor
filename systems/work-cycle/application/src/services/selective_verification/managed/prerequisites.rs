@@ -309,7 +309,8 @@ pub fn view(
         Ok(states) => states,
         Err(error) => {
             return Ok(Some(json!({"definition_version":3,"state":"input-observation-blocked",
-            "error":error,"execution_authorized":false})));
+            "error":error,"execution_authorized":false,"query_grants_execution":false,
+            "execution_authorized_deprecated":"Query does not grant execution; runnable describes selection conditions only"})));
         }
     };
     let stop = stop_reason(injection, records)?;
@@ -327,7 +328,9 @@ pub fn view(
         open &= matches!(states[id], State::Pass | State::Fail | State::Unrun(_));
     }
     Ok(Some(
-        json!({"definition_version":3,"sealed":sealed,"stop_reason":stop,"execution_authorized":false,
+        json!({"definition_version":3,"sealed":sealed,"stop_reason":stop,"execution_authorized":false,"query_grants_execution":false,
+        "execution_authorized_deprecated":"Query does not grant execution; runnable describes selection conditions only",
+        "runnable_scope":"selection-only; current actor, live input integrity and host permission are rechecked before execution",
         "checks":work.checks.iter().map(|c| json!({"id":c.id,"state":states[&c.id].description(),
             "runnable": runnable.contains(&c.id)})).collect::<Vec<_>>() }),
     ))

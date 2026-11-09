@@ -69,6 +69,11 @@ fn digest(bytes: &[u8]) -> String {
     Sha256Digest::of_payload(bytes).to_string()
 }
 
+fn serialized_digest(value: &impl serde::Serialize) -> Result<String> {
+    let bytes = serde_json::to_vec(value)?;
+    Ok(digest(&bytes))
+}
+
 type ToolBytes = BTreeMap<PathBuf, (String, bool)>;
 
 fn tool_bytes(path: &Path, cache: &mut ToolBytes) -> Result<(PathBuf, String, bool)> {
@@ -333,7 +338,7 @@ fn dependency_digest(root: &Path, dependency: &Dependency) -> Result<String> {
         }
         InputSource::Tree { path, exclude } => serde_json::to_value(tree(root, path, exclude)?)?,
     };
-    Ok(digest(&serde_json::to_vec(&(dependency, observation))?))
+    serialized_digest(&(dependency, observation))
 }
 
 /// Resolves the legacy absolute or ProjectRoot-relative executable spelling.
@@ -381,6 +386,7 @@ fn resolve_command_executable(root: &Path, command: &managed::Command) -> Result
 
 /// Builds the runner's process from a captured invocation; does not spawn or search PATH.
 pub fn process_command(root: &Path, command: &managed::Command, executable: &Executable) -> Result<std::process::Command> {
+    command.require_supported_input()?;
     executable.check_target()?;
     let mut process = std::process::Command::new(&executable.invocation);
     process.args(&command.args)
@@ -406,7 +412,7 @@ fn once(root: &Path, definition: &Definition, baseline: Option<&Snapshot>) -> Re
             .map(|d| Ok((d.id.clone(), dependency(root, d)
                 .map_err(|error| format!("verification frozen {key:?}: {error}"))?)))
             .collect::<Result<BTreeMap<_, _>>>()?;
-        frozen.push(Input { key: key.clone(), sha256: digest(&serde_json::to_vec(&inputs)?) });
+        frozen.push(Input { key: key.clone(), sha256: serialized_digest(&inputs)? });
     }
     let mut checks = BTreeMap::new();
     let mut executables = BTreeMap::new();
@@ -452,6 +458,9 @@ fn once(root: &Path, definition: &Definition, baseline: Option<&Snapshot>) -> Re
         ).map_err(|error| format!("verification check {:?} command.program {:?} command.cwd {:?}: {error}",
             check.id, check.command.program, check.command.cwd))?;
         authority_error = false;
+        field = "command.input_mode".into();
+        target = format!("{:?}", check.command.input_mode);
+        check.command.require_supported_input()?;
         field = "command.executable/toolchain".into();
         let program = &executable.invocation;
         // Record the resolved tool bytes as well as the invoked spelling (e.g. a Cargo proxy).
@@ -490,7 +499,7 @@ fn once(root: &Path, definition: &Definition, baseline: Option<&Snapshot>) -> Re
         inputs.push(Input { key: "executable".into(), sha256: digest(&identity_bytes) });
         inputs.push(Input {
             key: "command".into(),
-            sha256: digest(&serde_json::to_vec(&check.command)?),
+            sha256: serialized_digest(&check.command)?,
         });
         inputs.sort_by(|a, b| a.key.cmp(&b.key));
         Ok((inputs,executable))
@@ -533,6 +542,7 @@ fn capture_with_baseline(root: &Path, definition: &Definition, baseline: Option<
     }
     Ok(second)
 }
+
 
 /// Re-observes frozen and initially ready inputs, retaining original local failures verbatim.
 /// A newly lost ready input is an error, never a newly skippable check.

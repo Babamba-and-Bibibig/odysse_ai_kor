@@ -1224,12 +1224,37 @@
     ]);
   }
 
+  function renderTokenPart(parent, part, label) {
+    renderTokenAvailability(parent, label, part.availability);
+    const context = part.context;
+    if (!isRecord(context) || !positiveInteger(context.first_record_order)
+      || !positiveInteger(context.last_record_order) || !positiveInteger(context.cutoff_order)
+      || context.first_record_order > context.last_record_order || context.last_record_order > context.cutoff_order
+      || !Array.isArray(context.stages) || !context.stages.length
+      || !context.stages.every(stage => positiveInteger(stage) && stage <= 10)) {
+      add(parent, "p", "detail-notice", "실행 구간의 시작 이유·정식 기록 범위는 미확인입니다.");
+      return;
+    }
+    const origins = { "user-request": "사용자 요청", "approval-or-correction-input": "사용자 승인·정정 입력",
+      "user-approval": "사용자 승인", "user-input": "후속 사용자 입력", "root-recovery": "중단 뒤 root 복구" };
+    const endings = { PlanReadyForApproval: "계획 승인 대기", FinalCloseReady: "최종 종료 판단",
+      AcceptedForReport: "보고 단계 진입", AcceptedIncompleteForReport: "미완료 결과 보고",
+      OperationalFailureTerminated: "Ody 오류 종료", UserTermination: "사용자 종료" };
+    add(parent, "p", "detail-notice", `시작 근거: ${origins[context.start_reason] || "미확인"}. 정식 기록의 단계: ${context.stages.map(stage => `Stage ${stage}`).join(", ")}. 마지막 확인: ${endings[context.last_event] || "정식 기록"}.`);
+    const evidence = add(parent, "details");
+    add(evidence, "summary", null, "실행 구간 근거");
+    add(evidence, "p", null, `정식 기록 #${context.first_record_order}~#${context.last_record_order}; 조회 기준 #${context.cutoff_order}. 원래 root 실행과 연결된 담당의 사용량을 포함합니다. 프로그램 실행 시간이나 검사 차수를 뜻하지 않습니다.`);
+    if (typeof context.first_record_id === "string" && typeof context.last_record_id === "string") {
+      add(evidence, "p", null, `첫 근거: ${context.first_record_id} · 마지막 근거: ${context.last_record_id}`);
+    }
+  }
+
   function renderOperationalTokens(parent, target, kind) {
     const section = add(parent, "section", "cycle-card token-card");
     add(section, "h3", null, "토큰 사용량");
     add(section, "p", "detail-notice", kind === "session"
       ? "이 보고서에 표시된 세션별 작업싸이클 사용량의 합계입니다."
-      : "선택한 수행에 대해 제공된 최신 누계를 합산합니다. 캐시 입력과 추론 출력은 각각 입력과 출력에 포함됩니다.");
+      : "선택한 실행 구간의 제공 누계를 합산합니다. 실행 구간은 root의 턴과 연결된 담당의 묶음이며 검사 차수가 아닙니다. 캐시 입력과 추론 출력은 각각 입력과 출력에 포함됩니다.");
     const body = add(section, "div", "token-values");
     const details = kind === "cycle" || kind === "occurrence" ? add(section, "details") : null;
     if (details) add(details, "summary", null, "오케스트라·역할별 사용량");
@@ -1250,11 +1275,11 @@
           for (const occurrence of target.occurrences) {
             const portion = operationalTokenState(occurrence, "occurrence").tokenUsage;
             renderTokenAvailability(body, `세션 ${occurrence.session.sequence}분`, portion.occurrence.availability);
-            if (portion.parts.length > 1) portion.parts.forEach((part, i) => renderTokenAvailability(body, `세션 ${occurrence.session.sequence} · 수행 ${i + 1}`, part.availability));
+            portion.parts.forEach((part, i) => renderTokenPart(body, part, `Session ${occurrence.session.sequence} · 실행 구간 ${i + 1}`));
           }
         }
-        if (kind === "occurrence" && value.parts.length > 1) {
-          value.parts.forEach((part, i) => renderTokenAvailability(body, `수행 ${i + 1}`, part.availability));
+        if (kind === "occurrence") {
+          value.parts.forEach((part, i) => renderTokenPart(body, part, `실행 구간 ${i + 1}`));
         }
         if (roles) {
           roles.replaceChildren();

@@ -143,6 +143,23 @@ impl RawEvidenceReadService {
         self.reader.latest_cycle_kind_matching(cycle_id, kind, field, value)
     }
 
+    /// Reads only the first observation of an exact metadata identity.
+    ///
+    /// # Errors
+    /// Returns an error for empty identifiers or a persistence failure.
+    pub fn first_cycle_kind_matching(
+        &self,
+        cycle_id: &str,
+        kind: &str,
+        field: &str,
+        value: &str,
+    ) -> RawEvidenceReadResult<Option<RawEvidenceRecord>> {
+        for (name, input) in [("cycle_id", cycle_id), ("kind", kind), ("field", field), ("value", value)] {
+            validate_required_identifier(name, input)?;
+        }
+        self.reader.first_cycle_kind_matching(cycle_id, kind, field, value)
+    }
+
     /// Reads exact-cycle, same-session continuation receipt candidates after one row cursor.
     ///
     /// # Errors

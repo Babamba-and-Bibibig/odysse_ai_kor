@@ -41,7 +41,7 @@ impl OperationalScopedTokenUsage {
         value["segment"] = value["cycle"].clone();
         value["parts"] = json!(observation.selected().as_ref().ok().into_iter().flat_map(|selected| selected.parts()).enumerate()
             .map(|(index, part)| json!({"sequence": index + 1, "project_session_sequence": sequence.get(),
-                "availability": availability_json(part.total())})).collect::<Vec<_>>());
+                "context":part.context(),"availability": availability_json(part.total())})).collect::<Vec<_>>());
         Self::encode(
             OperationalTokenScope::Segment(segment_id.to_owned()),
             project_id,
@@ -77,7 +77,7 @@ impl OperationalScopedTokenUsage {
                             OperationalTokenUsageJsonError::InvalidObservation("part session"),
                         )?;
                     Ok(json!({"sequence": index + 1, "project_session_sequence": session.get(),
-                    "availability": availability_json(part.total())}))
+                    "context":part.context(),"availability": availability_json(part.total())}))
                 })
                 .collect::<Result<Vec<_>, OperationalTokenUsageJsonError>>()?
         );

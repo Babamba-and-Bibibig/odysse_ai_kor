@@ -178,12 +178,12 @@ pub(super) fn resolve(
         ),
         CycleStateView::Blocked(_) => projection.contract(
             NextOperationDisposition::Blocked,
-            Some(NextOperation::RefreshStatus),
+            None,
             Vec::new(),
             None,
             ExpectedEffect::NoMutation,
             None,
-            None,
+            Some("Report the observed blocker and preserve existing results. Use an available reviewed report/recovery operation only for its stated purpose. Refresh status only for a missing fact or an actual input, result or authority change; repeated status is not progress. An actual Ody failure uses failure-review and current-root Stop, not new checks or delegation."),
         ),
         CycleStateView::InterruptedHandoffComplete | CycleStateView::FinalClose => projection
             .contract(
