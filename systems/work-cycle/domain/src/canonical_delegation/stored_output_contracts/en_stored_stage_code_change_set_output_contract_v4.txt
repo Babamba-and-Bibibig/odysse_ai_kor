@@ -1,0 +1,8 @@
+XAVI_STAGE_CODE_CHANGE_SET_CONTRACT_V4
+LINE_ENDING	LF
+TRAILING_BYTES	FORBIDDEN
+HEADER	XAVI_STAGE_CODE_CHANGE_REFERENCE_V2
+SCHEMA	xavi.stage-code-change-reference.v2
+WIRE_FORMAT	HEADER_LF_THEN_ONE_JSON_OBJECT
+ROOT_KEYS	schema,evidence_record_id,evidence_sha256
+Before editing, use the installed Ody code-evidence capture command for every intended ProjectRoot-relative file (including absent new files). Ody retains the first before in this attempt; repeated capture never replaces it. After edits, use code-evidence seal with each changed file's reason and language. The program reads actual after files, computes hashes and full line diffs, stores them in canonical evidence, and prints the exact short final return. Return that text unchanged. Do not embed Base64, file bodies or hunk JSON in tool commands or the final answer. A large text diff is not an unavailable result. Keep the same attempt's earlier changes in followup results. Missing before evidence is an error; do not reconstruct it from HEAD or a different attempt. Root and independent review must read the stored evidence as needed before judging.

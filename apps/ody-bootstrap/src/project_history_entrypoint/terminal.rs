@@ -136,6 +136,17 @@ pub(crate) fn persist_terminal_prepared(
                 reason,
             )
         }
+        FinalCloseBasis::PlanChangeTerminated { reason } => {
+            TerminalPreparedInputV1::new_plan_change_terminated(
+                captured_at,
+                final_close.runtime_session_id,
+                final_close.runtime_turn_id,
+                prepared_id,
+                final_close.anchor,
+                final_close.final_text,
+                reason,
+            )
+        }
     };
     let receipt = ProjectHistoryTerminalService::new(store)
         .reconcile_terminal_prepared(&project_id, &terminal)?;
@@ -209,6 +220,17 @@ fn persist_recoverable_terminal_delivery_prepared(
         }
         FinalCloseBasis::FailureTerminated { reason } => {
             TerminalPreparedInputV1::new_failure_terminated(
+                captured_at,
+                input.runtime_session_id,
+                input.runtime_turn_id,
+                prepared_id,
+                final_close.anchor,
+                final_close.final_text,
+                reason,
+            )
+        }
+        FinalCloseBasis::PlanChangeTerminated { reason } => {
+            TerminalPreparedInputV1::new_plan_change_terminated(
                 captured_at,
                 input.runtime_session_id,
                 input.runtime_turn_id,
@@ -403,6 +425,7 @@ enum FinalCloseBasis {
     FailureTerminated {
         reason: String,
     },
+    PlanChangeTerminated { reason: String },
 }
 
 impl FinalCloseBasis {
@@ -458,6 +481,10 @@ impl FinalCloseBasis {
                 Self::FailureTerminated { reason: expected },
                 TerminalPreparationBasisV1::FailureTerminated { reason: stored },
             ) => expected == stored,
+            (
+                Self::PlanChangeTerminated { reason: expected },
+                TerminalPreparationBasisV1::PlanChangeTerminated { reason: stored },
+            ) => expected == stored,
             _ => self.matches_recoverable_prepared_basis(basis),
         }
     }
@@ -481,13 +508,14 @@ fn read_final_close(
         CanonicalEvidenceStoreFactory::new().open_read_only(canonical_database)?,
     );
     let state = evidence.replay_cycle(logical_cycle_id)?;
-    if state.view() != CycleStateView::FinalClose {
+    if !matches!(state.view(), CycleStateView::FinalClose | CycleStateView::EarlyTerminated(_)) {
         return Ok(None);
     }
     let records = evidence.read_cycle(logical_cycle_id)?;
     let stored = records.last().ok_or("terminal canonical cycle has no FinalClose source")?;
     let source = stored.source();
-    if source.cycle_id() != logical_cycle_id || source.kind() != CanonicalSourceKind::FinalClose {
+    let early = ody_application::services::stage3_early_termination::is_record(stored);
+    if source.cycle_id() != logical_cycle_id || (!early && source.kind() != CanonicalSourceKind::FinalClose) {
         return Err("terminal canonical head is not the exact FinalClose source".into());
     }
     let runtime_session_id = source
@@ -509,7 +537,12 @@ fn read_final_close(
     );
     let failure_terminated = matches!(stored.action(), Some(PersistedCycleAction::Judgment(action))
         if matches!(action.kind(), JudgmentKind::FailureTerminated | JudgmentKind::OperationalFailureTerminated));
-    let (final_text, basis) = if failure_terminated {
+    let (final_text, basis) = if early {
+        use ody_application::services::stage3_early_termination as early;
+        early::validate_record(stored, &records[..records.len() - 1])?;
+        (early::briefing(&records, stored, "연결 정리와 전달 여부는 별도 영수증으로 확인합니다.")?,
+            FinalCloseBasis::PlanChangeTerminated { reason: early::decode(source)?.request.reason })
+    } else if failure_terminated {
         let failed = CloseLifecycleService::new(
             CanonicalEvidenceStoreFactory::new().open_read_only(canonical_database)?,
         )

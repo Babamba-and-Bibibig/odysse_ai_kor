@@ -53,12 +53,13 @@ impl NextOperationService {
     ) -> Result<NextOperationContract, NextOperationServiceError> {
         if !snapshot.state().is_terminal()
             && !matches!(snapshot.state().view(), ody_domain::canonical_cycle::CycleStateView::InterruptHandoffPending(_))
-            && super::operational_failure_service::latest(snapshot.records()).is_some() {
+            && super::operational_failure_service::current_for_termination(snapshot.records(),snapshot.state())
+                .map_err(NextOperationServiceError::Unavailable)?.is_some() {
             let head = snapshot.records().last().ok_or_else(|| NextOperationServiceError::Unavailable("failure review head absent".into()))?;
             return Ok(NextOperationContract::new(cycle_id, head.order().get(), head.source().envelope_hash(),
                 snapshot.state().view(), snapshot.state().attempt().map(|a| a.stage()), snapshot.state().attempt().map(|a| a.sequence()),
                 NextOperationDisposition::Blocked, None, Vec::new(), Vec::new(), None, ExpectedEffect::NoMutation, None,
-                Some("Ody 진행 불가 검토가 기록됐습니다. 신규 작업을 중단하고 실제 현재 root Stop에서 실패 종료를 처리합니다. 근거/소유자가 바뀌면 failure-review로 다시 검토하세요.".into())));
+                Some("현재 Ody 진행 불가 판단이 기록됐습니다. 실행 권한을 종료하고 원래 결과와 미완료를 보고합니다. 문서·담당 반환·History·추가 Stop은 종료 조건이 아닙니다.".into())));
         }
         let _frame = super::delegated_lifecycle_service::DelegatedValidationMemoFrame::enter(snapshot.records());
         let mut contract = resolver::resolve(cycle_id, snapshot)?;

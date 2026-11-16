@@ -1,0 +1,1 @@
+ODY_STORED_STAGE8_RESULT_V1: verification result publishes immutable full evidence and returns only its exact correlated ODY_STAGE8_RESULT_REFERENCE_V1 reference. The matrix contract below describes the stored payload, not text to repeat in the agent return. Never rerun checks to read or resend the stored result.

@@ -28,7 +28,7 @@ pub use first_admission_storage::{FirstAdmissionStorageBytesV1, open_first_admis
 pub use lifecycle::{
     CANONICAL_EVIDENCE_APPLICATION_ID_V1, CANONICAL_EVIDENCE_USER_VERSION_V1, CanonicalAnchorV1,
     CanonicalDatabaseIdentityV1, ContinuationDetectionModeV1, CycleContinuationProjectionV1,
-    LifecycleApplyV1, LifecycleDispositionV1, LifecycleEventKindV1, LifecycleEventV1,
+    IndependentTerminationV1, LifecycleApplyV1, LifecycleDispositionV1, LifecycleEventKindV1, LifecycleEventV1,
     LifecyclePhaseV1, LifecycleStageV1, OrdinaryLifecycleBoundaryV1,
     OrdinaryLifecycleObservationV1, OrdinaryStageRowObservationV1, ProjectHistoryLifecycleError,
     ProjectHistoryLifecycleV1, ReportableStageV1, STAGE9_RENDERER_FORMAT_VERSION_V2,

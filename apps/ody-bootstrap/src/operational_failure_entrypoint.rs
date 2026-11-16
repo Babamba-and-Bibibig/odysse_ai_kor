@@ -57,7 +57,7 @@ fn review_context(
     Ok(json!({"query_grants_execution":false,"current_review":current_review,
         "observation_context":observation_context,"pending_boundary":pending,
         "next_operation":next_operation,
-        "guidance":"관측된 막힘과 마지막 실제 결과를 지금 알리세요. 관측이 없으면 기록된 Ody 장애도 없는 것이므로, 다른 명령을 실패시켜 장애를 만들지 마세요. 현재 검토, 원래 결과, 제공된 대기 경계를 사용하세요. 오래된 검토는 변경된 근거만 재검토하면 됩니다. 정상 대기와 프로젝트 FAIL/UNRUN은 별개로 유지합니다. 실제 Ody 진행이 불가능해지면 명시적 검토를 기록하고 결과를 보존하며 허용된 문서 마감을 완료한 뒤 현재 root의 Stop이 실행되도록 하세요. 이를 status/help 반복, 새 검사나 위임으로 대체하지 마세요. Stop은 현재 담당 주체, 최종 기록, 실행 허가, 반환과 문서를 다시 확인하며, 이 조회는 종료 권한을 부여하지 않습니다."}))
+        "guidance":"관측된 차단 사유와 마지막 실제 결과를 지금 보고하세요. 관측이 없으면 기록된 Ody 장애도 없는 것입니다. 다른 명령을 실패시켜 장애를 만들지 마세요. 현재 검토, 원래 결과와 제공된 대기 경계를 사용하세요. 오래된 검토는 달라진 근거만 재검토하면 됩니다. 정상 대기와 프로젝트 FAIL/UNRUN은 별개로 유지합니다. 현재 Ody 장애가 확인되면 제어를 즉시 종료합니다. 원래 결과를 보존하고 미완료 문서, History와 외부 효과를 각각 보고하세요. 작업을 재시도하거나 다른 Stop을 요구하거나 이 조회를 실행 권한 부여로 취급하지 마세요."}))
 }
 
 pub(crate) fn is_command(args: &[String]) -> bool {
@@ -166,6 +166,48 @@ pub(crate) fn observe(
         "Observed Ody operation failure",
     )
 }
+/// Input/transition rejection is not a failed Ody dependency. Use typed adapter
+/// evidence, rather than error text or a nonzero status, at protected CLI boundaries.
+pub(crate) fn required_operation_failure(error:&(dyn Error + Send + Sync + 'static))->bool {
+    use ody_application::services::{canonical_evidence_service::CanonicalEvidenceServiceError as E,
+        delegated_lifecycle_service::DelegatedLifecycleError as D,
+        control_boundary_service::ControlBoundaryError as C,close_lifecycle_service::CloseLifecycleError as L};
+    fn evidence(error:&E)->bool {match error {
+        E::Store(store)=>store.kind()!=ody_application::ports::canonical_evidence_store::CanonicalStoreErrorKind::StaleHead,
+        E::ReplayAction(_) | E::ExactReadbackMismatch | E::ReplayOrderMismatch | E::ReplayStateMismatch | E::ReplayHeadMismatch=>true,
+        _=>false,
+    }}
+    fn delegated(error:&D)->bool {match error {D::Evidence(e)=>evidence(e),
+        D::PersistedStateMismatch | D::PersistedLifecycleInvalid(_) | D::JudgmentTransitionMismatch=>true,_=>false}}
+    if let Some(e)=error.downcast_ref::<E>() {return evidence(e)}
+    if let Some(e)=error.downcast_ref::<D>() {return delegated(e)}
+    if let Some(C::Evidence(e))=error.downcast_ref::<C>() {return evidence(e)}
+    if let Some(e)=error.downcast_ref::<L>() {return match e {L::Evidence(e)=>evidence(e),L::DelegatedLifecycle(e)=>delegated(e),_=>false}}
+    error.downcast_ref::<std::io::Error>().is_some()
+}
+
+/// Called only for adapter-owned failures, never for product status, elapsed
+/// time, host approval or a rejected command that did not start.
+fn terminate_required_failure(root: &Path, cycle: &str, point: &FailurePoint,
+    effect: &FailureEffect, event: &str, error: &str) -> Result<Option<String>> {
+    if matches!(effect, FailureEffect::NotStarted)
+        || matches!(point, FailurePoint::PostReleaseDelivery) { return Ok(None); }
+    let manager = ProjectCodexHookManager::new(root)?;
+    let target = manager.resolve_dispatch_target()?;
+    let association = manager.operational_exit_association(target.installation_id())?;
+    if !matches!(&association,
+        ody_project_system::project_codex_hooks::ProjectHookAssociation::Bound(id) if id == cycle) {
+        return Ok(None);
+    }
+    let receipt = manager.end_operational_failure(target.installation_id(), &association,
+        &Sha256Digest::of_payload(event.as_bytes()).to_string(), error,
+        json!({"classification":"ody_progress_impossible", "point":point,
+            "event_ref":event, "effect":effect, "execution_cancellation":"unconfirmed",
+            "history_completion":"not_performed", "documents":"unfinished"}))?;
+    Ok(Some(format!("Ody 장애로 싸이클을 종료했습니다. 공유 종료 기록 저장 완료. 연결 정리: {}. 외부 중단은 미확인입니다.",
+        receipt.cleanup_error.as_deref().unwrap_or("완료"))))
+}
+
 /// Preserve diagnostics even if canonical state is unreadable or already terminal. This grants no close authority.
 pub(crate) fn diagnostic(
     root: &Path,
@@ -177,10 +219,15 @@ pub(crate) fn diagnostic(
     error: &str,
     effect: FailureEffect,
 ) -> String {
+    let terminal = match terminate_required_failure(root, cycle, &point, &effect, event, error) {
+        Ok(Some(notice)) => Some(notice),
+        Ok(None) => None,
+        Err(failure) => Some(format!("현재 제어 경로 중단. 공유 종료 기록 미확인: {failure}. 다른 프로세스·재시작 후 종료 효력은 미확인입니다.")),
+    };
     let snapshot = CanonicalEvidenceStoreFactory.load_snapshot(database, cycle);
     let guidance = match &snapshot {
         Ok(snapshot) if snapshot.state().attempt().is_some() =>
-            "현재 root는 이 실제 장애를 알리고 cycle failure-review로 아직 부족한 검토를 마친 뒤 현재 Stop을 처리하세요. 같은 근거의 status/help 반복·새 검사·재위임은 복구가 아닙니다.",
+            "확보 결과와 미완료를 보고하세요. 종료 후 조회 반복·검사·위임·복구·문서 작업을 시작하지 않습니다.",
         Ok(_) =>
             "이미 저장된 종료를 다시 만들지 마세요. 마지막 실제 결과와 미완료 History·해제 상태를 지금 알리고 승인된 유지보수로 넘기세요. 종료된 싸이클의 failure-review를 반복하지 않습니다.",
         Err(_) =>
@@ -200,14 +247,15 @@ pub(crate) fn diagnostic(
                     "canonical_status":last_state,"history_release":"unconfirmed"}).to_string(), "장애 부분 기록; 새로운 정식 종료 없음")
         }
     };
-    match recorded {
+    let recording = match recorded {
         Ok((id, _)) => format!(
             "원래 오류: {error}\n운영 실패 관측 저장: {id}. 정식 종료·History·해제 성공을 의미하지 않습니다. {guidance}"
         ),
         Err(record_error) => format!(
             "원래 오류: {error}\n운영 실패 관측도 미저장/미확정: {record_error}. 마지막 확인 근거와 원래 실행 효과를 보존하며 정식 종료·연결 해제 성공을 주장하지 않습니다."
         ),
-    }
+    };
+    match terminal { Some(notice) => format!("{notice}\n{recording}"), None => recording }
 }
 pub(crate) fn run(args: &[String]) -> Result<()> {
     let options = CliOptions::parse(args)?;
@@ -247,10 +295,10 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
             &raw,
             &now(),
         )?;
-        println!(
-            "{}",
-            json!({"review_id":id,"cycle_result":"not_yet_terminated","next":"Stop은 현재 루트에서 수행하며, 새 개발이나 재시도는 하지 않습니다"})
-        );
+        let terminal=terminate_required_failure(root,cycle,&FailurePoint::StopInspection,
+            &FailureEffect::Unknown,&id,"현재 루트가 Ody 진행 불가를 확인함")?;
+        println!("{}",json!({"review_id":id,"cycle_result":"terminated",
+            "terminal_control":terminal,"next":"원래 결과와 미완료 작업을 보고하세요. 새 실행은 금지됩니다"}));
     } else {
         if options.value("root-record-id").is_some() {
             return Err("root-record-id에는 입력 검토가 필요합니다".into());
@@ -280,7 +328,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// Failed hook routing is observed only after the real error, with no automatic fatal classification.
+/// Required hook routing failure publishes terminal control before optional diagnostics.
 pub(crate) fn hook_diagnostic(args: &[String], event: &str, error: &str) -> String {
     let resolve = || -> Result<String> {
         let options = CliOptions::parse(args)?;

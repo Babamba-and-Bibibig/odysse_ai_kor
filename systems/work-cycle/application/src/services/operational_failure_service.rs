@@ -356,15 +356,23 @@ pub fn current(
     let Some(row) = latest(rows) else { return Ok(None) };
     let data: OperationalFailureReviewV1 =
         serde_json::from_slice(row.source().payload()).map_err(|e| e.to_string())?;
-    require(
-        latest_root(rows).is_some_and(|r| EvidenceRef::of(r) == data.root)
-            && data.state_sha256 == CycleStateFingerprint::of(state).digest().to_string()
-            && rows
-                .last()
-                .is_some_and(|head| head.source().record_id() == row.source().record_id()),
-        "failure review became stale; current root must review latest evidence",
-    )?;
+    require(review_is_current(rows, state, row, &data),
+        "failure review became stale; current root must review latest evidence")?;
     Ok(Some((row, data)))
+}
+fn review_is_current(rows: &[StoredCanonicalSource], state: CycleState,
+    row: &StoredCanonicalSource, data: &OperationalFailureReviewV1) -> bool {
+    latest_root(rows).is_some_and(|r| EvidenceRef::of(r) == data.root)
+        && data.state_sha256 == CycleStateFingerprint::of(state).digest().to_string()
+        && rows.last().is_some_and(|head| head.source().record_id() == row.source().record_id())
+}
+/// Old reviews remain historical evidence; they cannot terminate a newer owner or state.
+pub fn current_for_termination(rows: &[StoredCanonicalSource], state: CycleState)
+    -> Result<Option<(&StoredCanonicalSource, OperationalFailureReviewV1)>> {
+    let Some(row) = latest(rows) else { return Ok(None) };
+    let data: OperationalFailureReviewV1 = serde_json::from_slice(row.source().payload())
+        .map_err(|e| e.to_string())?;
+    Ok(review_is_current(rows, state, row, &data).then_some((row, data)))
 }
 /// Binds a new close to the exact current review and execution facts.
 pub fn validate_close(

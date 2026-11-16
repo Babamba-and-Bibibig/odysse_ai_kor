@@ -1495,9 +1495,9 @@ pub fn route_stop_with_outcome(
     Ok(match inspection.decision() {
         Ok(decision @ StopDecision::WorkRemaining { current_stage, remaining_stages }) => {
             let response = if inspection.pending_permission().is_some() {
-                CodexHookResponse::Block {
-                    reason: "사용자의 실행 권한 결정을 기다립니다. 승인된 작업이 남아 있으므로 최종 응답으로 끝내지 말고 기존 요청의 실제 결정을 기다리세요. 요청 재발행·자동 승인·효과 불명 재실행 권한은 생기지 않습니다.".into(),
-                }
+                CodexHookResponse::Continue.with_notice("기존 호스트 승인 요청의 실제 결정을 기다립니다. 현재 응답 종료는 작업싸이클 종료가 아니며 연결·미완료 작업을 유지합니다. 같은 요청·조회·모델 차례를 반복하지 마세요.")
+            } else if inspection.next_operation().is_ok_and(|operation| operation.awaits_external_result()) {
+                CodexHookResponse::Continue.with_notice("기존 사용자 입력·담당 반환·실행 결과를 기다립니다. 현재 응답만 종료할 수 있으며 싸이클·승인·연결은 유지합니다. 실제 새 이벤트가 오면 원래 결과를 검토하세요.")
             } else if matches!(
                 inspection.state().view(),
                 ody_domain::canonical_cycle::CycleStateView::Blocked(_)
@@ -1644,6 +1644,11 @@ pub enum CodexHookResponse {
     /// to continue. Codex gives universal `continue: false` precedence over stop-hook block
     /// decisions, so a return persisted as final cannot become stale after this response.
     FinalizeSubagentStop,
+    /// Finish the actual root Stop; unsupported tool events cannot receive continue:false.
+    FinalizeRootStop {
+        /// Actual termination and any unconfirmed external effects.
+        reason: String,
+    },
     /// Deny one `PreToolUse` with the observed hook-specific response shape.
     DenyPreTool {
         /// Provider-visible denial reason.
@@ -1794,6 +1799,14 @@ impl CodexHookResponse {
                         "additionalContext": context,
                     }
                 })
+            }
+            Self::FinalizeRootStop { reason } => {
+                response_text(reason)?;
+                if !matches!(&input.event, ParsedHookEvent::Stop(_))
+                    || input.observed_runtime_agent_id().is_some() {
+                    return Err(CodexHookResponseError::UnsupportedForEvent);
+                }
+                json!({"continue":false, "stopReason":reason, "systemMessage":reason})
             }
             Self::FinalizeSubagentStop => match &input.event {
                 ParsedHookEvent::SubagentStop(_) => {

@@ -3,8 +3,8 @@
 use std::fmt;
 
 use ody_domain::project_history::{
-    CanonicalAnchorV1, ContinuationDetectionModeV1, LifecycleApplyV1, LifecycleDispositionV1,
-    LifecycleEventV1, OrdinaryLifecycleObservationV1, ProjectHistoryLifecycleError, StageAttemptV1,
+    CanonicalAnchorV1, ContinuationDetectionModeV1, IndependentTerminationV1, LifecycleApplyV1, LifecycleDispositionV1,
+    LifecycleEventV1, LifecyclePhaseV1, OrdinaryLifecycleObservationV1, ProjectHistoryLifecycleError, StageAttemptV1,
 };
 
 use crate::ports::project_history_store::{
@@ -103,6 +103,32 @@ pub struct ProjectHistoryReconciliationService {
 }
 
 impl ProjectHistoryReconciliationService {
+    /// Records an adapter-verified independent exit without fabricating FinalClose or Stop.
+    /// Exact later deliveries reuse the first observation and its original provenance.
+    ///
+    /// # Errors
+    /// Rejects different evidence for the same cycle or invalid predecessor/state/store data.
+    pub fn reconcile_independent_termination(
+        &self,
+        project_id: &str,
+        captured_at: &str,
+        runtime_session_id: &str,
+        runtime_turn_id: &str,
+        termination: &IndependentTerminationV1,
+    ) -> ProjectHistoryReconciliationResult<LifecycleCommitReceipt> {
+        let lifecycle = self.store.read_lifecycle(project_id)?;
+        if let Some(event) = lifecycle.events().iter().find(|event|
+            event.independent_termination().is_some_and(|stored|
+                stored.logical_cycle_id() == termination.logical_cycle_id())) {
+            if event.independent_termination() != Some(termination) {
+                return Err(ProjectHistoryLifecycleError::ConflictingReplay.into());
+            }
+            return self.commit_and_verify(event);
+        }
+        let event = lifecycle.observe_independent_termination(captured_at,
+            runtime_session_id, runtime_turn_id, termination.clone())?;
+        self.commit_and_verify(&event)
+    }
     /// Creates the reconciliation use case over one project-history store.
     #[must_use]
     pub fn new(store: impl ProjectHistoryStore + 'static) -> Self {
@@ -204,7 +230,7 @@ impl ProjectHistoryReconciliationService {
         self.commit_and_verify(&continuation)
     }
 
-    /// Opens a later cycle through the domain's terminal-bound gate.
+    /// Opens a later cycle after normal Stop binding or authenticated independent termination.
     ///
     /// A fresh destination session is observed first as a separate idempotent event. A retry after
     /// that first write consumes the exact pending observation and resumes the cycle open.
@@ -232,34 +258,29 @@ impl ProjectHistoryReconciliationService {
             .last()
             .ok_or(ProjectHistoryLifecycleError::IllegalTransition)?
             .runtime_session_id();
-        let pending_sessions = state
-            .formal_sessions()
-            .iter()
-            .filter(|session| {
-                !state
-                    .segments()
-                    .iter()
-                    .any(|segment| segment.runtime_session_id() == session.runtime_session_id())
-            })
-            .collect::<Vec<_>>();
+        // Independent termination retires work, not the immutable fact that a session was seen.
+        // A failed later admission may leave only an observation. Preserve it while allowing a
+        // fresh actual Start to choose its own session/turn instead of replaying that old input.
+        let independently_terminated = lifecycle.phase() == LifecyclePhaseV1::IndependentlyTerminated;
+        let pending_session = if independently_terminated { None } else { lifecycle.pending_formal_session() };
         let destination_is_known = state
             .formal_sessions()
             .iter()
             .any(|session| session.runtime_session_id() == input.runtime_session_id);
         let observation = if current_session_id == input.runtime_session_id {
-            if !pending_sessions.is_empty() {
+            if pending_session.is_some() {
                 return Err(ProjectHistoryLifecycleError::IllegalTransition.into());
             }
             None
         } else if destination_is_known {
-            if !matches!(pending_sessions.as_slice(), [session]
-                if session.runtime_session_id() == input.runtime_session_id)
+            if !matches!(pending_session, Some((session, _)) if session == input.runtime_session_id)
+                && !(pending_session.is_none() && lifecycle.phase() == LifecyclePhaseV1::IndependentlyTerminated)
             {
                 return Err(ProjectHistoryLifecycleError::IllegalTransition.into());
             }
             None
         } else {
-            if !pending_sessions.is_empty() {
+            if pending_session.is_some() {
                 return Err(ProjectHistoryLifecycleError::IllegalTransition.into());
             }
             Some(lifecycle.observe_formal_session(

@@ -492,10 +492,10 @@ fn validate_adoption_checks_with_unavailable(checks: &[Check], records: &[Stored
                     == origin.source().related_source_record_ids().first()
         }) {
             require(
-                !followup::would_replace_actual_failure(
+                !followup::would_replace_actual_failure_with_records(
                     &injection,
                     earlier.source().payload(),
-                    origin.source().payload(),
+                    origin.source().payload(), records,
                 ),
                 "PASS source replaced an actual failure in the same attempt",
             )?;
@@ -851,6 +851,8 @@ pub fn current_view(records: &[StoredCanonicalSource]) -> Result<Option<Value>> 
     Ok(Some(
         json!({"schema":"ody.current-verification.v1","instruction_record_id":owner.source().record_id(),
         "return_record_id":latest_return.map(|r| r.source().record_id()),"checks":checks,
+        "stored_result":managed::stored_result::find(records,owner.source().record_id())?.map(|r|
+            managed::stored_result::short_return(&injection,r)).transpose()?,
         "definition_revision":managed::revision::resolve(&work, records)?.map(|(reference, revision)|
             json!({"reference":reference,"coverage":managed::revision::coverage(&revision)})),
         "validation_error":validation_error,"input_guidance":if latest_return.is_some() {

@@ -22,7 +22,10 @@ impl Scope<'_> {
                 .is_none_or(|metadata| !metadata.is_file())
         }) { return None; }
         Some((|| {
-            let destination_path = self.check(cwd, &destination.value, false)?;
+            let destination_is_directory=resolve(cwd,&destination.value)?.is_dir();
+            // Directory selection itself writes nothing; each concrete copied file
+            // below must independently satisfy the destination write policy.
+            let destination_path = self.check(cwd, &destination.value, destination_is_directory)?;
             self.observe_access(cwd, &destination.value);
             let directory = destination_path.is_dir();
             if sources.len() > 1 && !directory {

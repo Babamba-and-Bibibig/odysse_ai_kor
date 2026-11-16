@@ -31,6 +31,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 const TRANSITION_SCHEMA: &str = "xavi.code-evidence.v3";
 const SCHEMA: &str = "xavi.code-evidence.v2";
 const LEGACY_SCHEMA: &str = "xavi.code-evidence.v1";
+mod stored_diff_profiles;
 
 /// Exact file bytes. Absent content is distinct from an empty present file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -285,7 +286,10 @@ pub fn validate_record(
     prior: &[StoredCanonicalSource],
 ) -> Result<()> {
     let frame = super::delegated_lifecycle_service::DelegatedValidationMemoFrame::enter(prior);
-    frame.code_evidence(record, || validate_record_uncached(record, prior))
+    frame.code_evidence(record, || validate_record_uncached(record, prior)).map_err(|error| {
+        format!("code evidence validation failed: cycle={} order={} record={}: {error}",
+            record.source().cycle_id(), record.order(), record.source().record_id()).into()
+    })
 }
 
 fn validate_record_uncached(
@@ -339,9 +343,10 @@ fn validate_record_uncached(
             let meanings = changes["files"].as_array().ok_or("seal lacks file inventory")?.iter()
                 .map(|file| serde_json::from_value(json!({"path":file["path"],"reason":file["reason"],"language":file["language"]})))
                 .collect::<std::result::Result<Vec<FileMeaning>, _>>()?;
-            if *changes
-                != generate_changes(&before, &body.files, &meanings, correction_bases(&injection)?)?
-            {
+            let mut computed = calculate_changes(
+                &before, &body.files, &meanings, correction_bases(&injection)?,
+            )?;
+            if !computed.matches_stored(changes) {
                 return Err("stored diff differs from exact before/after bytes".into());
             }
             decode_changes(&injection, changes, reference(record)?)?;
@@ -602,6 +607,63 @@ pub fn generate_changes(
     meanings: &[FileMeaning],
     bases: Value,
 ) -> Result<Value> {
+    let mut computed = calculate_changes(before, after, meanings, bases)?;
+    computed.render(CURRENT_DIFF_DETAILS);
+    Ok(computed.value)
+}
+
+// Presentation of newly generated evidence. Historical validation never reads this table.
+// Changing stored output requires a new explicit format/profile; do not edit old profiles.
+const CURRENT_DIFF_DETAILS: [&str; 4] = [
+    "Non-UTF-8 bytes are retained in canonical evidence.",
+    "NUL-containing bytes are retained in canonical evidence.",
+    "Embedded carriage returns cannot be represented by the line contract; exact bytes are retained.",
+    "An empty file was added or deleted; there are no logical lines. Exact presence and hashes are retained.",
+];
+
+#[derive(Clone, Copy)]
+enum DiffLimitation { NonUtf8, Nul, CarriageReturn, EmptyFile }
+
+impl DiffLimitation {
+    fn code(self) -> &'static str {
+        match self {
+            Self::NonUtf8 | Self::Nul => "binary-change",
+            Self::CarriageReturn | Self::EmptyFile => "unrepresentable-lines",
+        }
+    }
+}
+
+struct CalculatedChanges {
+    value: Value,
+    // Derived solely from the exact before/after bytes, never from stored descriptions.
+    limitations: Vec<(usize, DiffLimitation)>,
+}
+
+impl CalculatedChanges {
+    fn render(&mut self, details: [&str; 4]) {
+        for &(index, reason) in &self.limitations {
+            self.value["files"][index]["diff_unavailable_reason"] =
+                json!({"code":reason.code(), "detail":details[reason as usize]});
+        }
+    }
+
+    fn matches_stored(&mut self, stored: &Value) -> bool {
+        // One diff computation; only the small generated reason fields are rerendered.
+        // A whole record must match one known profile, including every hash and hunk.
+        for profile in [stored_diff_profiles::ENGLISH, stored_diff_profiles::KOREAN] {
+            self.render(profile);
+            if self.value == *stored { return true; }
+        }
+        false
+    }
+}
+
+fn calculate_changes(
+    before: &[SnapshotFile],
+    after: &[SnapshotFile],
+    meanings: &[FileMeaning],
+    bases: Value,
+) -> Result<CalculatedChanges> {
     fn index(files: &[SnapshotFile]) -> Result<BTreeMap<String, Option<Cow<'_, [u8]>>>> {
         let mut map = BTreeMap::new();
         for file in files {
@@ -626,6 +688,7 @@ pub fn generate_changes(
         }
     }
     let mut files = Vec::new();
+    let mut limitations = Vec::new();
     for (path, old) in before {
         let new = &after[&path];
         if &old == new {
@@ -634,31 +697,30 @@ pub fn generate_changes(
         let meaning = meaning_map.remove(&path).ok_or("changed captured file lacks a reason")?;
         let (hunks, unavailable) =
             diff(old.as_deref().unwrap_or_default(), new.as_deref().unwrap_or_default());
+        if let Some(reason) = unavailable { limitations.push((files.len(), reason)); }
         files.push(json!({"path":path,"change_kind":if old.is_none() {"added"} else if new.is_none() {"deleted"} else {"modified"},
             "language":meaning.language.as_deref().unwrap_or("text"),"reason":meaning.reason,
             "before_sha256":old.as_deref().map(|bytes|Sha256Digest::of_payload(bytes).to_string()),
             "after_sha256":new.as_deref().map(|bytes|Sha256Digest::of_payload(bytes).to_string()),
-            "hunks":hunks,"diff_unavailable_reason":unavailable}));
+            "hunks":hunks,"diff_unavailable_reason":null}));
     }
     if !meaning_map.is_empty() {
         return Err("meaning names an uncaptured or unchanged file".into());
     }
-    Ok(
-        json!({"schema":if bases.as_array().is_some_and(|items| items.iter().any(|b| b["kind"] == "transition-finding")) { "xavi.stage-code-change-set.v3" } else { "xavi.stage-code-change-set.v2" },"outcome":if files.is_empty() {"no-change"} else {"changed"},
-        "unavailable_reason":null,"correction_bases":bases,"files":files}),
-    )
+    Ok(CalculatedChanges {
+        value: json!({"schema":if bases.as_array().is_some_and(|items| items.iter().any(|b| b["kind"] == "transition-finding")) { "xavi.stage-code-change-set.v3" } else { "xavi.stage-code-change-set.v2" },"outcome":if files.is_empty() {"no-change"} else {"changed"},
+            "unavailable_reason":null,"correction_bases":bases,"files":files}),
+        limitations,
+    })
 }
 
-fn diff(old: &[u8], new: &[u8]) -> (Vec<Value>, Value) {
-    let limited = |code, detail| (Vec::new(), json!({"code":code,"detail":detail}));
+fn diff(old: &[u8], new: &[u8]) -> (Vec<Value>, Option<DiffLimitation>) {
+    let limited = |reason| (Vec::new(), Some(reason));
     let (Ok(old), Ok(new)) = (std::str::from_utf8(old), std::str::from_utf8(new)) else {
-        return limited("binary-change", "Non-UTF-8 bytes are retained in canonical evidence.");
+        return limited(DiffLimitation::NonUtf8);
     };
     if old.contains('\0') || new.contains('\0') {
-        return limited(
-            "binary-change",
-            "NUL-containing bytes are retained in canonical evidence.",
-        );
+        return limited(DiffLimitation::Nul);
     }
     let text = |line: &str| {
         line.strip_suffix('\n')
@@ -670,18 +732,12 @@ fn diff(old: &[u8], new: &[u8]) -> (Vec<Value>, Value) {
     let old = old.split_inclusive('\n').collect::<Vec<_>>();
     let new = new.split_inclusive('\n').collect::<Vec<_>>();
     if old.iter().chain(&new).any(|line| text(line).contains('\r')) {
-        return limited(
-            "unrepresentable-lines",
-            "Embedded carriage returns cannot be represented by the line contract; exact bytes are retained.",
-        );
+        return limited(DiffLimitation::CarriageReturn);
     }
     let mut ranges = Vec::new();
     diff_ranges(&old, &new, 0, 0, &mut ranges);
     if ranges.is_empty() {
-        return limited(
-            "unrepresentable-lines",
-            "An empty file was added or deleted; there are no logical lines. Exact presence and hashes are retained.",
-        );
+        return limited(DiffLimitation::EmptyFile);
     }
     let hunks = ranges.into_iter().map(|(a,b,c,d)| {
         let mut lines = Vec::new();
@@ -689,7 +745,7 @@ fn diff(old: &[u8], new: &[u8]) -> (Vec<Value>, Value) {
         for i in c..d { lines.push(json!({"kind":"addition","old_line":null,"new_line":i+1,"text":text(new[i])})); }
         json!({"old_start":if a==b {a} else {a+1},"old_count":b-a,"new_start":if c==d {c} else {c+1},"new_count":d-c,"lines":lines})
     }).collect();
-    (hunks, Value::Null)
+    (hunks, None)
 }
 
 // Patience anchors keep memory linear. Unmatched gaps remain exact replacement hunks;

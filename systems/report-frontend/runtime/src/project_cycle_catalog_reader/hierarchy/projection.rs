@@ -381,6 +381,17 @@ fn project_segment_boundary(
             };
             boundary_available(kind, attempt, reason, source)
         }
+        CycleStateView::EarlyTerminated(attempt) => {
+            let Some((item, action)) = boundary_judgment
+                .filter(|(_, action)| action.kind() == JudgmentKind::PlanChangeTerminated)
+            else {
+                return SegmentBoundaryResultV1::unavailable(
+                    "계획 변경 종료에 해당 마감 시점의 로컬 종료 판정이 없습니다",
+                ).map_err(report_model_error);
+            };
+            boundary_available(SegmentBoundaryKindV1::EarlyTermination, attempt,
+                action.rationale(), item.record)
+        }
         CycleStateView::FinalClose
             if boundary_judgment
                 .is_some_and(|(_, action)| matches!(action.kind(), JudgmentKind::FailureTerminated | JudgmentKind::OperationalFailureTerminated)) =>
@@ -1807,7 +1818,7 @@ fn validate_frozen_attempt<'a>(
         .ok_or_else(|| integrity("frozen V2 attempt has no source-record set"))?;
     // V4 omits observed source wrappers for delegated stages. The immutable IDs still bind to
     // the validated canonical records below; older inputs and early stages retain exact refs.
-    let compact_sources = matches!(reporter_contract_version, Stage9ReporterContractVersion::V4 | Stage9ReporterContractVersion::V5 | Stage9ReporterContractVersion::V6 | Stage9ReporterContractVersion::V7)
+    let compact_sources = matches!(reporter_contract_version.evidence_version(), Stage9ReporterContractVersion::V4 | Stage9ReporterContractVersion::V5 | Stage9ReporterContractVersion::V6 | Stage9ReporterContractVersion::V7)
         && stage >= 4;
     let source_evidence = attempt
         .get("source_evidence")

@@ -1605,7 +1605,7 @@ fn validate_records_uncached(
     for (position, record) in records.iter().enumerate().skip(first_unvalidated) {
         if super::code_change_evidence::is_record(record) {
             super::code_change_evidence::validate_record(record, &records[..position])
-                .map_err(|_| DelegatedLifecycleError::PersistedLifecycleInvalid("invalid program code evidence"))?;
+                .map_err(|error| DelegatedLifecycleError::StoredCodeEvidenceInvalid(error.to_string()))?;
         }
         if super::selective_verification::managed::input_review::is_record(record) {
             super::selective_verification::managed::input_review::validate_record(record, &records[..position])
@@ -2537,7 +2537,7 @@ pub(crate) fn validate_accepted_stage9_reporter(
         };
         if !stage8_outcome.accepts_report_judgment(stage8_action.kind(), stage8_action.next())
             || (stage8_action.kind() == JudgmentKind::AcceptedIncompleteForReport
-                && reservation.injection().stage9_reporter_contract_version()
+                && reservation.injection().stage9_reporter_contract_version().map(|v| v.evidence_version())
                     != Some(ody_domain::canonical_delegation::Stage9ReporterContractVersion::V6)) {
             return Err(DelegatedLifecycleError::PersistedLifecycleInvalid(
                 "accepted Stage 9 reporter differs from its exact Stage 8 report basis or version",
@@ -3142,7 +3142,7 @@ fn validate_injection_authority(
             .map_err(|_| DelegatedLifecycleError::InvalidSource("report injection lacks its Stage 8 basis"))?;
         let incomplete = matches!(basis.action(), Some(PersistedCycleAction::Judgment(action))
             if action.kind() == JudgmentKind::AcceptedIncompleteForReport);
-        if incomplete != (injection.stage9_reporter_contract_version()
+        if incomplete != (injection.stage9_reporter_contract_version().map(|v| v.evidence_version())
             == Some(ody_domain::canonical_delegation::Stage9ReporterContractVersion::V6)) {
             return Err(DelegatedLifecycleError::InvalidSource("report injection version differs from its Stage 8 basis"));
         }
@@ -5082,6 +5082,8 @@ pub enum DelegatedLifecycleError {
     PersistedStateMismatch,
     /// The persisted lifecycle source stream is malformed or ambiguous.
     PersistedLifecycleInvalid(&'static str),
+    /// Exact code-evidence coordinates and original validation failure.
+    StoredCodeEvidenceInvalid(String),
     /// An otherwise valid followup would replace an actual verification failure with success.
     FollowupWouldReplaceActualFailure,
     /// The transition returned after commit differed from the prevalidated judgment.
@@ -5118,6 +5120,7 @@ impl fmt::Display for DelegatedLifecycleError {
             Self::PersistedLifecycleInvalid(detail) => {
                 write!(formatter, "persisted delegated lifecycle is invalid: {detail}")
             }
+            Self::StoredCodeEvidenceInvalid(detail) => formatter.write_str(detail),
             Self::FollowupWouldReplaceActualFailure => formatter.write_str(
                 "a followup cannot replace an actual Stage 8 FAIL with PASS in the same attempt",
             ),

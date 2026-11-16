@@ -1,0 +1,27 @@
+XAVI_STAGE9_DEVELOPER_PRESENTATION_CONTRACT_V8
+INPUT_FORMAT_IDENTIFIER	xavi.stage9-reporter-evidence.v8
+EVIDENCE_CONTRACT	V4
+LINE_ENDING	LF
+TRAILING_NEWLINE	FORBIDDEN
+TRAILING_BYTES	FORBIDDEN
+INPUT_ENTRY_NUMBERS	EXACTLY_1_THROUGH_N_IN_ORDER
+DATA	ONE_LINE_JSON; EXACT_FIELDS; NO_DUPLICATE_KEYS; NO_CONTROL_CHARACTERS_IN_TEXT
+AVAILABLE_SCHEMA	{"status":"AVAILABLE","content":{"summary":string,"work_items":[],"issues":[],"verification_items":[],"remaining_items":[],"user_review_items":[]}}
+UNAVAILABLE_SCHEMA	{"status":"UNAVAILABLE","content":nonblank_reason_string}
+WORK_ITEM	category:feature|fix|test_infrastructure|investigation_documentation; title,change,reason,before,after,completion:nonblank_string; status:complete|partial|incomplete; source_record_ids:nonempty_unique_string_array
+ISSUE	title,condition,expected,actual,cause,action:nonblank_string; certainty:confirmed|hypothesis|unknown; status:resolved|partial|unresolved; source_record_ids:nonempty_unique_string_array
+VERIFICATION_ITEM	title,unit,counts,limitations:nonblank_string; result:PASS|FAIL|UNRUN|UNKNOWN; execution:new|adopted|not_run|unknown; source_record_ids:nonempty_unique_string_array
+REMAINING_ITEM	title,next_action,prerequisite,completion_condition:nonblank_string; priority:high|normal|low; source_record_ids:nonempty_unique_string_array
+USER_REVIEW_ITEM	title,reason,evidence_and_limits,decision,impact:nonblank_string; source_record_ids:nonempty_unique_string_array
+ITEM_RULES	ONE_INDEPENDENT_TASK_OR_PROBLEM_PER_ITEM; UNIQUE_TITLE_WITHIN_LIST; REFERENCES_SUBSET_OF_OWN_ENTRY; EMPTY_LIST_MEANS_NONE; UNKNOWN_FACTS_EXPLICIT; NO_HTML
+COUNT_RULES	DISTINGUISH_FEATURES_CHECKS_COMMANDS; PRESERVE_FAIL_UNRUN_UNREACHED_AND_PRIOR_RESULTS
+TEMPLATE_BEGIN
+XAVI_STAGE9_DEVELOPER_PRESENTATIONS_V4
+FORMAT_IDENTIFIER	xavi.developer-presentation.v4
+LOCALE	ko-KR
+PRESENTATION
+ENTRY	<1..N>
+DATA	<JSON>
+END_PRESENTATION
+XAVI_STAGE9_DEVELOPER_PRESENTATIONS_END_V4
+TEMPLATE_END

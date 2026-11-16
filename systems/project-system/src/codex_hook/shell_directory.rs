@@ -16,10 +16,11 @@ impl CodexHookInput {
             }
             _ => return None,
         };
-        (name == "Bash").then(|| input.get("workdir")).flatten()
+        matches!(name.rsplit('.').next().unwrap_or(name), "Bash" | "exec_command" | "shell_command")
+            .then(|| input.get("workdir")).flatten()
     }
 
-    /// Resolves received Bash workdir against received host cwd, for Pre and Post alike.
+    /// Resolves received shell workdir against received host cwd, for Pre and Post alike.
     /// Missing values stay unknown; neither BootstrapRoot nor ProjectRoot is inferred.
     pub fn shell_working_directory(&self) -> Result<Option<PathBuf>, String> {
         self.received_shell_working_directory()?.map(|path| directory(&path)).transpose()

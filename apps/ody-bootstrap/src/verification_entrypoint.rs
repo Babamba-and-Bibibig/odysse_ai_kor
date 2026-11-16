@@ -29,13 +29,14 @@ type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 pub(crate) mod diagnostics;
 mod compact_wait;
 pub(crate) mod evidence;
+pub(crate) mod stored_result;
 
 // Deterministic input-arrival probes for the finalization boundary. They are
 // absent from production builds and never observe storage by polling.
 
 pub(crate) fn is_command(args: &[String]) -> bool {
     args.get(1).is_some_and(|s| s == "verification")
-        && matches!(args.get(2).map(String::as_str), Some("prepare" | "run" | "status" | "result" | "review-inputs" | "read-evidence"))
+        && matches!(args.get(2).map(String::as_str), Some("prepare" | "run" | "status" | "result" | "review-inputs" | "read-evidence" | "read-result"))
 }
 
 pub(crate) fn matches_scope(args: &[String], root: &Path, injection: Option<&str>) -> bool {
@@ -104,6 +105,7 @@ fn directory(root: &Path, relative: &Path) -> Result<()> {
 pub(crate) fn run(args: &[String]) -> Result<()> {
     let action = args.first().ok_or("prepare, run, status, result, review-inputs 또는 read-evidence가 필요합니다")?;
     let options = CliOptions::parse(&args[1..])?;
+    if action == "read-result" { return stored_result::read(&options); }
     if action == "read-evidence" { evidence::validate_options(&options)?; }
     else { options.ensure_only(&[
         "repo-root",
@@ -211,6 +213,10 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         options.ensure_only(&["repo-root", "injection-record-id", "scope", "limitations"])?;
         let scope = options.required_non_blank("scope")?;
         let limitations = options.required_non_blank("limitations")?;
+        if let Some(saved) = managed::stored_result::find(records, injection_id)? {
+            println!("{}", managed::stored_result::short_return(&injection, saved)?);
+            return Ok(());
+        }
         let review = managed::input_review::view(&injection, records)?;
         // An unsealed attempt must await review before finalization. A stored
         // seal closes execution, not delivery of its immutable result. The root
@@ -219,18 +225,24 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
             println!("{}", json!({"input_review":review,"result_sealed":false}));
             return Ok(());
         }
-        validate_finished_artifacts(root, records, injection_id)?;
-        let after = verification_inputs::capture_for_injection(project, &injection)?.snapshot;
-        managed::matches_snapshot(&injection, &after)?;
-        if execution::status(records, &execution::run_id(&injection, execution::RESULT_CHECK))?
-            .is_none()
-        {
+        if execution::status(records, &execution::run_id(&injection, execution::RESULT_CHECK))?.is_none() {
+            validate_finished_artifacts(root, records, injection_id)?;
+            let after = verification_inputs::capture_for_injection(project, &injection)?.snapshot;
+            managed::matches_snapshot(&injection, &after)?;
             let binding = DelegatedLifecycleService::executing_code_binding(records, injection_id)?;
             let writer = CanonicalEvidenceService::new(
                 CanonicalEvidenceStoreFactory::new().open_existing(&database)?,
             );
+            // Persist the first scope/limitations before the seal. A retry after
+            // sealing reads these bytes instead of inventing a replacement.
+            if execution::status(records, &execution::run_id(&injection, execution::RESULT_METADATA_CHECK))?.is_none() {
+                compact_wait::append(root, project, &database, &writer, &snapshot, owner, binding,
+                    execution::RESULT_METADATA_CHECK,
+                    Event::ResultMetadata { scope:scope.into(), limitations:limitations.into() }, &timestamp()?)?;
+            }
+            let sealing = CanonicalEvidenceStoreFactory.load_snapshot(&database, cycle)?;
             let seal = compact_wait::append(
-                root, project, &database, &writer, &snapshot,
+                root, project, &database, &writer, &sealing,
                 owner,
                 binding,
                 execution::RESULT_CHECK,
@@ -243,7 +255,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
                 if (error.confirmed_head_conflict() || matches!(error, execution::AppendError::Validation(_)))
                     && review["state"] == "awaiting-input-review" {
                     if review["assignment_sealed"] == true {
-                        println!("{}", managed::result(&injection, latest.records(), scope, limitations)?);
+                        println!("{}", stored_result::publish(&database, &latest, injection_id, scope, limitations)?);
                     } else {
                         println!("{}", json!({"input_review":review,"result_sealed":false}));
                     }
@@ -258,15 +270,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
             println!("{}", json!({"input_review":review,"result_available":false,"result_sealed":false}));
             return Ok(());
         }
-        println!(
-            "{}",
-            managed::result(
-                &injection,
-                latest.records(),
-                scope,
-                limitations
-            )?
-        );
+        println!("{}", stored_result::publish(&database, &latest, injection_id, scope, limitations)?);
         return Ok(());
     }
     if action != "run" {

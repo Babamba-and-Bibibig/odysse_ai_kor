@@ -218,3 +218,11 @@ dispatch는 선택을 실행 전 검증하고 현재 cycle·attempt·owner·승�
 반환은 정식 저장·root 검토를 거친다. 선택 검증의 같은 시도에서는 후속 반환도 기존 FAIL 항목과 잔여 UNRUN을 유지해야 한다. 전체 결과를 FAIL로 남긴 채 실패 항목만 PASS로 바꾸거나 잔여 검사를 실행하는 것도 거절한다. 같은 검사 결과의 설명·근거만 정정하는 후속 반환은 가능하다. 거절된 실제 최종 반환은 기존 복구 증거로 보존하며 원래 FAIL을 덮지 않는다. 필요한 재실행은 정식 판단을 거친 새 시도에서 수행한다. 정상 전이, 미확정 효과의 복구, 실제 Stop/FinalClose는 바꾸지 않는다. 보고 입력·HTML은 신규 실행/이전 PASS 채택/UNRUN 수를 분리하며 모든 과거 실패를 보존한다. 단위 검사·입력 크기·설치 성공을 실전 토큰 절감이나 전체 원인 해결로 보고하지 않는다.
 
 입력 검토의 실제 오분류는 `verification review-inputs` JSON에 `supersedes:<현재 유효한 검토 record_id>`를 추가하고 그 검토와 같은 `through`, 새 `decision`, 구체적인 `reason`으로 정정한다. v3 정정은 원래 입력 묶음·배정·현재 root에 결속하며 다른 입력의 changed·미검토 입력·봉인·반환을 지우지 않는다. 원래 v1/v2 원문은 유지한다. 변경된 입력도 원래 결과와 추가 요구를 보고할 수 있으며, 정정이나 새 사용자 입력으로 완료된 실행을 재개하지 않는다.
+
+## 불변 상세 결과와 짧은 반환
+
+새 관리형 `verification result`는 범위·한계 설명 저장 → 실행 봉인 → 전체 결과 객체 공개 → 짧은 참조 전달을 구분한다. `ody.verification-result.v1` 객체는 원래 cycle/attempt/instruction/runtime binding과 canonical hash에 결속한다. 공개 전에는 참조를 반환하지 않는다. 공개 뒤 출력이 실패해도 같은 객체를 재전달하며 검사·입력 capture·봉인을 반복하지 않는다. 과거 봉인에 원래 설명이 없으면 누락 사실을 표시한다.
+
+반환은 `ODY_STAGE8_RESULT_REFERENCE_V1`이며 옛 inline matrix도 계속 읽는다. judgment·후속 반환의 FAIL 보존·Stage9/HTML은 application의 같은 해석 경로를 사용한다. 상세 읽기 명령은 `verification read-result --repo-root <BootstrapRoot> --cycle-id <cycle> --injection-record-id <instruction> --offset 0 --max-bytes 4096`이다. 전체 hash와 길이·`next_offset`·`done`·`next_argv`를 확인하고, 검사별 원문은 `--check-id <ID>`로 고른다. 이 조회는 파일 생성·검사 실행·결과 재구성을 하지 않는다. 같은 cycle의 root, 현재 Report, 원래 Test가 읽을 수 있으며 종료 뒤 읽기도 실행권을 부활시키지 않는다.
+
+저장 결과의 `read-result --format checks`는 검사 ID와 실제 PASS/FAIL/UNRUN 목록을, `--format full`은 해시·바이트 길이와 전체 저장 원문을 JSON으로 stdout에 내보낸다. 두 형식은 offset/max-bytes/check-id와 함께 쓰지 않는다. 전체 내보내기는 모델 화면 잘림을 해결했다는 뜻이 아니며, 모델 검토에는 기본 페이지와 next_argv를 사용한다.

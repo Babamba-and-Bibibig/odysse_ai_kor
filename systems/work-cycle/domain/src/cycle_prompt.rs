@@ -1,13 +1,13 @@
 //! Public edition input grammar. Historical profiles describe stored evidence only.
 
 /// Starts a new cycle in this edition.
-pub const START: &str = "작업_시작)";
+pub const START: &str = "job_cycle start)";
 /// Answers the current Stage 3 plan decision.
-pub const CONTINUE: &str = "작업_계속)";
+pub const CONTINUE: &str = "job_cycle continue)";
 /// Requests a manual runtime handoff.
-pub const RECOVER: &str = "작업_복구)";
+pub const RECOVER: &str = "job_cycle restart)";
 /// Requests user termination.
-pub const END: &str = "작업_종료)";
+pub const END: &str = "job_cycle end)";
 
 /// The four public control operations, in profile order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

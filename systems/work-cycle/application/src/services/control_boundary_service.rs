@@ -178,21 +178,14 @@ pub fn product_effect_gate(
     actor: ProductEffectActor,
     effects: &BTreeSet<ProductEffect>,
 ) -> Result<(), &'static str> {
-    let CycleStateView::Active(attempt) = state.view() else {
-        return Err("StageDisallowsProductEffect");
-    };
-    match actor {
-        ProductEffectActor::CurrentRoot => Err("WrongActor"),
-        ProductEffectActor::NonCurrent => Err("WrongActor"),
-        ProductEffectActor::CurrentDelegate => {
-            let allowed = match attempt.stage() {
-                CanonicalStage::Implementation | CanonicalStage::Correction => !effects.contains(&ProductEffect::Verification),
-                CanonicalStage::Verification => !effects.contains(&ProductEffect::DirectWrite),
-                _ => false,
-            };
-            if allowed { Ok(()) } else { Err("StageDisallowsProductEffect") }
-        }
-    }
+    if effects.is_empty() { return Ok(()); }
+    if actor == ProductEffectActor::NonCurrent { return Err("WrongActor"); }
+    let CycleStateView::Active(attempt) = state.view() else { return Err("NoCurrentExecutionAuthority"); };
+    // Stage 3 is the existing approval boundary. Exact instruction, workspace,
+    // declared output paths and duplicate execution are checked by the caller.
+    // A role name alone neither grants nor revokes those approved effects.
+    if attempt.stage().number() < 4 { return Err("UserApprovalRequired"); }
+    Ok(())
 }
 
 /// Read-only control state produced only by durable recovery in this application service.
@@ -460,7 +453,7 @@ impl RecoveredControlSnapshot {
                 let attempt = self.state.attempt().ok_or(StopDenied::NoAdmittedStopState)?;
                 Ok(StopDecision::work_remaining(attempt.stage()))
             }
-            CycleStateView::InterruptedHandoffComplete | CycleStateView::FinalClose => {
+            CycleStateView::InterruptedHandoffComplete | CycleStateView::FinalClose | CycleStateView::EarlyTerminated(_) => {
                 self.terminal_decision()
             }
             _ => Err(StopDenied::NoAdmittedStopState),
@@ -484,6 +477,7 @@ impl RecoveredControlSnapshot {
 
     fn terminal_decision(&self) -> Result<StopDecision, StopDenied> {
         match self.state.view() {
+            CycleStateView::EarlyTerminated(_) => Ok(StopDecision::EarlyTerminated),
             CycleStateView::InterruptedHandoffComplete => {
                 if self.interrupted_handoff == InterruptedHandoffIntegrity::Exact {
                     Ok(StopDecision::InterruptedHandoffComplete)

@@ -129,21 +129,24 @@ pub(in crate::codex_hook_entrypoint) fn closeout_notice(
         unavailable
             .push("project/doc/ender.md: 현재 본문이 훅 전달 한도 64 KiB를 초과합니다".into());
     }
+    let pending = read_event(root, id)?.ok_or("마감 알림의 대기 기록이 없습니다")?;
+    let basis = review_basis::previous(root, &pending)?;
     let complete = !superseded
         && current_head
         && unavailable.is_empty()
-        && read_event(root, &completion_id(id, &files))?
-            .is_some_and(|value| value["pending_id"] == id && value["documents"] == files);
+        && review_basis::complete(root, &pending, &files, basis.as_ref())?;
     let detail = if superseded {
         "종료 문서 마감 인계 확인 필요".to_owned()
     } else if !unavailable.is_empty() {
         format!("종료 문서 마감 미완료 · {}", unavailable.join("; "))
     } else if !current_head {
-        format!("종료 문서 재검토 필요 · {}", owner.head_change.as_deref().unwrap_or("현재 canonical head 확인 필요"))
+        format!("현재 입력·종료 권위 확인 필요 · {}", owner.head_change.as_deref().unwrap_or("현재 canonical head 확인 필요"))
     } else if complete && kind == "normal" {
         "종료 문서 마감 완료 · 정식 FinalClose 실행 대기".to_owned()
     } else if complete {
         "종료 문서 마감 완료 · 실제 Stop의 종료 확정 대기".to_owned()
+    } else if basis.as_ref().is_some_and(|b| b["documents"] == files) {
+        "문서 검토 완료 · 새 사용자 입력의 판정 필요".to_owned()
     } else {
         "종료 문서 마감 중 · 현재 파일의 검토·완료 확인 필요".to_owned()
     };

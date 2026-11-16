@@ -43,7 +43,7 @@ pub(super) fn load_scoped_operational_token_usage(
     let lifecycle = read_single_project_lifecycle(bootstrap_root)?;
     let project_id =
         lifecycle.state().registered_project_id().ok_or("token query lacks project identity")?;
-    let catalog = ProjectCycleCatalogReader::open(bootstrap_root)?;
+    let catalog = ProjectCycleCatalogReader::open(bootstrap_root)?.with_terminal_control_reader(crate::project_report_entrypoint::terminal_control);
     let (cycle_id, segment) = match scope {
         OperationalTokenScope::Cycle(id) => (id.as_str(), None),
         OperationalTokenScope::Segment(id) => {
@@ -207,7 +207,7 @@ pub(super) fn load_cycle_progress(
         .iter()
         .any(|snapshot| snapshot.triggering_cycle_id() == cycle_id);
     Ok(Some(
-        ProjectCycleCatalogReader::open(bootstrap_root)?
+        ProjectCycleCatalogReader::open(bootstrap_root)?.with_terminal_control_reader(crate::project_report_entrypoint::terminal_control)
             .with_evidence_payload_filter(
                 ody_project_system::codex_return_source::filtered_evidence_payload,
             )
@@ -338,7 +338,7 @@ fn load_trusted_operational_token_context(
         return Ok(None);
     };
 
-    let catalog = ProjectCycleCatalogReader::open(bootstrap_root)?;
+    let catalog = ProjectCycleCatalogReader::open(bootstrap_root)?.with_terminal_control_reader(crate::project_report_entrypoint::terminal_control);
     let selection = catalog.project_named_operational_token_selection(&trusted.snapshot)?;
 
     Ok(Some(TrustedOperationalTokenContext {
@@ -483,7 +483,7 @@ fn validate_snapshot_evidence(
     project_root: &Path,
     snapshot: &Stage9SnapshotV1,
 ) -> TrustResult<ReportCloseEvidence> {
-    ProjectCycleCatalogReader::open(bootstrap_root)?
+    ProjectCycleCatalogReader::open(bootstrap_root)?.with_terminal_control_reader(crate::project_report_entrypoint::terminal_control)
         .require_project_root_authority(snapshot.triggering_cycle_id(), project_root)?;
     snapshot.validate_formal_live()?;
 

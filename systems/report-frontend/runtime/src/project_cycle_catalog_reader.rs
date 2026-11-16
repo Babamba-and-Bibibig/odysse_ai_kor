@@ -67,6 +67,10 @@ pub use token_attribution::{CycleOperationalTokenSelection, NamedOperationalToke
 pub type EvidencePayloadFilter =
     fn(&[u8]) -> Result<Vec<u8>, Box<dyn std::error::Error + Send + Sync>>;
 
+/// Adapter supplies verified terminal facts; this reader never interprets host identity.
+pub type TerminalControlReader = fn(&Path, &str) -> Result<Option<(bool, String)>, Box<dyn std::error::Error + Send + Sync>>;
+fn no_terminal_control(_: &Path, _: &str) -> Result<Option<(bool, String)>, Box<dyn std::error::Error + Send + Sync>> { Ok(None) }
+
 fn unchanged_evidence_payload(
     bytes: &[u8],
 ) -> Result<Vec<u8>, Box<dyn std::error::Error + Send + Sync>> {
@@ -78,6 +82,7 @@ fn unchanged_evidence_payload(
 pub struct ProjectCycleCatalogReader {
     bootstrap_cycles_root: PathBuf,
     evidence_payload_filter: EvidencePayloadFilter,
+    terminal_control_reader: TerminalControlReader,
 }
 
 impl ProjectCycleCatalogReader {
@@ -108,7 +113,21 @@ impl ProjectCycleCatalogReader {
             CycleCatalogReadErrorKind::Unavailable,
         )?;
         require_direct_child(&ody_root, &bootstrap_cycles_root, "BootstrapRoot 작업싸이클 디렉터리")?;
-        Ok(Self { bootstrap_cycles_root, evidence_payload_filter: unchanged_evidence_payload })
+        Ok(Self { bootstrap_cycles_root, evidence_payload_filter: unchanged_evidence_payload, terminal_control_reader: no_terminal_control })
+    }
+
+    /// Uses the same independently authenticated terminal state as execution control.
+    #[must_use]
+    pub fn with_terminal_control_reader(mut self, reader: TerminalControlReader) -> Self {
+        self.terminal_control_reader = reader;
+        self
+    }
+
+    fn terminal_control(&self,cycle:&str)->CycleCatalogReadResult<Option<(bool,String)>> {
+        let root=self.bootstrap_cycles_root.parent().and_then(Path::parent)
+            .ok_or_else(||integrity("작업싸이클 루트에 BootstrapRoot가 없습니다"))?;
+        (self.terminal_control_reader)(root,cycle)
+            .map_err(|error|integrity(format!("종료 제어를 사용할 수 없습니다: {error}")))
     }
 
     /// Supplies formatting for new report copies without changing stored canonical evidence.
@@ -333,7 +352,11 @@ impl CycleCatalogReader for ProjectCycleCatalogReader {
                     .and_then(|index| index.checked_add(1))
                     .and_then(NonZeroU64::new)
                     .ok_or_else(|| integrity("프로젝트 작업싸이클 표시 순번이 오버플로했습니다"))?;
-                project_cycle(sequence, &draft)
+                let summary = project_cycle(sequence, &draft)?;
+                match self.terminal_control(&draft.cycle_id)? {
+                    Some((user_requested, detail)) => summary.with_terminal_control(user_requested, detail).map_err(report_model_error),
+                    None => Ok(summary),
+                }
             })
             .collect()
     }
@@ -373,10 +396,12 @@ fn project_cycle(
     let final_close_record = records
         .iter()
         .rev()
-        .find(|record| record.source().kind() == CanonicalSourceKind::FinalClose);
+        .find(|record| record.source().kind() == CanonicalSourceKind::FinalClose || ody_application::services::stage3_early_termination::is_record(record));
     let final_close = final_close_record
         .map(|record| observed_payload(record, if is_operational_failure_termination(record) {
             "원래 단계에서 발생한 Ody 운영 실패"
+        } else if ody_application::services::stage3_early_termination::is_record(record) {
+            "Stage 3 계획 변경 조기 종료"
         } else { "Stage 10 FinalClose" }))
         .transpose()?
         .unwrap_or(match draft.snapshot.state().view() {
@@ -385,7 +410,9 @@ fn project_cycle(
             }
             _ => not_observed_evidence("Stage 10 FinalClose가 관측되지 않았습니다")?,
         });
-    let final_outcome = final_close_record.map(final_close_outcome).transpose()?;
+    let final_outcome = final_close_record
+        .filter(|row| !ody_application::services::stage3_early_termination::is_record(row))
+        .map(final_close_outcome).transpose()?;
 
     append_close_disclosures(records, &mut disclosures)?;
     append_partial_report_disclosures(records, &mut disclosures)?;
@@ -398,7 +425,7 @@ fn project_cycle(
         Some(CycleReportStatus::Failed) => CycleDevelopmentStatus::Failed,
         Some(CycleReportStatus::Interrupted) => CycleDevelopmentStatus::Interrupted,
         Some(CycleReportStatus::Blocked) => CycleDevelopmentStatus::Blocked,
-        Some(CycleReportStatus::Incomplete) => CycleDevelopmentStatus::Incomplete,
+        Some(CycleReportStatus::Incomplete | CycleReportStatus::EarlyTermination) => CycleDevelopmentStatus::Incomplete,
         None => CycleDevelopmentStatus::Unavailable,
     };
     let presentation_label = project_presentation_label(&draft)?;
@@ -466,7 +493,7 @@ fn project_development_status(
         CycleReportStatus::Failed => CycleReportStatus::Failed,
         CycleReportStatus::Interrupted => CycleReportStatus::Interrupted,
         CycleReportStatus::Blocked => CycleReportStatus::Blocked,
-        CycleReportStatus::Incomplete => CycleReportStatus::Incomplete,
+        CycleReportStatus::Incomplete | CycleReportStatus::EarlyTermination => CycleReportStatus::Incomplete,
         CycleReportStatus::Complete | CycleReportStatus::CompleteWithDisclosures => return None,
     })
 }
@@ -852,14 +879,14 @@ fn read_frozen_authority_reporter_input(
         serde_json::from_str(serialized_handoff.trim()).map_err(|error| {
             integrity(format!("채택된 V2 보고 담당 입력의 JSON이 올바르지 않습니다: {error}"))
         })?;
-    if version == ody_domain::canonical_delegation::Stage9ReporterContractVersion::V5 {
+    if version.evidence_version() == ody_domain::canonical_delegation::Stage9ReporterContractVersion::V5 {
         let rows = draft.snapshot.records();
         let position = rows.iter().position(|row| row.source().kind() == CanonicalSourceKind::InjectionBundle
             && row.source().payload() == injection.encode()).ok_or_else(|| integrity("보고 지시 주입이 없습니다"))?;
         let expected = ody_application::services::stage_transition::report_reentry_binding(
             &rows[..position], injection.attempt().sequence().get()).map_err(integrity)?;
         if encoded["report_reentry"] != expected {
-            return Err(integrity("보고 재진입 선택이 정확한 주입 이전 기록 범위와 다릅니다"));
+            return Err(integrity("보고 재진입 선택이 해당 지시 주입 직전의 정확한 기록 범위와 다릅니다"));
         }
     }
     let frozen_boundary = encoded
@@ -884,10 +911,10 @@ fn read_frozen_authority_reporter_input(
     );
     if matches!(cutoff_record.action(), Some(PersistedCycleAction::Judgment(action))
         if action.kind() == JudgmentKind::AcceptedIncompleteForReport)
-        != (version == ody_domain::canonical_delegation::Stage9ReporterContractVersion::V6) {
-        return Err(integrity("저장된 보고 담당 버전이 Stage 8 보고 판정과 다릅니다"));
+        != (version.evidence_version() == ody_domain::canonical_delegation::Stage9ReporterContractVersion::V6) {
+        return Err(integrity("저장된 보고 담당 버전이 해당 Stage 8 보고 판정과 다릅니다"));
     }
-    let partial = version == ody_domain::canonical_delegation::Stage9ReporterContractVersion::V7;
+    let partial = version.evidence_version() == ody_domain::canonical_delegation::Stage9ReporterContractVersion::V7;
     if partial != ody_application::services::partial_report::is_record(cutoff_record) {
         return Err(integrity("저장된 보고 담당 버전이 부분 보고 권한과 다릅니다"));
     }
@@ -1393,7 +1420,7 @@ fn append_close_disclosures(
                 );
             }
         }
-        if record.source().kind() == CanonicalSourceKind::FinalClose
+        if (record.source().kind() == CanonicalSourceKind::FinalClose || ody_application::services::stage3_early_termination::is_record(record))
             && let Ok(report) = FinalReportEvidence::decode(record.source().payload())
         {
             for missing in report.missing_evidence() {
@@ -1427,7 +1454,7 @@ fn project_stage9_artifact_manifest_hash(
     let final_hash = records
         .iter()
         .rev()
-        .find(|record| record.source().kind() == CanonicalSourceKind::FinalClose)
+        .find(|record| record.source().kind() == CanonicalSourceKind::FinalClose || ody_application::services::stage3_early_termination::is_record(record))
         .and_then(|record| FinalReportEvidence::decode(record.source().payload()).ok())
         .map(|report| report.artifact_manifest_hash());
     let report_hash = latest_report_close(records)
@@ -1461,6 +1488,7 @@ fn classify_status(
         )
     });
     match (state.view(), final_outcome) {
+        (CycleStateView::EarlyTerminated(_), _) => CycleReportStatus::EarlyTermination,
         (CycleStateView::FinalClose, Some(FinalReportOutcome::Failed)) => CycleReportStatus::Failed,
         (CycleStateView::FinalClose, Some(FinalReportOutcome::Blocked)) => {
             CycleReportStatus::Blocked

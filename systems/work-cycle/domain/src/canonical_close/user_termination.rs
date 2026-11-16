@@ -218,7 +218,7 @@ fn termination_attempt(state: CycleState) -> Option<StageAttempt> {
         | CycleStateView::Waiting { attempt, .. }
         | CycleStateView::Blocked(attempt)
         | CycleStateView::InterruptHandoffPending(attempt) => Some(attempt),
-        CycleStateView::InterruptedHandoffComplete | CycleStateView::FinalClose => None,
+        CycleStateView::InterruptedHandoffComplete | CycleStateView::FinalClose | CycleStateView::EarlyTerminated(_) => None,
     }
 }
 

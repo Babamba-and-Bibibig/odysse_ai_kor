@@ -35,6 +35,8 @@ type EntryResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
 const PROJECT_HISTORY_PATH: &str = ".xavi/bootstrap_history.sqlite3";
 
 mod continuation;
+mod independent_termination;
+pub(crate) use independent_termination::prepare_history_for_start;
 pub(crate) use continuation::{
     DetectedContinuationCompositionInput, RecoveryPlanningInput, apply_recovery_plan,
     persist_detected_cross_session_continuation, plan_cross_session_recovery,

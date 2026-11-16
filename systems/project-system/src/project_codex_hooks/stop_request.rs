@@ -9,6 +9,18 @@ use crate::project_codex_hook_config::{
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 
+// Process-local revocation is deliberately weaker than durable termination.
+// It survives a failed publication only in this control process.
+static REVOKED: std::sync::Mutex<std::collections::BTreeSet<(PathBuf, String)>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+pub(super) fn revoke_local(root: &Path, cycle: &str) {
+    REVOKED.lock().unwrap_or_else(|e| e.into_inner()).insert((root.into(), cycle.into()));
+}
+pub(super) fn locally_revoked(root: &Path, cycle: &str) -> bool {
+    REVOKED.lock().unwrap_or_else(|e| e.into_inner()).contains(&(root.into(), cycle.into()))
+}
+
 const SCHEMA: &str = "ody.user-stop-request.v1";
 
 #[derive(Serialize, Deserialize)]
@@ -277,6 +289,18 @@ fn publish(root: &Path, record: &UserCycleStopRequestV1) -> ProjectCodexHooksRes
 }
 
 impl ProjectCodexHookManager {
+    /// User End itself is a durable terminal barrier even if subsequent projection
+    /// or association cleanup failed. No database or mutation lock is required.
+    pub(super) fn stopped_receipt(&self, receipt: &InstallationReceipt) -> ProjectCodexHooksResult<bool> {
+        for cycle in [&receipt.active_cycle_id, &receipt.pending_cycle_id].into_iter().flatten() {
+            if locally_revoked(&self.repository_root, cycle)
+                || self.observe_user_stop_for_cycle(&receipt.installation_id, cycle)?.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Accepts exact End without acquiring a cycle/installation mutation lock or
     /// opening canonical, raw or History DBs. The caller validates process provenance.
     pub fn accept_user_stop_request(
@@ -299,6 +323,9 @@ impl ProjectCodexHookManager {
             received_at: received_at.into(), request_id: String::new(),
         };
         record.request_id = record.identity()?;
+        for cycle in [&record.active_cycle_id, &record.pending_cycle_id].into_iter().flatten() {
+            revoke_local(&self.repository_root, cycle);
+        }
         publish(&self.repository_root, &record).map(Some)
     }
 
@@ -330,9 +357,15 @@ impl ProjectCodexHookManager {
     /// Final effect boundary for adapters that already authenticated their cycle.
     /// Resolves only installation trust; a request is never a new execution grant.
     pub fn require_no_user_stop_request(&self, cycle: &str) -> ProjectCodexHooksResult<()> {
+        if locally_revoked(&self.repository_root, cycle) {
+            return Err(invalid_state("현재 제어 프로세스가 이 작업싸이클의 실행 권한을 철회했습니다. 공유 종료 상태는 미확인일 수 있습니다"));
+        }
         let target = self.resolve_dispatch_target()?;
         if let Some(request) = self.observe_user_stop_for_cycle(target.installation_id(), cycle)? {
             return Err(invalid_state(format!("사용자 종료 요청 {}에 따라 새 효과는 금지됩니다", request.request_id)));
+        }
+        if super::operational_exit::read(&self.repository_root, target.installation_id(), cycle)?.is_some() {
+            return Err(invalid_state("종료 제어에 따라 새 효과를 시작할 수 없습니다"));
         }
         Ok(())
     }

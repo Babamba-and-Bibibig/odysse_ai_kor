@@ -520,8 +520,8 @@ fn collect_source(
                     is_return(r)
                         && r.source().related_source_record_ids().first()
                             == Some(&data.injection_id)
-                        && would_replace_actual_failure(injection, r.source().payload(),
-                            received.exact_payload())
+                        && would_replace_actual_failure_with_records(injection, r.source().payload(),
+                            received.exact_payload(), prior)
                 })
             {
                 return Err(DelegatedLifecycleError::FollowupWouldReplaceActualFailure);
@@ -538,6 +538,17 @@ fn collect_source(
         }
     }
     Ok(())
+}
+
+/// Resolve both immutable storage forms before applying the unchanged failure rule.
+pub(crate) fn would_replace_actual_failure_with_records(
+    injection:&CompleteDelegatedInjection, previous:&[u8], incoming:&[u8],
+    records:&[StoredCanonicalSource],
+) -> bool {
+    use crate::services::selective_verification::managed::stored_result;
+    let Ok(previous)=stored_result::resolve(injection,previous,records) else {return true};
+    let Ok(incoming)=stored_result::resolve(injection,incoming,records) else {return true};
+    would_replace_actual_failure(injection,&previous,&incoming)
 }
 
 /// The same rejection is consumed by ingestion and completed-return recovery. Legacy

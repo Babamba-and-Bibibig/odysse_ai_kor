@@ -1,0 +1,101 @@
+{
+  "source": "Original read-only canonical payloads from ody_pen_mania, observed 2026-11-12. Historical wire fixtures: never translate or regenerate.",
+  "entries": [
+    {
+      "file": "en-stage4.xdi",
+      "cycle": "cycle-formal-f65d75317edfeda9332f5cda4a3d2fc108baad47339b83f8c79a154a9f6df73c",
+      "order": 10,
+      "record": "dispatch-plan-audit",
+      "bytes": 24873,
+      "sha256": "8be785dfc3cbb43da53b6d29a8f7ddcfdadb10694328f3859b4b8740f7b425ba"
+    },
+    {
+      "file": "en-stage5.xdi",
+      "cycle": "cycle-formal-f65d75317edfeda9332f5cda4a3d2fc108baad47339b83f8c79a154a9f6df73c",
+      "order": 16,
+      "record": "dispatch-code-audit",
+      "bytes": 35595,
+      "sha256": "fd784955018020b3a94586f949108f6db46c1bf21aa36c6e04a33359b5227af3"
+    },
+    {
+      "file": "en-stage6.xdi",
+      "cycle": "cycle-formal-f65d75317edfeda9332f5cda4a3d2fc108baad47339b83f8c79a154a9f6df73c",
+      "order": 31,
+      "record": "dispatch-review-audit",
+      "bytes": 24238,
+      "sha256": "f1c324f89b29662f81df94158d4cfc63b6a598ce672c32e88c106734e0127f31"
+    },
+    {
+      "file": "en-stage7.xdi",
+      "cycle": "cycle-formal-f65d75317edfeda9332f5cda4a3d2fc108baad47339b83f8c79a154a9f6df73c",
+      "order": 37,
+      "record": "dispatch-correction-audit",
+      "bytes": 27092,
+      "sha256": "a145101650a110f39b11a09ecfe4416f487bba42f269daf43c5eb6705d754c47"
+    },
+    {
+      "file": "en-stage8.xdi",
+      "cycle": "cycle-formal-f65d75317edfeda9332f5cda4a3d2fc108baad47339b83f8c79a154a9f6df73c",
+      "order": 44,
+      "record": "dispatch-test-audit",
+      "bytes": 97965,
+      "sha256": "7b45b1227fc56c9b7d8a4beaca13c7620d9e4fe341661a1082ab68b2aa1104df"
+    },
+    {
+      "file": "en-stage9.xdi",
+      "cycle": "cycle-formal-f65d75317edfeda9332f5cda4a3d2fc108baad47339b83f8c79a154a9f6df73c",
+      "order": 68,
+      "record": "dispatch-report-audit",
+      "bytes": 20746,
+      "sha256": "051775d773fcce3abc847633ccb21ff95abda9f949ce2b5562df951e1755c505"
+    },
+    {
+      "file": "ko-stage4.xdi",
+      "cycle": "cycle-formal-08475edd643a7aa628913519763e5421fd7b35d14e41faacde32c1cc957596bb",
+      "order": 10,
+      "record": "cycle-formal-08475edd643a7aa628913519763e5421fd7b35d14e41faacde32c1cc957596bb:dispatch:planning:4",
+      "bytes": 68489,
+      "sha256": "77b2df16e460f25acbd3ae1c60093d008edced50c3a68e99db13f49bb6dd8490"
+    },
+    {
+      "file": "ko-stage5.xdi",
+      "cycle": "cycle-formal-08475edd643a7aa628913519763e5421fd7b35d14e41faacde32c1cc957596bb",
+      "order": 16,
+      "record": "cycle-formal-08475edd643a7aa628913519763e5421fd7b35d14e41faacde32c1cc957596bb:dispatch:implementation:5",
+      "bytes": 135137,
+      "sha256": "f287ef11e6be98fa08f2595fb3710002cbfde79732921a9c854876eaed3a64ac"
+    },
+    {
+      "file": "ko-stage6.xdi",
+      "cycle": "cycle-formal-08475edd643a7aa628913519763e5421fd7b35d14e41faacde32c1cc957596bb",
+      "order": 26,
+      "record": "cycle-formal-08475edd643a7aa628913519763e5421fd7b35d14e41faacde32c1cc957596bb:dispatch:review:6",
+      "bytes": 143375,
+      "sha256": "e9a830f6269a96d983fecd0ebd10e3985dd44dd2cdd7de10f66c0f3de7a77620"
+    },
+    {
+      "file": "ko-stage7.xdi",
+      "cycle": "cycle-formal-08475edd643a7aa628913519763e5421fd7b35d14e41faacde32c1cc957596bb",
+      "order": 32,
+      "record": "cycle-formal-08475edd643a7aa628913519763e5421fd7b35d14e41faacde32c1cc957596bb:dispatch:correction:7",
+      "bytes": 78931,
+      "sha256": "78902d960d9129abc6635d98a47309436e060241cbf64d27c77a26ce1879eb7b"
+    },
+    {
+      "file": "ko-stage8.xdi",
+      "cycle": "cycle-formal-08475edd643a7aa628913519763e5421fd7b35d14e41faacde32c1cc957596bb",
+      "order": 48,
+      "record": "cycle-formal-08475edd643a7aa628913519763e5421fd7b35d14e41faacde32c1cc957596bb:dispatch:verification:9",
+      "bytes": 183788,
+      "sha256": "fa26a4dc45354f6e8a1e5f4c00be90e964c2ca93511fa193a13d9a7211f9c660"
+    },
+    {
+      "file": "ko-stage9.xdi",
+      "cycle": "cycle-formal-08475edd643a7aa628913519763e5421fd7b35d14e41faacde32c1cc957596bb",
+      "order": 137,
+      "record": "cycle5-report21-dispatch-20261022",
+      "bytes": 24185,
+      "sha256": "3ea6cc19ea023a79a7dea54a3ad85dc7b588fc96058bfc39afdff80d3229f6fe"
+    }
+  ]
+}

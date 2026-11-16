@@ -15,7 +15,7 @@ use ody_domain::canonical_cycle::{
     CanonicalStage, CycleState, CycleStateView, JudgmentKind, NextDecision, WaitReason,
 };
 use ody_domain::canonical_delegation::{
-    CompleteDelegatedInjection, DelegatedApprovalAuthority, DelegatedAttempt,
+    CompleteDelegatedInjection, DelegatedApprovalAuthority, DelegatedAttempt, DelegationError,
     DelegatedDispatchBoundary, DelegatedDispatchPhase, DelegatedPlanAuthority, DispatchReservation,
     EarlyStopBoundary, ObservedDelegatedDispatch, RuntimeStartBoundary,
 };
@@ -27,6 +27,7 @@ use ody_domain::canonical_evidence::{
 use ody_domain::canonical_presentation::ReportPresentationEvidence;
 use ody_domain::canonical_recovery::PostJudgmentRecoveryEvidence;
 use ody_domain::canonical_recovery::delegation::DelegationRecoveryEvidence;
+
 
 /// One atomic exact-source persistence command.
 #[derive(Debug, PartialEq, Eq)]
@@ -235,6 +236,15 @@ impl CanonicalSourceCommit {
             return Err(CanonicalCommitValidationError::SourceSemanticMismatch(
                 "Stage 9 close or Stage 10 judgment requires the close lifecycle application gate",
             ));
+        }
+        Self::with_action_internal(expected_previous_order, before, after, source, action)
+    }
+
+    pub(crate) fn plan_change_with_action(expected_previous_order: u64, before: CycleState,
+        after: CycleState, source: CanonicalSourceEnvelope, action: PersistedCycleAction,
+    ) -> Result<Self, CanonicalCommitValidationError> {
+        if !matches!(&action, PersistedCycleAction::Judgment(j) if j.kind() == JudgmentKind::PlanChangeTerminated) {
+            return Err(lineage_mismatch("plan correction requires its typed terminal action"));
         }
         Self::with_action_internal(expected_previous_order, before, after, source, action)
     }
@@ -770,6 +780,10 @@ fn validate_direct_lineage_with_authority(
         return crate::services::operational_failure_service::validate_record(record, prior)
             .map_err(|_| lineage_mismatch("invalid operational failure review"));
     }
+    if crate::services::stage3_early_termination::is_record(record) {
+        return crate::services::stage3_early_termination::validate_record(record, prior)
+            .map_err(|_| lineage_mismatch("invalid Stage3 early termination"));
+    }
     if crate::services::partial_report::is_record(record) {
         return crate::services::partial_report::validate_record(record, prior)
             .map_err(|_| lineage_mismatch("invalid partial-report entry"));
@@ -800,7 +814,7 @@ fn validate_direct_lineage_with_authority(
     }
     if crate::services::code_change_evidence::is_record(record) {
         return crate::services::code_change_evidence::validate_record(record, prior)
-            .map_err(|_| lineage_mismatch("invalid code evidence lineage or content"));
+            .map_err(|error| CanonicalCommitValidationError::StoredCodeEvidenceInvalid(error.to_string()));
     }
     if crate::services::selective_verification::managed::execution::is_record(record) {
         return crate::services::selective_verification::managed::execution::validate_record(record, prior)
@@ -905,8 +919,8 @@ fn validate_direct_lineage_with_authority(
         })
         .ok_or_else(|| lineage_mismatch("delegated boundary parent is missing or not earlier"))?;
     let correlated = match action.boundary().phase() {
-        DelegatedDispatchPhase::PreToolUse => reconstruct_pre(record, prior).is_some(),
-        DelegatedDispatchPhase::PostToolUse => reconstruct_pre(parent, prior).is_some_and(|pre| {
+        DelegatedDispatchPhase::PreToolUse => reconstruct_pre(record, prior)?.is_some(),
+        DelegatedDispatchPhase::PostToolUse => reconstruct_pre(parent, prior)?.is_some_and(|pre| {
             pre.correlate_post_tool_use(record.source.record_id(), action.boundary().clone())
                 .is_ok()
         }),
@@ -1637,7 +1651,8 @@ fn validate_runtime_start_lineage(
             candidate.source.cycle_id() == record.source.cycle_id()
                 && candidate.source.record_id() == pre_id
         })
-        .and_then(|candidate| reconstruct_pre(candidate, prior))
+        .map(|candidate| reconstruct_pre(candidate, prior))
+        .transpose()?.flatten()
         .ok_or_else(|| lineage_mismatch("delegated runtime Start selected Pre is missing"))?;
     let correlated = pre.reservation().injection_record_id() == injection_id
         && pre.observe_runtime_start(record.source.record_id(), boundary.clone()).is_ok();
@@ -1670,7 +1685,8 @@ fn validate_early_stop_lineage(
             candidate.source.cycle_id() == record.source.cycle_id()
                 && candidate.source.record_id() == pre_id
         })
-        .and_then(|candidate| reconstruct_pre(candidate, prior))
+        .map(|candidate| reconstruct_pre(candidate, prior))
+        .transpose()?.flatten()
         .ok_or_else(|| lineage_mismatch("delegated early Stop selected Pre is missing"))?;
     let correlated = pre.reservation().injection_record_id() == injection_id
         && pre.observe_early_stop(record.source.record_id(), boundary.clone()).is_ok();
@@ -1690,41 +1706,52 @@ fn validate_early_stop_lineage(
 fn reconstruct_pre(
     pre_record: &StoredCanonicalSource,
     prior: &[StoredCanonicalSource],
-) -> Option<ObservedDelegatedDispatch> {
+) -> Result<Option<ObservedDelegatedDispatch>, CanonicalCommitValidationError> {
     let Some(PersistedCycleAction::DelegatedDispatch(action)) = pre_record.action() else {
-        return None;
+        return Ok(None);
     };
     if action.boundary().phase() != DelegatedDispatchPhase::PreToolUse {
-        return None;
+        return Ok(None);
     }
     let Some(injection_id) = pre_record.source.related_source_record_ids().first() else {
-        return None;
+        return Ok(None);
     };
     let end = prior
         .iter()
         .position(|r| r.source().record_id() == pre_record.source().record_id())
         .unwrap_or(prior.len());
-    crate::services::delegated_lifecycle_service::initial_review::validate_pre_authority(
-        pre_record.source(),
-        &prior[..end],
-        true,
-    )
-    .ok()?;
-    let injection_record = prior.iter().find(|candidate| {
+    let Some(injection_record) = prior.iter().find(|candidate| {
         candidate.source.cycle_id() == pre_record.source.cycle_id()
             && candidate.source.record_id() == injection_id
             && candidate.source.kind() == CanonicalSourceKind::InjectionBundle
             && candidate.action.is_none()
-    })?;
+    }) else {
+        return Ok(None);
+    };
     let context = crate::services::selective_verification::validation_context::ValidationContext::new(prior);
-    let injection = context.instruction(injection_record).ok()?;
-    if !injection_matches_source(&injection, injection_record.source()) {
-        return None;
+    let injection = context.instruction(injection_record).map_err(|source| {
+        CanonicalCommitValidationError::StoredInstructionDecode {
+            detail: format!(
+                "cycle={} order={} record={} parent_order={} parent={} format={:?} stage={}",
+                pre_record.source().cycle_id(), pre_record.order(), pre_record.source().record_id(),
+                injection_record.order(), injection_record.source().record_id(),
+                String::from_utf8_lossy(injection_record.source().payload().get(..4).unwrap_or_default()),
+                injection_record.source().stage().number(),
+            ),
+            source,
+        }
+    })?;
+    if !injection_matches_source(&injection, injection_record.source())
+        || crate::services::delegated_lifecycle_service::initial_review::validate_pre_authority(
+            pre_record.source(), &prior[..end], true,
+        ).is_err()
+    {
+        return Ok(None);
     }
-    DispatchReservation::new((*injection).clone(), injection_record.source.record_id())
-        .ok()?
-        .observe_pre_tool_use(pre_record.source.record_id(), action.boundary().clone())
+    Ok(DispatchReservation::new((*injection).clone(), injection_record.source.record_id())
         .ok()
+        .and_then(|reservation| reservation
+            .observe_pre_tool_use(pre_record.source.record_id(), action.boundary().clone()).ok()))
 }
 
 fn injection_matches_source(
@@ -2021,6 +2048,15 @@ pub enum CanonicalCommitValidationError {
     StoredStateMismatch,
     /// The exact source metadata does not describe the state action it would accompany.
     SourceSemanticMismatch(&'static str),
+    /// Exact code-evidence coordinates and original validation failure.
+    StoredCodeEvidenceInvalid(String),
+    /// Exact instruction decoding failed, independently of parent/correlation validity.
+    StoredInstructionDecode {
+        /// Exact source and parent coordinates at the failed boundary.
+        detail: String,
+        /// Original strict injection decoding failure.
+        source: DelegationError,
+    },
 }
 
 impl From<ReplayActionError> for CanonicalCommitValidationError {
@@ -2041,6 +2077,10 @@ impl fmt::Display for CanonicalCommitValidationError {
             }
             Self::SourceSemanticMismatch(detail) => {
                 write!(formatter, "canonical source/action semantic mismatch: {detail}")
+            }
+            Self::StoredCodeEvidenceInvalid(detail) => formatter.write_str(detail),
+            Self::StoredInstructionDecode { detail, source } => {
+                write!(formatter, "stored delegated instruction decode failed: {detail}: {source:?}: {source}")
             }
         }
     }
@@ -2103,6 +2143,10 @@ fn validate_judgment_source(
     source: &CanonicalSourceEnvelope,
     judgment: &PersistedJudgmentAction,
 ) -> Result<(), CanonicalCommitValidationError> {
+    if judgment.kind() == JudgmentKind::PlanChangeTerminated {
+        return crate::services::stage3_early_termination::validate_source(before, source, judgment)
+            .map_err(|_| lineage_mismatch("invalid Stage3 early termination source"));
+    }
     if judgment.kind() == JudgmentKind::PartialWorkForReport {
         return crate::services::partial_report::validate_source(before, source, judgment)
             .map_err(|_| lineage_mismatch("invalid partial-report source"));

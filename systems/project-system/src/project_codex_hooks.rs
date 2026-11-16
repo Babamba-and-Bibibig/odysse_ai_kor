@@ -601,7 +601,7 @@ impl ProjectCodexHookManager {
             ));
         }
         let mut association_changed = false;
-        if self.operational_exit_for_receipt(&receipt)?.is_some() {
+        if self.operational_exit_for_receipt(&receipt)?.is_some() || self.stopped_receipt(&receipt)? {
             if legacy_repair.is_some() {
                 return Err(context_mismatch("operational exit cleanup cannot introduce a legacy cycle"));
             }
@@ -733,7 +733,7 @@ impl ProjectCodexHookManager {
         installation_id: &str,
     ) -> ProjectCodexHooksResult<ProjectHookAssociation> {
         let receipt = self.trusted_receipt(installation_id)?;
-        if self.operational_exit_for_receipt(&receipt)?.is_some() {
+        if self.operational_exit_for_receipt(&receipt)?.is_some() || self.stopped_receipt(&receipt)? {
             return Ok(ProjectHookAssociation::Unbound);
         }
         Ok(Self::association(&receipt))
@@ -895,7 +895,7 @@ impl ProjectCodexHookManager {
             });
         };
         let operational_exit = self.operational_exit_for_receipt(&receipt)?;
-        let exited = operational_exit.is_some();
+        let exited = operational_exit.is_some() || self.stopped_receipt(&receipt)?;
         let state = match configuration_relation(&self.repository_root, &receipt)? {
             ConfigurationRelation::Original => ProjectHookState::OriginalConfigurationWithReceipt,
             ConfigurationRelation::Drifted => ProjectHookState::ConfigurationDrifted,
@@ -1131,7 +1131,7 @@ impl ProjectCodexHookManager {
         installation_id: &str,
     ) -> ProjectCodexHooksResult<ResolvedProjectHookContext> {
         let receipt = self.trusted_receipt(installation_id)?;
-        if self.operational_exit_for_receipt(&receipt)?.is_some() {
+        if self.operational_exit_for_receipt(&receipt)?.is_some() || self.stopped_receipt(&receipt)? {
             return Err(context_mismatch("cycle automatic execution ended after an Ody failure; original evidence is retained"));
         }
         let cycle_id = receipt
@@ -1151,7 +1151,7 @@ impl ProjectCodexHookManager {
         let receipt = load_receipt(&self.repository_root)?
             .ok_or_else(|| invalid_state("project-local hook receipt is unavailable"))?;
         self.require_installed_receipt(&receipt)?;
-        if self.operational_exit_for_receipt(&receipt)?.is_some() {
+        if self.operational_exit_for_receipt(&receipt)?.is_some() || self.stopped_receipt(&receipt)? {
             return Err(context_mismatch("cycle automatic execution ended after an Ody failure; original evidence is retained"));
         }
         let cycle_id = receipt

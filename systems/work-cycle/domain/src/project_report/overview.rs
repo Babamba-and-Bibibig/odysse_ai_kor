@@ -107,6 +107,9 @@ impl ProjectOverview {
             };
             let status = if index + 1 == cycle_count {
                 ProjectOverviewCycleStatus::from(lifecycle.phase())
+            } else if lifecycle.events().iter().any(|event| event.independent_termination()
+                .is_some_and(|termination| termination.logical_cycle_id() == reference.logical_cycle_id())) {
+                ProjectOverviewCycleStatus::IndependentlyTerminated
             } else {
                 ProjectOverviewCycleStatus::TerminalBound
             };
@@ -262,6 +265,8 @@ pub enum ProjectOverviewCycleStatus {
     TerminalPrepared,
     /// The cycle is terminally Stop-bound.
     TerminalBound,
+    /// An independent stop barrier ended the cycle; canonical completion is not implied.
+    IndependentlyTerminated,
 }
 
 impl From<LifecyclePhaseV1> for ProjectOverviewCycleStatus {
@@ -272,6 +277,7 @@ impl From<LifecyclePhaseV1> for ProjectOverviewCycleStatus {
             LifecyclePhaseV1::Published => Self::Published,
             LifecyclePhaseV1::TerminalPrepared => Self::TerminalPrepared,
             LifecyclePhaseV1::TerminalBound => Self::TerminalBound,
+            LifecyclePhaseV1::IndependentlyTerminated => Self::IndependentlyTerminated,
         }
     }
 }

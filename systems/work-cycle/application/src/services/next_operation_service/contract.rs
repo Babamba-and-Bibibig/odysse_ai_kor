@@ -57,6 +57,8 @@ pub enum NextOperation {
     ReviewStageTransition,
     /// Review actual partial work for report-only continuation.
     ReviewPartialReport,
+    /// End Stage 3 after the exact user correction, preserving both plans.
+    TerminatePlanChange,
     /// Submit an explicit current-root runtime recovery review at this exact head.
     RuntimeRecovery,
     /// Append the orchestra's plan evidence for the current attempt without advancing its state.
@@ -467,6 +469,19 @@ pub struct NextOperationContract {
 }
 
 impl NextOperationContract {
+    /// No runnable effect exists until the already requested external event arrives.
+    /// Ending a host response here does not terminate or release the work cycle.
+    #[must_use]
+    pub fn awaits_external_result(&self) -> bool {
+        match self.execution_constraint {
+            Some(NextOperationExecutionConstraint::ProtectedOperationPending
+                | NextOperationExecutionConstraint::ProtectedOperationExecuting) => true,
+            Some(_) => false,
+            None => matches!(self.disposition, NextOperationDisposition::AwaitExternalBoundary
+                | NextOperationDisposition::WaitingForUser),
+        }
+    }
+
     /// Complete current verification list with direct original result references, without past prompts.
     #[must_use]
     pub fn verification_view(&self) -> Option<&serde_json::Value> {
@@ -841,6 +856,7 @@ impl NextOperationContract {
             Some(NextOperation::AppendOrchestraPlan)
             | Some(NextOperation::ReviewStageTransition)
             | Some(NextOperation::ReviewPartialReport)
+            | Some(NextOperation::TerminatePlanChange)
             | Some(NextOperation::RuntimeRecovery)
             | Some(NextOperation::SubmitJudgment)
             | Some(NextOperation::SubmitPlanDecision)

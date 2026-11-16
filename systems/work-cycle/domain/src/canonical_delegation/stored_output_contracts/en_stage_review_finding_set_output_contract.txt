@@ -1,0 +1,14 @@
+XAVI_STAGE_REVIEW_FINDING_SET_CONTRACT_V1
+LINE_ENDING	LF
+TRAILING_BYTES	FORBIDDEN
+HEADER	XAVI_STAGE_REVIEW_FINDING_SET_V1
+SCHEMA	xavi.stage-review-finding-set.v1
+WIRE_FORMAT	HEADER_LF_THEN_ONE_JSON_OBJECT
+ALL_OBJECT_KEYS	REQUIRED
+ROOT_KEYS	schema,outcome,findings
+OUTCOME	no-findings|findings
+FINDING_KEYS	finding_id,severity,locations,problem,impact,minimum_fix
+SEVERITY	blocker|high|medium|low
+LOCATION_KEYS	path,line_start,line_end
+LINE_RANGE	null,null|NONZERO_U64,NONZERO_U64
+Emit no prose and do not omit nullable keys.

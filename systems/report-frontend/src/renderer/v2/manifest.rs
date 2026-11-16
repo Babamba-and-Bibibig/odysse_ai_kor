@@ -317,6 +317,7 @@ fn token_judgment_wire(judgment: JudgmentKind) -> Result<&'static str, fmt::Erro
         JudgmentKind::UserTerminated => "user-terminated",
         JudgmentKind::FailureTerminated => "failure-terminated",
         JudgmentKind::OperationalFailureTerminated => "operational-failure-terminated",
+        JudgmentKind::PlanChangeTerminated => "plan-change-terminated",
         JudgmentKind::VerificationCorrectionRequired => "verification-correction-required",
         JudgmentKind::VerificationPlanRevisionRequired => "verification-plan-revision-required",
         JudgmentKind::StageTransitionReviewed => "stage-transition-reviewed",
@@ -493,7 +494,7 @@ fn stage1_through_stage8_status(
         Some(SegmentBoundaryKindV1::Failed) => Stage1ThroughStage8StatusV1::Failed,
         Some(SegmentBoundaryKindV1::Interrupted) => Stage1ThroughStage8StatusV1::Interrupted,
         Some(SegmentBoundaryKindV1::Blocked) => Stage1ThroughStage8StatusV1::Blocked,
-        Some(SegmentBoundaryKindV1::InProgress | SegmentBoundaryKindV1::Waiting) => {
+        Some(SegmentBoundaryKindV1::InProgress | SegmentBoundaryKindV1::Waiting | SegmentBoundaryKindV1::EarlyTermination) => {
             Stage1ThroughStage8StatusV1::Incomplete
         }
         Some(SegmentBoundaryKindV1::Stage8Succeeded) => {
@@ -1168,6 +1169,13 @@ fn write_compact_presentation(
         json_string(presentation.format_identifier()),
         presentation_status_code(presentation.transformation_status()),
     )?;
+    if let Some(structured) = presentation.structured() {
+        return write!(output,
+            "{{\"one_line_summary_ko\":{}}},\"structured\":{},\"unavailable_reason\":null}}",
+            json_string(&structured.summary),
+            serde_json::to_string(structured).map_err(|_| fmt::Error)?,
+        );
+    }
     match presentation.transformation_status() {
         DeveloperPresentationTransformationStatus::Available => write!(
             output,
@@ -1588,6 +1596,7 @@ const fn boundary_kind_code(kind: SegmentBoundaryKindV1) -> &'static str {
         SegmentBoundaryKindV1::InProgress => "in-progress",
         SegmentBoundaryKindV1::Waiting => "waiting",
         SegmentBoundaryKindV1::Interrupted => "interrupted",
+        SegmentBoundaryKindV1::EarlyTermination => "early-termination",
         SegmentBoundaryKindV1::Failed => "failed",
         SegmentBoundaryKindV1::Blocked => "blocked",
         SegmentBoundaryKindV1::Stage8Succeeded => "stage8-succeeded",
@@ -2089,6 +2098,13 @@ fn write_developer_presentation(
         write_evidence(output, evidence)?;
     }
     output.push_str("],\"derived\":");
+    if let Some(structured) = presentation.structured() {
+        return write!(output,
+            "{{\"one_line_summary_ko\":{}}},\"structured\":{},\"unavailable_reason\":null}}",
+            json_string(&structured.summary),
+            serde_json::to_string(structured).map_err(|_| fmt::Error)?,
+        );
+    }
     match presentation.transformation_status() {
         DeveloperPresentationTransformationStatus::Available => write!(
             output,
@@ -2142,6 +2158,7 @@ fn judgment_kind_code(kind: JudgmentKind) -> Result<&'static str, fmt::Error> {
         JudgmentKind::UserTerminated => Ok("user-terminated"),
         JudgmentKind::FailureTerminated => Ok("failure-terminated"),
         JudgmentKind::OperationalFailureTerminated => Ok("operational-failure-terminated"),
+        JudgmentKind::PlanChangeTerminated => Ok("plan-change-terminated"),
         JudgmentKind::VerificationCorrectionRequired => {
             Ok("verification-correction-required")
         }
@@ -2177,6 +2194,7 @@ fn write_next_decision(output: &mut String, next: NextDecision) -> fmt::Result {
             output.write_str("{\"kind\":\"interrupted-handoff-complete\"}")
         }
         NextDecision::FinalClose => output.write_str("{\"kind\":\"final-close\"}"),
+        NextDecision::EarlyTerminate => output.write_str("{\"kind\":\"early-terminate\"}"),
         _ => Err(fmt::Error),
     }
 }
@@ -2219,6 +2237,7 @@ const fn overview_cycle_status(status: ProjectOverviewCycleStatus) -> &'static s
         ProjectOverviewCycleStatus::Published => "published",
         ProjectOverviewCycleStatus::TerminalPrepared => "terminal-prepared",
         ProjectOverviewCycleStatus::TerminalBound => "terminal-bound",
+        ProjectOverviewCycleStatus::IndependentlyTerminated => "independently-terminated",
     }
 }
 
@@ -2230,6 +2249,7 @@ const fn cycle_report_status(status: CycleReportStatus) -> &'static str {
         CycleReportStatus::Interrupted => "interrupted",
         CycleReportStatus::Blocked => "blocked",
         CycleReportStatus::Incomplete => "incomplete",
+        CycleReportStatus::EarlyTermination => "early-termination",
     }
 }
 

@@ -183,13 +183,16 @@ pub(crate) fn classify_recovery_plan(facts: &RecoveryPlanFacts<'_>) -> RecoveryP
             }
         }
         LifecyclePhaseV1::Paused => RecoveryPlan::reject_before_write(
-            "일시 중지된 프로젝트 이력은 동작 없는 런타임 인계를 수락할 수 없습니다",
+            "일시 중지된 Project History는 동작 없는 런타임 인계를 수락할 수 없습니다",
         ),
         LifecyclePhaseV1::TerminalPrepared => RecoveryPlan::reject_before_write(
-            "종료 준비된 프로젝트 이력은 런타임 복구를 수락할 수 없습니다",
+            "종료 준비 상태의 Project History는 런타임 복구를 수락할 수 없습니다",
         ),
         LifecyclePhaseV1::TerminalBound => RecoveryPlan::reject_before_write(
-            "종료 결속된 프로젝트 이력은 런타임 복구를 수락할 수 없습니다",
+            "종료 결속 상태의 Project History는 런타임 복구를 수락할 수 없습니다",
+        ),
+        LifecyclePhaseV1::IndependentlyTerminated => RecoveryPlan::reject_before_write(
+            "독립적으로 종료된 Project History는 종료 처리된 작업을 재개할 수 없습니다",
         ),
     }
 }

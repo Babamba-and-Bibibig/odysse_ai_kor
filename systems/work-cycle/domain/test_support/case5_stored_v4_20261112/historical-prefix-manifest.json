@@ -1,0 +1,11 @@
+{
+  "cycle": "cycle-formal-08475edd643a7aa628913519763e5421fd7b35d14e41faacde32c1cc957596bb",
+  "retained_orders": [
+    1,
+    11
+  ],
+  "sha256": "1acd1f41f483c716c2b00bd55cef69c58ac6e9567b77e38ceb90b60bdeda8484",
+  "source": "/private/tmp/ody-case5-investigation-k8cw4is6/prefix-11.sqlite3",
+  "description": "Exact immutable investigation prefix, including original Korean V4 injection and its PreToolUse. Full original databases are validated separately, read-only.",
+  "fixture_file": "historical-prefix-11.fixture"
+}

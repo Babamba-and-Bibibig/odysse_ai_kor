@@ -73,10 +73,7 @@ impl ActivityTrace {
         if let Some(report) = self.prepare_event_report(input, response, replayed, now, reads)? {
             return Ok(Some(report));
         }
-        if input.tool_activity().is_some_and(|tool| matches!(tool.delegated_wait_outcome(),
-            Some(ody_project_system::codex_hook::activity::DelegatedWaitOutcome::Pending
-                | ody_project_system::codex_hook::activity::DelegatedWaitOutcome::TimedOut
-                | ody_project_system::codex_hook::activity::DelegatedWaitOutcome::Unknown))) {
+        if input.tool_activity().is_some_and(|tool| tool.is_idle_wait()) {
             return Ok(None);
         }
         if let Some(report) = self.prepare_stage_report(input, response, replayed, now, reads)? {
@@ -111,6 +108,7 @@ impl ActivityTrace {
         let reason_hash = Sha256Digest::of_payload(reason.as_bytes()).to_string();
         let input_hash = Sha256Digest::of_payload(input.raw()).to_string();
         let head_hash = head.source().envelope_hash().to_string();
+        let progress_basis = meaningful_head(snapshot.records());
         let event_id = format!("ody-blockage-report-v1-{}-{input_hash}-{head_hash}", Sha256Digest::of_payload(self.cycle.as_bytes()));
         let kind = "BlockageReportContextDelivered";
         if self.path.try_exists()? {
@@ -118,7 +116,7 @@ impl ActivityTrace {
             if reader.show_cycle_event(&self.cycle, &event_id)?.is_some() { return Ok(None); }
             if let Some(previous) = reader.latest_cycle_kind(&self.cycle, kind, None)? {
                 let metadata: Value = serde_json::from_str(&previous.metadata_json_raw)?;
-                if metadata["head_hash"] == head_hash && metadata["reason_hash"] == reason_hash
+                if metadata["progress_basis"] == progress_basis && metadata["reason_hash"] == reason_hash
                     && metadata["session"] == json!(input.runtime_session_id())
                     && metadata["turn"] == json!(input.runtime_turn_id()) {
                     // A later result of this same operation can end the reported
@@ -147,7 +145,7 @@ impl ActivityTrace {
                 body:context.clone(), metadata_json:json!({"producer":"codex_hook",
                     "session":input.runtime_session_id(),"turn":input.runtime_turn_id(),
                     "event":input.event_name(),"input_hash":input_hash,"head_hash":head_hash,
-                    "reason_hash":reason_hash,"operation_scope":events::operation_scope(input)?})
+                    "reason_hash":reason_hash,"progress_basis":progress_basis,"operation_scope":events::operation_scope(input)?})
                     .to_string(), received_at:format!("unix-nanos:{now}") }, context }))
     }
 
@@ -158,6 +156,7 @@ impl ActivityTrace {
         replayed: Option<bool>,
     ) -> bool {
         !self.operationally_ended && self.role == CanonicalRole::Orchestra
+            && !input.tool_activity().is_some_and(|tool| tool.is_idle_wait())
             && input.observed_runtime_agent_id().is_none()
             && replayed != Some(true)
             && matches!(input.event_name(), "PreToolUse" | "PostToolUse" | "UserPromptSubmit")
@@ -312,6 +311,9 @@ impl ActivityTrace {
         for candidate in candidates {
             let metadata: Value = serde_json::from_str(&candidate.metadata_json_raw)?;
             let actual = CodexHookInput::parse(candidate.body.as_bytes())?;
+            if actual.tool_activity().is_some_and(|tool| tool.is_idle_wait()) {
+                continue; // Old stored classifications remain immutable, but are not new work.
+            }
             if metadata["producer"] != "codex_hook"
                 || actual.progress_evidence_identity().is_none() {
                 return Err("진척 근거가 원래 관측과 일치하지 않습니다".into());
@@ -331,13 +333,14 @@ impl ActivityTrace {
         let head =
             snapshot.records().last().ok_or("진척 보고에는 canonical head가 필요합니다")?;
         let head_hash = head.source().envelope_hash().to_string();
+        let progress_basis = meaningful_head(snapshot.records());
         let evidence_cursor = evidence.as_ref().map_or(0, |row| row.row_id);
         if let Some(previous) = &previous {
             let metadata: Value = serde_json::from_str(&previous.metadata_json_raw)?;
             // A v1 report described the then-observed state; never rewrite its receipt.
             let consumed = metadata["evidence_row_id"].as_i64().unwrap_or(previous.row_id);
-            if metadata["head"] == head.source().record_id()
-                && metadata["head_hash"] == head_hash
+            if (metadata["progress_basis"] == progress_basis
+                || (metadata.get("progress_basis").is_none() && metadata["head_hash"] == head_hash))
                 && evidence_cursor <= consumed {
                 return Ok(None);
             }
@@ -361,7 +364,7 @@ impl ActivityTrace {
                 metadata_json: json!({"producer":"codex_hook", "slot":slot.to_string(),
                     "session":input.runtime_session_id(), "turn":input.runtime_turn_id(),
                     "event":input.event_name(), "input_hash":Sha256Digest::of_payload(input.raw()).to_string(),
-                    "head":head.source().record_id(), "head_hash":head_hash,
+                    "head":head.source().record_id(), "head_hash":head_hash,"progress_basis":progress_basis,
                     "project_closeout_id":closeout.and_then(|owner| owner.observation_id(input)),
                     "evidence_row_id":evidence_cursor,
                     "evidence_event_id":evidence.as_ref().map(|row| row.event_id.as_str()),
@@ -371,6 +374,13 @@ impl ActivityTrace {
             context,
         }))
     }
+}
+
+// Input/plan/return/judgment and real state changes remain reportable. Pure runtime
+// receipts cannot manufacture progress merely by extending the canonical prefix.
+fn meaningful_head(records: &[StoredCanonicalSource]) -> Value {
+    json!(records.iter().rev().find(|row| row.source().kind() != CanonicalSourceKind::RuntimeBoundary
+        || row.before_state() != row.after_state()).map(|row| row.source().envelope_hash().to_string()))
 }
 
 fn report_lock(path: &Path) -> EntryResult<Option<ProgressReportLock>> {

@@ -1,0 +1,18 @@
+XAVI_STAGE_CODE_CHANGE_SET_CONTRACT_V1
+LINE_ENDING	LF
+TRAILING_BYTES	FORBIDDEN
+HEADER	XAVI_STAGE_CODE_CHANGE_SET_V1
+SCHEMA	xavi.stage-code-change-set.v1
+WIRE_FORMAT	HEADER_LF_THEN_ONE_JSON_OBJECT
+ALL_OBJECT_KEYS	REQUIRED
+ROOT_KEYS	schema,outcome,unavailable_reason,correction_bases,files
+OUTCOME	changed|no-change|unavailable
+UNAVAILABLE_REASON	null|{code:binary-change|unrepresentable-lines|exceeds-return-bound,detail:string}
+CORRECTION_BASIS	stage6-finding(review_attempt_sequence,review_return_record_id,finding_id)|stage6-no-findings(review_attempt_sequence,review_return_record_id)|stage8-verification(verification_attempt_sequence,verification_return_record_id)
+FILE_KEYS	path,change_kind,language,reason,before_sha256,after_sha256,hunks
+FILE_CHANGE_KIND	added|modified|deleted
+HUNK_KEYS	old_start,old_count,new_start,new_count,lines
+LINE_KEYS	kind,old_line,new_line,text
+LINE_KIND	context|addition|deletion
+SHA256	null|64_LOWERCASE_HEX
+Emit no prose and do not omit nullable keys.

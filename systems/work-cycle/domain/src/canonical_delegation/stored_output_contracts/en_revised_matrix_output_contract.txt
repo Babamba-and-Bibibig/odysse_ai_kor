@@ -1,0 +1,4 @@
+ODY_STAGE8_SELECTIVE_CHECK_MATRIX_CONTRACT_V2
+After the exact correlation line, emit XAVI_STAGE8_CHECK_MATRIX_V2 and one xavi.stage8-check-matrix.v2 JSON object.
+Use the official verification result producer. Required keys: schema, definition_revision, rows, coverage, scope, limitations, checks, artifacts, verification.
+Every required check has a row with check_id, state PASS|FAIL|UNRUN and basis executed|adopted|unrun. coverage retains required, active and explicit user exclusions. Whole excluded checks remain UNRUN. Subcheck exclusions never become individual PASS evidence. RequiredSetSatisfied describes only the active requirements; preserve all exclusions and earlier FAIL/UNRUN.

@@ -2,6 +2,7 @@
 
 mod anchor;
 mod event;
+mod independent_termination;
 mod observation;
 mod publication_artifact;
 mod publication_database;
@@ -15,6 +16,7 @@ mod state;
 
 pub use anchor::{CanonicalAnchorV1, LifecycleStageV1, StageAttemptV1};
 pub use event::{LifecycleEventKindV1, LifecycleEventV1};
+pub use independent_termination::IndependentTerminationV1;
 pub use observation::{
     OrdinaryLifecycleBoundaryV1, OrdinaryLifecycleObservationV1, OrdinaryStageRowObservationV1,
 };

@@ -18,6 +18,7 @@ mod project_report_entrypoint;
 mod short_term_memory_entrypoint;
 mod verification_entrypoint;
 mod retained_output;
+mod read_reuse;
 #[path = "../../../systems/ody-assist/mod.rs"]
 mod work_assist;
 

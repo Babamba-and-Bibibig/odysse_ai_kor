@@ -36,6 +36,7 @@ pub(super) fn preflight(args: &[String], bytes: &[u8]) -> CliResult<()> {
             return Err("partial-report 재현이 원래 검토를 변경했습니다".into());
         }
         partial_report::validate_record(existing, &rows[..position])?;
+        return Ok(()); // exact legacy replay; prospective correction routing does not rewrite history
     }
     partial_report::preflight(&rows[..position], state, bytes)?;
     Ok(())

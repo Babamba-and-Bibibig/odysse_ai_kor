@@ -1,0 +1,5 @@
+ODY_STAGE8_SELECTIVE_CHECK_MATRIX_CONTRACT_V1
+필수 상관관계 줄 뒤에 XAVI_STAGE8_CHECK_MATRIX_V1, 모든 필수 검사에 대한 CHECK<TAB>id<TAB>PASS|FAIL|UNRUN 행, XAVI_STAGE8_CHECK_MATRIX_END_V1을 각각 LF로 구분하여 출력하세요.
+그다음 기존 보고 계약과 같이 scope, limitations, checks, artifacts를 포함한 xavi.stage8-report-evidence.v1 JSON 객체 하나를 출력하세요. 각 검사에는 id, name, method, actual_result, basis가 있습니다. 채택한 PASS의 basis는 {"kind":"adopted","source":<the exact direct original source reference in the plan>}, 신규 실행한 검사는 {"kind":"executed"}, 나머지는 {"kind":"unrun"}입니다.
+verification:{"schema":"ody.stage8-execution.v1","frozen_before":<actual whole-attempt input identities>,"frozen_after":<actual whole-attempt input identities>,"executed":[<check IDs in actual execution order>]}를 추가하세요.
+결속된 현재 작업 계획을 읽으세요. 실행 전후에 고정된 source/envelope/binary 전체를 검증하고 전체 입력 보호를 약화하지 마세요. 신규 실행 전에 채택을 검증하고 별도 출처를 보존하세요. execution_order만 실행하고 첫 필수 FAIL에서 신규 실행을 중단하세요. 남은 모든 신규 검사는 UNRUN으로 유지하세요. 사용 가능한 기존 실행파일은 신규 release 빌드가 아닙니다. 준비 단계는 format/regression/release를 실행하지 않습니다. 이전 상태 파일을 복사하거나 채택한 결과를 이번 시도에서 실행했다고 주장하지 마세요. 원래 FAIL은 원래 반환에 보존하세요. 보존하는 각 산출물의 선언된 경로와 실제 SHA-256을 기록하세요. artifacts는 비어 있어도 됩니다.

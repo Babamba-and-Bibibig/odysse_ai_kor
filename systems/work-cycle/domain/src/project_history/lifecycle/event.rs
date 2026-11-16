@@ -1,7 +1,7 @@
 //! Strict post-admission project event envelopes.
 
 use super::{
-    CanonicalAnchorV1, CycleContinuationProjectionV1, ProjectHistoryLifecycleError, SegmentPauseV1,
+    CanonicalAnchorV1, CycleContinuationProjectionV1, IndependentTerminationV1, ProjectHistoryLifecycleError, SegmentPauseV1,
     Stage9SnapshotV1, TerminalBoundV1, TerminalPreparedV1, VERSION,
 };
 use crate::canonical_evidence::{ProvenanceRef, Sha256Digest};
@@ -33,6 +33,8 @@ pub enum LifecycleEventKindV1 {
     LogicalCycleTerminalBound = 8,
     /// Reopens published work from an exact canonical reviewed transition.
     ReportRevisionOpened = 9,
+    /// Observes an authenticated independent stop, without canonical completion or actual Stop.
+    IndependentTerminationObserved = 10,
 }
 
 impl LifecycleEventKindV1 {
@@ -44,6 +46,7 @@ impl LifecycleEventKindV1 {
 
     fn from_code(code: u16) -> Result<Self, ProjectHistoryLifecycleError> {
         match code {
+            10 => Ok(Self::IndependentTerminationObserved),
             9 => Ok(Self::ReportRevisionOpened),
             2 => Ok(Self::FormalSessionObserved),
             3 => Ok(Self::LogicalCycleOpened),
@@ -59,6 +62,7 @@ impl LifecycleEventKindV1 {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum MutationV1 {
+    IndependentTermination { segment_id: String, termination: IndependentTerminationV1 },
     Reopen { logical_cycle_id: String, segment_id: String, publication_id: String, transition: CanonicalAnchorV1 },
     ObserveSession { runtime_session_id: String, project_session_sequence: u64 },
     OpenCycle { logical_cycle_id: String, segment_id: String, entry_anchor: CanonicalAnchorV1 },
@@ -72,6 +76,7 @@ pub(super) enum MutationV1 {
 impl MutationV1 {
     pub(super) const fn kind(&self) -> LifecycleEventKindV1 {
         match self {
+            Self::IndependentTermination { .. } => LifecycleEventKindV1::IndependentTerminationObserved,
             Self::Reopen { .. } => LifecycleEventKindV1::ReportRevisionOpened,
             Self::ObserveSession { .. } => LifecycleEventKindV1::FormalSessionObserved,
             Self::OpenCycle { .. } => LifecycleEventKindV1::LogicalCycleOpened,
@@ -85,6 +90,7 @@ impl MutationV1 {
 
     pub(super) fn scope(&self) -> (Option<&str>, Option<&str>) {
         match self {
+            Self::IndependentTermination { segment_id, termination } => (Some(termination.logical_cycle_id()), Some(segment_id)),
             Self::Reopen { logical_cycle_id, segment_id, .. } => (Some(logical_cycle_id), Some(segment_id)),
             Self::ObserveSession { .. } => (None, None),
             Self::OpenCycle { logical_cycle_id, segment_id, .. } => {
@@ -106,6 +112,9 @@ impl MutationV1 {
 
     fn identity_boundary(&self) -> Vec<u8> {
         match self {
+            Self::IndependentTermination { termination, .. } => encode_fields(&[
+                termination.logical_cycle_id().as_bytes(), termination.record_sha256().as_bytes(),
+            ]),
             Self::Reopen { logical_cycle_id, transition, .. } => encode_fields(&[
                 logical_cycle_id.as_bytes(), transition.record_id().as_bytes(),
             ]),
@@ -141,6 +150,9 @@ impl MutationV1 {
 
     pub(super) fn payload(&self) -> Vec<u8> {
         match self {
+            Self::IndependentTermination { segment_id, termination } => encode_fields(&[
+                segment_id.as_bytes(), &termination.encode(),
+            ]),
             Self::Reopen { logical_cycle_id, segment_id, publication_id, transition } => encode_fields(&[
                 logical_cycle_id.as_bytes(), segment_id.as_bytes(), publication_id.as_bytes(), &transition.encode(),
             ]),
@@ -174,6 +186,15 @@ impl MutationV1 {
         bytes: &[u8],
     ) -> Result<Self, ProjectHistoryLifecycleError> {
         match kind {
+            LifecycleEventKindV1::IndependentTerminationObserved => {
+                let mut reader = FieldReader::new(bytes);
+                let value = Self::IndependentTermination {
+                    segment_id: decode_text("segment_id", reader.field(1)?)?,
+                    termination: IndependentTerminationV1::decode(reader.field(2)?)?,
+                };
+                reader.finish()?;
+                Ok(value)
+            }
             LifecycleEventKindV1::ReportRevisionOpened => {
                 let mut reader = FieldReader::new(bytes);
                 let value = Self::Reopen {
@@ -260,6 +281,14 @@ pub struct LifecycleEventV1 {
 }
 
 impl LifecycleEventV1 {
+    /// Exact independent exit evidence, if this event observes one.
+    #[must_use]
+    pub fn independent_termination(&self) -> Option<&IndependentTerminationV1> {
+        match &self.mutation {
+            MutationV1::IndependentTermination { termination, .. } => Some(termination),
+            _ => None,
+        }
+    }
     /// Exact transition that reopened an immutable publication.
     pub fn report_revision_anchor(&self) -> Option<&CanonicalAnchorV1> {
         match &self.mutation { MutationV1::Reopen { transition, .. } => Some(transition), _ => None }

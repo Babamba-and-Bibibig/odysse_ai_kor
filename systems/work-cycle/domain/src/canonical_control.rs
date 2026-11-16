@@ -554,6 +554,8 @@ pub enum StopDecision {
     WaitingForUser,
     /// Truthful non-success interruption with complete handoff.
     InterruptedHandoffComplete,
+    /// Exact Stage 3 plan-change termination.
+    EarlyTerminated,
     /// Structurally verified normal canonical close.
     FinalClose,
 }

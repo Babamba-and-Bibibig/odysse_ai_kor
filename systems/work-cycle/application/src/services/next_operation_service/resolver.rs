@@ -132,7 +132,7 @@ pub(super) fn resolve(
                     });
                 if correction {
                     projection.contract(NextOperationDisposition::DecisionRequired,
-                        Some(NextOperation::ReviewPartialReport), Vec::new(), None,
+                        Some(NextOperation::TerminatePlanChange), Vec::new(), None,
                         ExpectedEffect::JudgmentDependent, None, None)
                 } else {
                     decision(&projection, NextOperation::SubmitJudgment)
@@ -185,7 +185,7 @@ pub(super) fn resolve(
             None,
             Some("Report the observed blocker and preserve existing results. Use an available reviewed report/recovery operation only for its stated purpose. Refresh status only for a missing fact or an actual input, result or authority change; repeated status is not progress. An actual Ody failure uses failure-review and current-root Stop, not new checks or delegation."),
         ),
-        CycleStateView::InterruptedHandoffComplete | CycleStateView::FinalClose => projection
+        CycleStateView::InterruptedHandoffComplete | CycleStateView::FinalClose | CycleStateView::EarlyTerminated(_) => projection
             .contract(
                 NextOperationDisposition::Terminal,
                 None,

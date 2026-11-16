@@ -184,6 +184,8 @@ pub enum JudgmentKind {
     FailureTerminated,
     /// Reviewed Ody operational failure, including a failed waiting boundary (tag 34).
     OperationalFailureTerminated,
+    /// Stage 3 ended for an evidence-bound plan correction, without product execution.
+    PlanChangeTerminated,
     /// Stage 8 failed or could not run and requires a new Stage 7 correction attempt.
     VerificationCorrectionRequired,
     /// A reviewed Stage 8 result requires a revised plan and fresh Stage 3 user approval.
@@ -208,7 +210,7 @@ impl JudgmentKind {
     /// A terminal barrier preserves pending work without accepting a delegated result.
     #[must_use]
     pub const fn is_termination(self) -> bool {
-        matches!(self, Self::UserTerminated | Self::FailureTerminated | Self::OperationalFailureTerminated)
+        matches!(self, Self::UserTerminated | Self::FailureTerminated | Self::OperationalFailureTerminated | Self::PlanChangeTerminated)
     }
 }
 
@@ -250,6 +252,8 @@ pub enum NextDecision {
     InterruptedHandoffComplete,
     /// Finish a structurally valid normal close after a final-close-ready claim.
     FinalClose,
+    /// Finish the corrected Stage 3 plan without report stages.
+    EarlyTerminate,
 }
 
 /// Read-only view of the current provider-neutral cycle state.
@@ -280,6 +284,8 @@ pub enum CycleStateView {
     InterruptedHandoffComplete,
     /// A normal final close was structurally admitted; later evidence proves runtime readiness.
     FinalClose,
+    /// A plan correction ended Stage 3, retaining the original attempt.
+    EarlyTerminated(StageAttempt),
 }
 
 /// Validated provider-neutral state of a canonical cycle.
@@ -322,6 +328,7 @@ impl CycleState {
             | CycleStateView::ReportCloseOperations(attempt)
             | CycleStateView::Blocked(attempt)
             | CycleStateView::InterruptHandoffPending(attempt)
+            | CycleStateView::EarlyTerminated(attempt)
             | CycleStateView::Waiting { attempt, .. } => Some(attempt),
             CycleStateView::InterruptedHandoffComplete | CycleStateView::FinalClose => None,
         }
@@ -330,7 +337,7 @@ impl CycleState {
     /// Returns whether this state is one of the two structurally admitted terminal outcomes.
     #[must_use]
     pub const fn is_terminal(self) -> bool {
-        matches!(self.view, CycleStateView::InterruptedHandoffComplete | CycleStateView::FinalClose)
+        matches!(self.view, CycleStateView::InterruptedHandoffComplete | CycleStateView::FinalClose | CycleStateView::EarlyTerminated(_))
     }
 
     /// Validates and applies one orchestra judgment and next decision.
@@ -411,7 +418,7 @@ impl CycleState {
                 }
                 (attempt, enter_immediate(attempt, CanonicalStage::ReportClose)?)
             }
-            CycleStateView::InterruptedHandoffComplete | CycleStateView::FinalClose => {
+            CycleStateView::InterruptedHandoffComplete | CycleStateView::FinalClose | CycleStateView::EarlyTerminated(_) => {
                 return Err(TransitionError::StateDoesNotAcceptJudgment);
             }
         };
@@ -515,7 +522,7 @@ impl CycleState {
             | CycleStateView::Waiting { attempt, .. }
             | CycleStateView::Blocked(attempt)
             | CycleStateView::InterruptHandoffPending(attempt) => attempt,
-            CycleStateView::InterruptedHandoffComplete | CycleStateView::FinalClose => {
+            CycleStateView::InterruptedHandoffComplete | CycleStateView::FinalClose | CycleStateView::EarlyTerminated(_) => {
                 return Err(TransitionError::StateDoesNotAcceptJudgment);
             }
         };
@@ -527,6 +534,25 @@ impl CycleState {
                 next: NextDecision::FinalClose,
             },
             next_state: Self::from_view(CycleStateView::FinalClose),
+        })
+    }
+
+    /// Ends only active Stage 3; the application gate proves the actual correction and plan.
+    /// # Errors
+    /// Rejects other stages, waits, terminal states and blank reasons.
+    pub fn close_plan_change(self, rationale: impl Into<String>) -> Result<StateTransition, TransitionError> {
+        let CycleStateView::Active(attempt) = self.view else {
+            return Err(TransitionError::StateDoesNotAcceptJudgment);
+        };
+        if attempt.stage() != CanonicalStage::UserApproval {
+            return Err(TransitionError::InvalidJudgmentDecision);
+        }
+        let rationale = rationale.into();
+        if rationale.trim().is_empty() { return Err(TransitionError::BlankRationale); }
+        Ok(StateTransition {
+            judgment: OrchestraJudgment { attempt, kind: JudgmentKind::PlanChangeTerminated,
+                rationale, next: NextDecision::EarlyTerminate },
+            next_state: Self::from_view(CycleStateView::EarlyTerminated(attempt)),
         })
     }
 

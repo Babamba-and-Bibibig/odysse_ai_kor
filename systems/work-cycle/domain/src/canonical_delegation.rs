@@ -16,9 +16,11 @@ use crate::canonical_cycle::{
 use crate::canonical_evidence::{
     CanonicalRole, CycleStateFingerprint, EvidenceValidationError, ProvenanceRef, Sha256Digest,
 };
-use crate::project_report::{Stage9CompactPresentationSequenceV3, Stage9DeveloperPresentationReturn, Stage9DeveloperPresentationSequenceV1};
+use crate::project_report::{Stage9StructuredPresentationSequenceV4, Stage9CompactPresentationSequenceV3, Stage9DeveloperPresentationReturn, Stage9DeveloperPresentationSequenceV1};
 
 mod task_packet;
+mod stored_prompt_profiles;
+mod stored_output_contracts;
 pub mod followup;
 pub mod initial_review;
 pub mod restriction;
@@ -50,10 +52,6 @@ const DELEGATED_PROMPT_V3_PREFIX: &str = "XAVI_DELEGATED_PROMPT_V3\n";
 const DELEGATED_PROMPT_V4_PREFIX: &str = "ODY_DELEGATED_PROMPT_V4\n";
 const STAGE7_TWO_SOURCE_CORRECTION_BOUNDARY: &str =
     "Perform only Stage 7 correction from exactly one root-approved source: either the Stage 6 finding list or the exact Stage 8 verification return selected for correction. Preserve the existing Stage 5 implementation, inherited changes, and the allowed-file boundary. Do not roll back, reimplement the full approved scope, perform unapproved cleanup, or perform later stages. Return the correction result and stop.";
-const LEGACY_STAGE7_FULL_EVIDENCE_BOUNDARY: &str =
-    "Perform only Stage 7 correction for the accepted fix list. Do not perform or claim Stage 8 verification, Stage 9 report build, or Stage 10 close. References to later stages in the orchestra plan are context only.";
-const LEGACY_STAGE7_ROLE_SCOPED_BOUNDARY: &str =
-    "Perform only Stage 7 correction for accepted findings. Do not perform later stages. Return the correction result and stop.";
 const STAGE8_CHECK_MATRIX_MAGIC: &str = "XAVI_STAGE8_CHECK_MATRIX_V1";
 const STAGE8_CHECK_MATRIX_END: &str = "XAVI_STAGE8_CHECK_MATRIX_END_V1";
 
@@ -70,6 +68,9 @@ Emit one or more CHECK rows. A check-id must have no tab, control character, or 
 
 /// New production instructions bind readable check results and retained files to the return.
 /// The strict matrix remains the result authority; historical V1 declarations remain readable.
+pub const STORED_STAGE8_RESULT_DIRECTIVE: &str = "ODY_STORED_STAGE8_RESULT_V1: verification result publishes immutable full evidence and returns only its exact correlated ODY_STAGE8_RESULT_REFERENCE_V1 reference. The matrix contract below describes the stored payload, not text to repeat in the agent return. Never rerun checks to read or resend the stored result.";
+
+/// Strict original matrix bytes retained inside the result object.
 pub const STAGE8_CHECK_MATRIX_OUTPUT_CONTRACT: &str = "XAVI_STAGE8_CHECK_MATRIX_CONTRACT_V2
 After the required first correlation line, emit these exact LF-delimited records:
 XAVI_STAGE8_CHECK_MATRIX_V1
@@ -435,6 +436,9 @@ END_PRESENTATION
 XAVI_STAGE9_DEVELOPER_PRESENTATIONS_END_V3
 TEMPLATE_END";
 
+mod structured_presentation_contract;
+pub use structured_presentation_contract::*;
+
 /// Exact Stage 9 reporter declaration selected by one future reservation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Stage9ReporterContractVersion {
@@ -452,13 +456,36 @@ pub enum Stage9ReporterContractVersion {
     V6,
     /// Explicit evidence-bound partial-work report without a Stage8 matrix.
     V7,
+    /// Structured lists with normal V4 evidence.
+    V8,
+    /// Structured lists with V5 report reentry evidence.
+    V9,
+    /// Structured lists with V6 failed/unrun Stage8 evidence.
+    V10,
+    /// Structured lists with V7 report-only authority and no Stage8 matrix.
+    V11,
 }
 
 impl Stage9ReporterContractVersion {
+    /// The unchanged evidence/authority semantics, independent of presentation syntax.
+    #[must_use]
+    pub const fn evidence_version(self) -> Self {
+        match self {
+            Self::V8 => Self::V4, Self::V9 => Self::V5,
+            Self::V10 => Self::V6, Self::V11 => Self::V7,
+            old => old,
+        }
+    }
+    /// Whether the exact declaration requires structured presentation V4.
+    #[must_use]
+    pub const fn uses_structured_presentation(self) -> bool {
+        matches!(self, Self::V8 | Self::V9 | Self::V10 | Self::V11)
+    }
+
     /// Version-bound file cutoff key; historical handoffs keep their exact field name.
     #[must_use]
     pub const fn cutoff_field(self) -> &'static str {
-        match self {
+        match self.evidence_version() {
             Self::V6 => "REPORT_STAGE8_CUTOFF_PREFIX_SHA256",
             Self::V7 => "PARTIAL_REPORT_CUTOFF_PREFIX_SHA256",
             _ => "ACCEPTED_STAGE8_CUTOFF_PREFIX_SHA256",
@@ -468,13 +495,13 @@ impl Stage9ReporterContractVersion {
     /// Whether this version preserves exact logical-attempt authority ownership.
     #[must_use]
     pub const fn uses_authority_owner(self) -> bool {
-        matches!(self, Self::V2 | Self::V3 | Self::V4 | Self::V5 | Self::V6 | Self::V7)
+        matches!(self.evidence_version(), Self::V2 | Self::V3 | Self::V4 | Self::V5 | Self::V6 | Self::V7)
     }
 
     /// Whether the return binds numbered entries to identities in its immutable input.
     #[must_use]
     pub const fn uses_compact_entries(self) -> bool {
-        matches!(self, Self::V3 | Self::V4 | Self::V5 | Self::V6 | Self::V7)
+        matches!(self.evidence_version(), Self::V3 | Self::V4 | Self::V5 | Self::V6 | Self::V7)
     }
 }
 
@@ -1069,8 +1096,17 @@ impl CompleteDelegatedInjection {
 
     fn new_with_return_correlation_version(
         state: CycleState,
+        input: DelegatedInjectionData,
+        prompt_version: DelegatedPromptVersion,
+    ) -> Result<Self, DelegationError> {
+        Self::new_with_return_directive(state, input, prompt_version, DELEGATED_RETURN_CORRELATION_DIRECTIVE)
+    }
+
+    fn new_with_return_directive(
+        state: CycleState,
         mut input: DelegatedInjectionData,
         prompt_version: DelegatedPromptVersion,
+        directive: &str,
     ) -> Result<Self, DelegationError> {
         let attempt = DelegatedAttempt::from_active(state)?;
         validate_injection(attempt, &input)?;
@@ -1078,7 +1114,7 @@ impl CompleteDelegatedInjection {
         let correlation_line =
             delegated_return_correlation_line(attempt, state_fingerprint, &input);
         input.expected_output = format!(
-            "{correlation_line}\n{DELEGATED_RETURN_CORRELATION_DIRECTIVE}\n{}",
+            "{correlation_line}\n{directive}\n{}",
             input.expected_output
         );
         Self::new_with_prompt_version(state, input, prompt_version)
@@ -1090,39 +1126,33 @@ impl CompleteDelegatedInjection {
     ///
     /// Returns an error when the durable injection lacks the correlation declaration, uses an
     /// unknown prompt version, differs in input/attempt/fingerprint, or is neither the current
-    /// prompt nor one exact historical Stage 7 V1/V2 boundary.
+    /// prompt nor an exact supported stored prompt profile.
     pub fn replay_with_return_correlation(
         state: CycleState,
         input: CompleteDelegatedInjectionInput,
         durable: &Self,
     ) -> Result<Self, DelegationError> {
-        if !durable.declares_delegated_return_correlation() {
-            return Err(DelegationError::InvalidInjectionEncoding);
-        }
+        let (directive, _) = durable.stored_correlated_body()
+            .ok_or(DelegationError::InvalidInjectionEncoding)?;
         let prompt_version = delegated_prompt_version(durable.exact_prompt())?;
         let mut rebuilt =
-            Self::new_with_return_correlation_version(state, input.into(), prompt_version)?;
+            Self::new_with_return_directive(state, input.into(), prompt_version, directive)?;
         if durable.attempt != rebuilt.attempt
             || durable.state_fingerprint != rebuilt.state_fingerprint
             || durable.input != rebuilt.input
         {
             return Err(DelegationError::InvalidInjectionEncoding);
         }
-        if durable.exact_prompt == rebuilt.exact_prompt {
-            return Ok(rebuilt);
-        }
-        let Some(legacy_prompt) = build_legacy_stage7_exact_prompt(
+        if !matches_stored_prompt(
             prompt_version,
             rebuilt.attempt,
             rebuilt.state_fingerprint,
             &rebuilt.input,
-        ) else {
-            return Err(DelegationError::InvalidInjectionEncoding);
-        };
-        if durable.exact_prompt != legacy_prompt {
+            &durable.exact_prompt,
+        ) {
             return Err(DelegationError::InvalidInjectionEncoding);
         }
-        rebuilt.exact_prompt = legacy_prompt;
+        rebuilt.exact_prompt = durable.exact_prompt.clone();
         Ok(rebuilt)
     }
 
@@ -1205,17 +1235,7 @@ impl CompleteDelegatedInjection {
         };
         validate_injection(attempt, &input)?;
         let prompt_version = delegated_prompt_version(&exact_prompt)?;
-        let expected_prompt =
-            build_exact_prompt(prompt_version, attempt, state_fingerprint, &input);
-        let legacy_stage7_prompt = build_legacy_stage7_exact_prompt(
-            prompt_version,
-            attempt,
-            state_fingerprint,
-            &input,
-        );
-        if exact_prompt != expected_prompt
-            && legacy_stage7_prompt.as_deref() != Some(exact_prompt.as_slice())
-        {
+        if !matches_stored_prompt(prompt_version, attempt, state_fingerprint, &input, &exact_prompt) {
             return Err(DelegationError::InvalidInjectionEncoding);
         }
         Ok(Self { attempt, state_fingerprint, input, exact_prompt })
@@ -1441,10 +1461,7 @@ impl CompleteDelegatedInjection {
     /// contract at the start of `expected_output`.
     #[must_use]
     pub fn declares_delegated_return_correlation(&self) -> bool {
-        let line = self.delegated_return_correlation_line();
-        self.input
-            .expected_output
-            .starts_with(&format!("{line}\n{DELEGATED_RETURN_CORRELATION_DIRECTIVE}\n"))
+        self.stored_correlated_body().is_some()
     }
 
     /// Returns whether this exact Stage 8 injection declares the strict check-matrix contract.
@@ -1559,6 +1576,18 @@ impl CompleteDelegatedInjection {
         ) {
             return Some(Stage9ReporterContractVersion::V2);
         }
+        if self.declares_exact_correlated_output(STAGE9_DEVELOPER_PRESENTATION_OUTPUT_CONTRACT_V8) {
+            return Some(Stage9ReporterContractVersion::V8);
+        }
+        if self.declares_exact_correlated_output(STAGE9_DEVELOPER_PRESENTATION_OUTPUT_CONTRACT_V9) {
+            return Some(Stage9ReporterContractVersion::V9);
+        }
+        if self.declares_exact_correlated_output(STAGE9_DEVELOPER_PRESENTATION_OUTPUT_CONTRACT_V10) {
+            return Some(Stage9ReporterContractVersion::V10);
+        }
+        if self.declares_exact_correlated_output(STAGE9_DEVELOPER_PRESENTATION_OUTPUT_CONTRACT_V11) {
+            return Some(Stage9ReporterContractVersion::V11);
+        }
         if self.declares_exact_correlated_output(STAGE9_DEVELOPER_PRESENTATION_OUTPUT_CONTRACT_V3) {
             return Some(Stage9ReporterContractVersion::V3);
         }
@@ -1577,10 +1606,20 @@ impl CompleteDelegatedInjection {
         None
     }
 
+    fn stored_correlated_body(&self) -> Option<(&'static str, &str)> {
+        stored_output_contracts::correlated_body(
+            delegated_prompt_version(self.exact_prompt()).ok()?,
+            &self.delegated_return_correlation_line(),
+            &self.input.expected_output,
+        )
+    }
+
     fn declares_exact_correlated_output(&self, contract: &str) -> bool {
-        let line = self.delegated_return_correlation_line();
-        self.input.expected_output
-            == format!("{line}\n{DELEGATED_RETURN_CORRELATION_DIRECTIVE}\n{contract}")
+        self.stored_correlated_body().is_some_and(|(directive, body)| {
+            stored_output_contracts::matches_contract(
+                directive, body, contract, self.attempt.stage() == CanonicalStage::Verification,
+            )
+        })
     }
 
     /// Decodes one exact Stage 8 return under this injection's declared matrix contract.
@@ -1636,6 +1675,11 @@ impl CompleteDelegatedInjection {
             .ok_or(DelegationError::InvalidStage9DeveloperPresentationSequence)?;
         if correlation != self.delegated_return_correlation_line() {
             return Err(DelegationError::Stage9ReturnCorrelationMismatch);
+        }
+        if self.stage9_reporter_contract_version().is_some_and(Stage9ReporterContractVersion::uses_structured_presentation) {
+            return Stage9StructuredPresentationSequenceV4::decode(body.as_bytes())
+                .map(Stage9DeveloperPresentationReturn::Structured)
+                .map_err(|_| DelegationError::InvalidStage9DeveloperPresentationSequence);
         }
         Stage9CompactPresentationSequenceV3::decode(body.as_bytes())
             .map(Stage9DeveloperPresentationReturn::Compact)
@@ -3359,12 +3403,14 @@ fn write_approved_authority(output: &mut Vec<u8>, value: &ApprovedDelegationAuth
         value.orchestra_plan_record_id.as_str(),
     ] { put_string(output, field); }
 }
-fn authority_prompt(prompt: &mut String, authority: &DelegatedInjectionAuthority, full: bool) {
+const REPORT_ONLY_ALLOWED_WORK: &str = "Read the frozen evidence, explain actual partial work, and return the report. No product edit, test, build, execution or Stage4-8 delegation.";
+
+fn authority_prompt_with_allowed_work(prompt: &mut String, authority: &DelegatedInjectionAuthority, full: bool, allowed_work: &str) {
     if let DelegatedInjectionAuthority::ReportOnly { report_entry_record_id, intake_record_id, .. } = authority {
         prompt_field(prompt, "authority.kind", "report_only");
         prompt_field(prompt, "authority.report_entry_record_id", report_entry_record_id);
         prompt_field(prompt, "authority.intake_record_id", intake_record_id);
-        prompt_field(prompt, "authority.allowed_work", "Read the frozen evidence, explain actual partial work, and return the report. No product edit, test, build, execution or Stage4-8 delegation.");
+        prompt_field(prompt, "authority.allowed_work", allowed_work);
     }
     if let Some(value) = authority.approved() {
         prompt_field(prompt, "approved_scope", &value.approved_scope);
@@ -3423,7 +3469,7 @@ fn validate_injection(
         }
     }
     if matches!(input.authority, DelegatedInjectionAuthority::ReportOnly { .. })
-        != input.expected_output.ends_with(STAGE9_DEVELOPER_PRESENTATION_OUTPUT_CONTRACT_V7) {
+        != stored_output_contracts::has_report_only_contract(&input.expected_output) {
         return Err(DelegationError::ReportContractMismatch);
     }
     match input.previous_next_decision {
@@ -3570,37 +3616,34 @@ fn build_exact_prompt(
     }
 }
 
-fn build_legacy_stage7_exact_prompt(
+// Reading a stored format must not inherit later edits to current output prose.
+fn matches_stored_prompt(
     version: DelegatedPromptVersion,
     attempt: DelegatedAttempt,
     state_fingerprint: CycleStateFingerprint,
     input: &DelegatedInjectionData,
-) -> Option<Vec<u8>> {
-    if attempt.stage != CanonicalStage::Correction {
-        return None;
-    }
-    Some(match version {
-        DelegatedPromptVersion::FullEvidenceV1 => build_full_evidence_prompt_v1(
-            attempt,
-            state_fingerprint,
-            input,
-            LEGACY_STAGE7_FULL_EVIDENCE_BOUNDARY,
-        ),
-        DelegatedPromptVersion::RoleScopedV2 => build_role_scoped_prompt(
-            version,
-            attempt,
-            input,
-            LEGACY_STAGE7_ROLE_SCOPED_BOUNDARY,
-        ),
-        DelegatedPromptVersion::RoleScopedV3 | DelegatedPromptVersion::RoleScopedV4 => return None,
-    })
+    exact_prompt: &[u8],
+) -> bool {
+    stored_prompt_profiles::matches(version, attempt, state_fingerprint, input, exact_prompt)
 }
+
 
 fn build_full_evidence_prompt_v1(
     attempt: DelegatedAttempt,
     state_fingerprint: CycleStateFingerprint,
     input: &DelegatedInjectionData,
     execution_boundary: &str,
+) -> Vec<u8> {
+    build_full_evidence_prompt_v1_with_authority(attempt, state_fingerprint, input,
+        execution_boundary, REPORT_ONLY_ALLOWED_WORK)
+}
+
+fn build_full_evidence_prompt_v1_with_authority(
+    attempt: DelegatedAttempt,
+    state_fingerprint: CycleStateFingerprint,
+    input: &DelegatedInjectionData,
+    execution_boundary: &str,
+    allowed_work: &str,
 ) -> Vec<u8> {
     let mut prompt = String::from(DELEGATED_PROMPT_V1_PREFIX);
     prompt_field(&mut prompt, "attempt.stage", &attempt.stage.number().to_string());
@@ -3622,7 +3665,7 @@ fn build_full_evidence_prompt_v1(
     prompt_field(&mut prompt, "relevant_context", &input.relevant_context);
     prompt_field(&mut prompt, "work_information", &input.work_information);
     prompt_field(&mut prompt, "expected_output", &input.expected_output);
-    authority_prompt(&mut prompt, &input.authority, true);
+    authority_prompt_with_allowed_work(&mut prompt, &input.authority, true, allowed_work);
     prompt_field(&mut prompt, "stage_work_input", &input.stage_work_input);
     prompt_field(&mut prompt, "architecture_constraints", &input.architecture_constraints);
     prompt_field(
@@ -3689,6 +3732,16 @@ fn build_role_scoped_prompt(
     input: &DelegatedInjectionData,
     execution_boundary: &str,
 ) -> Vec<u8> {
+    build_role_scoped_prompt_with_authority(version, attempt, input, execution_boundary, REPORT_ONLY_ALLOWED_WORK)
+}
+
+fn build_role_scoped_prompt_with_authority(
+    version: DelegatedPromptVersion,
+    attempt: DelegatedAttempt,
+    input: &DelegatedInjectionData,
+    execution_boundary: &str,
+    allowed_work: &str,
+) -> Vec<u8> {
     let (prefix, starter_root) = match version {
         // Stored V2 instructions must reproduce the original paths byte for byte.
         DelegatedPromptVersion::RoleScopedV2 => (DELEGATED_PROMPT_V2_PREFIX, "docs/agent/roles"),
@@ -3708,7 +3761,7 @@ fn build_role_scoped_prompt(
     prompt_field(&mut prompt, "purpose", &input.purpose);
     prompt_field(&mut prompt, "stage_work_input", &input.stage_work_input);
     prompt_field(&mut prompt, "expected_output", &input.expected_output);
-    authority_prompt(&mut prompt, &input.authority, false);
+    authority_prompt_with_allowed_work(&mut prompt, &input.authority, false, allowed_work);
     prompt_field(&mut prompt, "architecture_constraints", &input.architecture_constraints);
     prompt_field(&mut prompt, "cautions", &input.cautions);
     if let ReportInjectionContract::Required {

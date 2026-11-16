@@ -137,6 +137,16 @@ pub enum DelegatedWaitOutcome {
 }
 
 impl ToolActivity<'_> {
+    /// Supported passive waits do not create work merely by returning elapsed time.
+    #[must_use]
+    pub fn is_idle_wait(self) -> bool {
+        if matches!(self.tool_name, "clock.sleep" | "clock__sleep" | "clocksleep") {
+            return !self.response.is_some_and(|value| value["isError"] == true);
+        }
+        matches!(self.delegated_wait_outcome(), Some(DelegatedWaitOutcome::Pending
+            | DelegatedWaitOutcome::TimedOut | DelegatedWaitOutcome::Unknown))
+    }
+
     /// Classifies only the supported native wait names and structured result contract.
     #[must_use]
     pub fn delegated_wait_outcome(self) -> Option<DelegatedWaitOutcome> {
@@ -174,7 +184,7 @@ impl ToolActivity<'_> {
     /// A received result can support a later report; polling and unknown waits cannot.
     #[must_use]
     pub fn is_progress_evidence(self) -> bool {
-        self.phase == "PostToolUse" && match self.delegated_wait_outcome() {
+        self.phase == "PostToolUse" && !self.is_idle_wait() && match self.delegated_wait_outcome() {
             None => true,
             Some(DelegatedWaitOutcome::Notification | DelegatedWaitOutcome::UserInput
                 | DelegatedWaitOutcome::ToolError) => true,
@@ -237,7 +247,8 @@ impl CodexHookInput {
                     };
                     // Only the known shell result envelope has these transport
                     // fields. Never strip matching text or nested command output.
-                    if tool.tool_name == "Bash" && result["output"].is_string()
+                    if matches!(tool.tool_name.rsplit('.').next().unwrap_or(tool.tool_name),
+                        "Bash" | "exec_command" | "shell_command" | "write_stdin") && result["output"].is_string()
                         && (result["exit_code"].as_i64().is_some() || result["session_id"].as_i64().is_some())
                         && let Some(fields) = result.as_object_mut() {
                         for key in ["chunk_id", "wall_time_seconds", "original_token_count"] {

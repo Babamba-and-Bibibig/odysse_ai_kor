@@ -46,28 +46,8 @@ pub(super) fn review_before_new_cycle(
 }
 
 fn review_terminal_effects(bootstrap: &Path, cycle: &str) -> EntryResult<()> {
-    use ody_application::ports::project_history_store::ProjectHistoryReader;
-    use ody_domain::project_history::LifecycleEventKindV1;
-    let control = BashAdmissionStore::new(bootstrap, cycle)?;
-    let _lock = control.try_cycle_control_lock()?;
-    let history = ody_evidence_db::ProjectHistoryStoreFactory::new()
-            .open_read_only(bootstrap.join(".xavi/bootstrap_history.sqlite3"))?;
-        let projects = history.read_project_ids()?;
-        let [project] = projects.as_slice() else {
-            return Err("운영 오류 종료 검토에는 정확한 프로젝트 History가 필요합니다".into());
-        };
-        let lifecycle = history.read_lifecycle(project)?;
-        let database = bootstrap.join(".xavi/cycles").join(cycle).join("canonical.sqlite3");
-        let snapshot =
-            ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(database, cycle)?;
-        if !snapshot.state().is_terminal()
-            || !lifecycle.events().iter().any(|event| {
-                event.kind() == LifecycleEventKindV1::LogicalCycleTerminalBound
-                    && event.logical_cycle_id() == Some(cycle)
-            })
-        {
-            return Err(format!("종료 요청/오류 종료한 싸이클 {cycle}의 정식 후처리가 미완료입니다. 일반 대화·Ody 유지보수는 가능하며, 새 프로젝트 실행 전에 기존 종료 근거를 검토해야 합니다.").into());
-        }
+    let database = bootstrap.join(".xavi/cycles").join(cycle).join("canonical.sqlite3");
+    let snapshot = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(database, cycle)?;
         let heads = snapshot
             .records()
             .iter()
@@ -161,14 +141,7 @@ pub(super) fn pending_conversation_boundary(
                     "canonical":canonical, "mutation_owner":"커널 독점 리스 획득",
                     "canonical_completion":"not_claimed", "history_completion":"unconfirmed",
                     "execution_cancellation":"not_performed", "unfinished":"원래 요청과 준비 과정에서 일부 진행된 내용은 모두 보존됩니다. 제품 작업은 어느 것도 완료로 표시하지 않았습니다."});
-                let body = serde_json::json!({"schema":"ody.operational-exit-observation.v1", "installation_id":installation,
-                    "cycle_id":pending, "reason":reason, "evidence":evidence});
-                evidence["database_recording"] = match crate::operational_failure_entrypoint::write(
-                    bootstrap.as_path(), pending, input.runtime_turn_id().map(str::to_owned),
-                    "ody.operational-exit-observation.v1", body.to_string(), "Ody 준비 종료 관측") {
-                        Ok((id, sha256)) => serde_json::json!({"status":"stored", "event_id":id, "body_sha256":sha256}),
-                        Err(error) => serde_json::json!({"status":"unavailable", "error":error.to_string()}),
-                    };
+                evidence["database_recording"] = serde_json::json!({"status":"not_performed"});
                 evidence
             }).map_err(Into::into)
     };
@@ -379,21 +352,8 @@ pub(super) fn after_failed_stop(
             "execution_cancellation":"not_performed", "history_completion":"unconfirmed",
             "unfinished":"원래 작업·단계·반환과 FAIL/UNRUN을 보존하세요; 남은 작업은 어느 것도 완료로 표시하지 않았습니다."
         });
-        let observation = serde_json::json!({"schema":"ody.operational-exit-observation.v1",
-            "installation_id":installation,"cycle_id":root.cycle_id,"reason":error,"evidence":evidence});
-        evidence["database_recording"] = match crate::operational_failure_entrypoint::write(
-            Path::new(root.bootstrap_root),
-            root.cycle_id,
-            input.runtime_turn_id().map(str::to_owned),
-            "ody.operational-exit-observation.v1",
-            observation.to_string(),
-            "Ody 오류 종료 관측",
-        ) {
-            Ok((id, sha256)) => {
-                serde_json::json!({"status":"stored","event_id":id,"body_sha256":sha256})
-            }
-            Err(error) => serde_json::json!({"status":"unavailable","error":error.to_string()}),
-        };
+        evidence["database_recording"] = serde_json::json!({"status":"not_performed",
+            "reason":"종료 상태 게시는 선택적 DB 기록보다 먼저 수행됩니다"});
         manager
             .end_operational_failure(
                 installation,
@@ -405,7 +365,12 @@ pub(super) fn after_failed_stop(
             .map(Some)
             .map_err(Into::into)
     };
-    render_exit(attempt(), error)
+    let outcome = render_exit(attempt(), error).into_response();
+    let reason = match outcome {
+        CodexHookResponse::WithNotice { notice: Some(notice), .. } => notice,
+        _ => format!("Ody 진행 오류로 현재 응답을 종료합니다: {error}"),
+    };
+    terminal::StopBoundaryOutcome::new(CodexHookResponse::FinalizeRootStop { reason }, None)
 }
 
 fn render_exit(
@@ -495,21 +460,7 @@ pub(super) fn unreadable_conversation_boundary(
             "canonical_completion":"unconfirmed", "history_completion":"unconfirmed",
             "execution_cancellation":"not_performed", "unfinished":"원래 작업과 실행 효과는 아직 확인되지 않았습니다; 기존 데이터베이스를 모두 보존하세요."
         });
-        let body = serde_json::json!({"schema":"ody.operational-exit-observation.v1",
-            "installation_id":installation,"cycle_id":cycle,"reason":original_error,"evidence":evidence});
-        evidence["database_recording"] = match crate::operational_failure_entrypoint::write(
-            bootstrap.as_path(),
-            cycle,
-            input.runtime_turn_id().map(str::to_owned),
-            "ody.operational-exit-observation.v1",
-            body.to_string(),
-            "Ody 오류 종료 관측",
-        ) {
-            Ok((id, sha256)) => {
-                serde_json::json!({"status":"stored","event_id":id,"body_sha256":sha256})
-            }
-            Err(error) => serde_json::json!({"status":"unavailable","error":error.to_string()}),
-        };
+        evidence["database_recording"] = serde_json::json!({"status":"not_performed"});
         manager
             .end_operational_failure(
                 installation,

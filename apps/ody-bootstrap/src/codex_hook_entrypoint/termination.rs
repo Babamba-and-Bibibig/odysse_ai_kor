@@ -60,47 +60,28 @@ pub(super) fn accept_end_before_observation(
     let installation = options.required_non_blank("installation-id")?;
     let manager = ProjectCodexHookManager::new(bootstrap)?;
     if manager.cached_command_is_exactly_disabled(installation)? { return Ok(None); }
-    let association = manager.resolve_installed_association(installation)?;
+    let association = manager.operational_exit_association(installation)?;
     let accepted = match manager.accept_user_stop_request(installation, &association, input, &captured_at()) {
         Ok(value) => value,
         Err(error) => return Ok(Some(CodexHookResponse::AddUserPromptContext { context: format!(
-            "Ody 종료 요청 저장 실패: {error}. 종료 접수·기존 프로그램 취소·정식 종료는 미확정입니다. 새 작업을 시작하지 말고 원래 입력과 저장 오류를 확인하세요."
+            "Ody 종료 요청 저장 실패: {error}. 현재 제어 경로를 중단합니다. 공유 종료 기록·다른 프로세스 및 재시작 후 종료 효력·외부 프로그램 중단은 미확인입니다. 새 작업 없이 확보 결과와 미완료를 즉시 보고하세요."
         ) })),
     };
     let Some(request) = accepted else {
         return Ok(Some(CodexHookResponse::AddUserPromptContext { context: no_admitted_cycle_context() }));
     };
-    let db = record_stop_request(bootstrap, &request);
-    // The independent receipt precedes the existing idle-preparation exit.
-    // Its kernel lease still decides whether a reservation can be retired.
-    if matches!(association,ProjectHookAssociation::Pending(_)|ProjectHookAssociation::TerminalPending{..}) {
-        let response=super::operational_exit::pending_conversation_boundary(args,input,
-            "원래 실행 허가 준비 중 실제 End를 접수했습니다");
-        let detail=match response {
-            Some(response)=>response,
-            None=>CodexHookResponse::AddUserPromptContext{context:
-                "Ody 종료 요청을 접수했습니다. 원래 시작 예약의 후처리는 미확정이며 새 작업을 시작하지 않습니다.".into()},
-        };
-        return Ok(Some(with_stop_receipt(detail,format!(
-            "Ody 종료 요청 접수: {}. 기존 준비 소유권과 부분 기록은 보존합니다. 정식 종료·History 저장·실행 취소는 별도 확인이 필요합니다.{}",
-            request.request_id,db.err().map(|error|format!(" 종료 요청 파일은 저장됐지만 DB 기록은 미완료입니다: {error}")).unwrap_or_default()))));
-    }
-    let mut reads = super::HookReadPhase::for_hook(args);
-    let response = route_cycle_end_request(&manager, bootstrap, roots.project_root().as_path(),
-        installation, &association, input, &mut reads);
-    let receipt = format!(
-        "Ody 종료 요청 접수: {}. 새 작업은 차단합니다. 요청 접수는 기존 실행의 취소 확인·정식 종료·History 저장·연결 해제 완료를 뜻하지 않습니다.{}",
-        request.request_id,
-        db.err().map(|error| format!(" 종료 요청 파일은 저장됐지만 DB 기록은 미완료입니다: {error}")).unwrap_or_default(),
-    );
-    Ok(Some(match response {
-        Ok(response) => with_stop_receipt(response,receipt),
-        Err(error) => super::operational_exit::unreadable_conversation_boundary(args, input, &error.to_string())
-            .map(|response| with_stop_receipt(response,receipt.clone()))
-            .unwrap_or_else(|| CodexHookResponse::AddUserPromptContext { context: format!(
-                "{receipt}\n종료 후처리 대기: {error}. 기존 실행과 미확정 효과를 보존하고, 새 작업 없이 원래 종료 후처리를 계속 확인하세요."
-            ) }),
-    }))
+    // The independent End record already revokes execution. Publish the shared
+    // terminal projection before any DB, document, return or History work.
+    let exit = manager.end_user_request(installation, &association, &request);
+    let detail = match exit {
+        Ok(receipt) => format!("공유 종료 기록 저장 완료. 연결 정리: {}.",
+            receipt.cleanup_error.as_deref().unwrap_or("완료")),
+        Err(error) => format!("종료 입력은 저장됐으며 새 실행은 금지됩니다. 공유 종료 표시 저장 실패: {error}."),
+    };
+    Ok(Some(CodexHookResponse::AddUserPromptContext { context: format!(
+        "Ody 작업싸이클을 사용자 요청으로 종료했습니다. {detail} 종료 요청: {}. 기존 결과·FAIL/UNRUN은 보존합니다. 문서·DB·History 후처리는 미완료이며 종료 조건이 아닙니다. 외부 프로그램의 실제 중단은 미확인입니다. 확보 결과와 남은 일을 사용자에게 보고하고 추가 검사·위임·복구·문서 작업을 시작하지 마세요.",
+        request.request_id
+    ) }))
 }
 
 fn with_stop_receipt(response:CodexHookResponse,receipt:String)->CodexHookResponse {
@@ -138,59 +119,21 @@ fn record_stop_request(
 pub(super) fn resume_accepted_stop(
     args: &[String], input: &CodexHookInput, reads: &mut super::HookReadPhase,
 ) -> EntryResult<Option<CodexHookResponse>> {
-    if args.is_empty() || input.observed_runtime_agent_id().is_some()
-        || (input.stop().is_none() && input.user_prompt().is_none())
-        || input.user_prompt().is_some_and(|prompt| prompt.has_subagent_context())
-    { return Ok(None); }
-    let options = crate::CliOptions::parse(args)?;
-    let bootstrap = super::resolve_installed_bootstrap_root(options.required_non_blank("repo-root")?)?;
-    let root = bootstrap.as_path();
-    match std::fs::symlink_metadata(root.join(".xavi/cycle-stop-requests")) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.into()),
-        Ok(_) => {}
-    }
-    let installation = options.required_non_blank("installation-id")?;
-    let manager = ProjectCodexHookManager::new(root)?;
-    if manager.cached_command_is_exactly_disabled(installation)? { return Ok(None); }
-    // Durable acceptance survives terminal/unbound and document-closeout states.
-    // Copy only the original record; this repair supplies no current End authority.
-    let mut copy_errors=Vec::new();
-    for request in manager.user_stop_requests(installation)? {
-        if request.session_id==input.runtime_session_id() {
-            if let Err(error)=record_stop_request(root,&request){copy_errors.push(error.to_string());}
-        }
-    }
-    if !copy_errors.is_empty(){
-        eprintln!("Ody 종료 요청 파일은 보존됐지만 DB 복사가 아직 미완료입니다: {}. 원래 종료 후처리는 계속 확인합니다.",copy_errors.join("; "));
-    }
-    let association = manager.resolve_installed_association(installation)?;
-    let ProjectHookAssociation::Bound(cycle) = &association else { return Ok(None); };
-    let Some(request) = manager.user_stop_request_for_cycle(installation, cycle)? else { return Ok(None); };
-    let original = CodexHookInput::parse(request.input.clone())?;
-    let context = reads.context_for_cycle(root, installation, cycle)?;
-    if context.cycle_state().is_terminal() { return Ok(None); }
-    let project = root.join("project");
-    let scoped = RootContext { observations: Default::default(), cycle_id: cycle, bootstrap_root: path_text(root, "BootstrapRoot")?,
-        project_root: path_text(&project, "ProjectRoot")?, logical_id: context.root_logical_agent_id() };
-    if super::project_documents::has_pending_closeout(&scoped, context.snapshot().records())? {
+    let _ = reads;
+    if args.is_empty() || input.stop().is_none() || input.observed_runtime_agent_id().is_some() {
         return Ok(None);
     }
-    if request.session_id != input.runtime_session_id()
-        || input.stop().is_some() && original.runtime_turn_id() != input.runtime_turn_id()
-    {
-        return Ok(Some(CodexHookResponse::Continue.with_notice(
-            "Ody의 이전 종료 요청을 보존하고 새 작업을 차단했습니다. 현재 세션의 실제 종료 입력으로 원래 미완료 후처리를 이어가세요. 이전 입력을 현재 종료 권한으로 바꾸지 않습니다."
-        )));
+    let options = crate::CliOptions::parse(args)?;
+    let root = super::resolve_installed_bootstrap_root(options.required_non_blank("repo-root")?)?;
+    let manager = ProjectCodexHookManager::new(root.as_path())?;
+    let installation = options.required_non_blank("installation-id")?;
+    if manager.resolve_installed_association(installation)? != ProjectHookAssociation::Unbound { return Ok(None); }
+    if let Some(request) = manager.user_stop_requests(installation)?.into_iter().find(|r|
+        r.session_id == input.runtime_session_id() && Some(r.turn_id.as_str()) == input.runtime_turn_id()) {
+        return Ok(Some(CodexHookResponse::FinalizeRootStop { reason:format!(
+            "사용자 요청으로 종료됨. 종료 입력 {} 보존. 외부 프로그램 중단과 DB·History 후처리는 별도 확인 대상입니다.", request.request_id) }));
     }
-    let result = route_cycle_end_request(&manager, root, &project, installation, &association, &original, reads);
-    reads.clear();
-    match result {
-        Ok(_) => Ok(None),
-        Err(error) => Ok(Some(CodexHookResponse::Continue.with_notice(format!(
-            "Ody 종료 요청 {}은 접수된 상태입니다. 새 작업은 차단하며 종료 후처리는 미완료입니다: {error}", request.request_id
-        )))),
-    }
+    Ok(None)
 }
 
 /// Restricts new effects only. Callers must still enforce the ordinary actor,
@@ -227,29 +170,11 @@ pub(super) fn stop_request_gate(
     }) || ody_project_system::codex_hook::workspace_scope::managed_read_only(input, bootstrap)
         || input.observed_runtime_agent_id().is_none()
             && ody_project_system::codex_hook::product_effect::is_case_document_addition(input, bootstrap)
-        || input.bash_pre_tool().is_some_and(|bash| {
-            super::parse_single_shell_command(bash.command()).ok().is_some_and(|argv| {
-                super::current_hook_executable().ok().is_some_and(|executable|
-                    argv.first().map(String::as_str) == executable.to_str())
-                    && super::project_documents::is_command(&argv)
-            })
-        });
+;
     let sends_stdin = input.tool_activity().is_some_and(|tool|
         tool.tool_name == "write_stdin" && !tool.input.get("chars").is_none_or(|v| v.as_str() == Some("")));
     if allowed_to_check_normally && !sends_stdin { return Ok(None); }
-    if input.observed_runtime_agent_id().is_none()
-        && ody_project_system::codex_hook::product_effect::is_project_document_patch(input, &bootstrap.join("project"))
-    {
-        let context = manager.resolve_installed_context(installation)?;
-        if context.cycle_id() != cycle { return Err("종료 후처리의 작업싸이클이 바뀌었습니다".into()); }
-        let project = bootstrap.join("project");
-        let root = RootContext { observations: Default::default(), cycle_id: cycle, bootstrap_root: path_text(bootstrap, "BootstrapRoot")?,
-            project_root: path_text(&project, "ProjectRoot")?, logical_id: context.root_logical_agent_id() };
-        if matches!(super::project_documents::pre(&root, context.snapshot().records(), input, None)?, Some(CodexHookResponse::Continue)) {
-            return Ok(None);
-        }
-    }
-    let reason = format!("Ody 종료 요청 {}에 따라 새 실행·제품 변경·위임을 차단했습니다. 기존 결과 수신과 정식 종료 후처리만 현재 권한 안에서 계속하세요.", request.request_id);
+    let reason = format!("Ody 종료 요청 {}에 따라 새 실행·제품 변경·위임을 차단했습니다. 확보한 결과와 미완료를 보고하세요. 후처리는 종료 조건이 아닙니다.", request.request_id);
     Ok(Some(if input.event_name() == "PermissionRequest" {
         CodexHookResponse::DenyPermission { message: reason }
     } else { CodexHookResponse::DenyPreTool { reason } }))

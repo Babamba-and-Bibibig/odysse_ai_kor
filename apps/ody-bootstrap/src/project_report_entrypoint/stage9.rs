@@ -92,20 +92,31 @@ pub(super) fn prepare_reporter_handoff(
         .with_evidence_payload_filter(
             ody_project_system::codex_return_source::filtered_evidence_payload,
         );
+    let is_reentry = reporter_contract_version.evidence_version() == Stage9ReporterContractVersion::V5;
+    let base_version = if is_reentry {
+        if reporter_contract_version.uses_structured_presentation() {
+            Stage9ReporterContractVersion::V8
+        } else {
+            Stage9ReporterContractVersion::V4
+        }
+    } else {
+        reporter_contract_version
+    };
     let reporter_input = reader.freeze_stage9_reporter_input(
         triggering_cycle_id,
         canonical_cutoff,
-        if reporter_contract_version == Stage9ReporterContractVersion::V5 { Stage9ReporterContractVersion::V4 } else { reporter_contract_version },
+        base_version,
     )?;
-    let reporter_input = if reporter_contract_version == Stage9ReporterContractVersion::V5 {
+    let reporter_input = if is_reentry {
         let database = bootstrap_root.join(".xavi/cycles").join(triggering_cycle_id).join("canonical.sqlite3");
         let snapshot = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(&database, triggering_cycle_id)?;
         let mut packet: serde_json::Value = serde_json::from_str(reporter_input.serialized_handoff())?;
-        packet["format_identifier"] = serde_json::json!("xavi.stage9-reporter-evidence.v5");
+        let format = if reporter_contract_version.uses_structured_presentation() { "xavi.stage9-reporter-evidence.v9" } else { "xavi.stage9-reporter-evidence.v5" };
+        packet["format_identifier"] = serde_json::json!(format);
         packet["report_reentry"] = ody_application::services::stage_transition::report_reentry_binding(
             snapshot.records(), attempt_sequence.get())?;
         FrozenStage9ReporterInput::new(reporter_contract_version,
-            "xavi.stage9-reporter-evidence.v5", serde_json::to_string(&packet)?)?
+            format, serde_json::to_string(&packet)?)?
     } else { reporter_input };
     if reporter_input.reporter_contract_version() != reporter_contract_version {
         return Err("frozen Stage 9 reporter input changed the requested contract version".into());
@@ -252,6 +263,10 @@ fn materialize_reporter_handoff(
         Stage9ReporterContractVersion::V5 => "v5",
         Stage9ReporterContractVersion::V6 => "v6",
         Stage9ReporterContractVersion::V7 => "v7",
+        Stage9ReporterContractVersion::V8 => "v8",
+        Stage9ReporterContractVersion::V9 => "v9",
+        Stage9ReporterContractVersion::V10 => "v10",
+        Stage9ReporterContractVersion::V11 => "v11",
     };
     let format_identifier = reporter_input.format_identifier();
     let cutoff_field = reporter_contract_version.cutoff_field();
@@ -296,6 +311,10 @@ fn validate_prepared_reporter_handoff(
         Stage9ReporterContractVersion::V5 => "v5",
         Stage9ReporterContractVersion::V6 => "v6",
         Stage9ReporterContractVersion::V7 => "v7",
+        Stage9ReporterContractVersion::V8 => "v8",
+        Stage9ReporterContractVersion::V9 => "v9",
+        Stage9ReporterContractVersion::V10 => "v10",
+        Stage9ReporterContractVersion::V11 => "v11",
     };
     let version_values = stage_work_input
         .lines()
@@ -367,7 +386,7 @@ pub(super) fn prepare(
     let report = ProjectDevelopmentReportService::new(reader).build(&adoption, reporter_result)?;
     let overview_reader = ProjectHistoryOverviewReader::open(bootstrap_root, project_root)?;
     let overview = ProjectOverviewService::new(overview_reader).build()?;
-    let catalog_reader = ProjectCycleCatalogReader::open(bootstrap_root)?
+    let catalog_reader = ProjectCycleCatalogReader::open(bootstrap_root)?.with_terminal_control_reader(crate::project_report_entrypoint::terminal_control)
         .with_evidence_payload_filter(
             ody_project_system::codex_return_source::filtered_evidence_payload,
         );
@@ -799,7 +818,7 @@ fn read_history(
     project_root: &Path,
     triggering_cycle_id: &str,
 ) -> Stage9Result<(String, ProjectHistoryLifecycleV1)> {
-    ProjectCycleCatalogReader::open(bootstrap_root)?
+    ProjectCycleCatalogReader::open(bootstrap_root)?.with_terminal_control_reader(crate::project_report_entrypoint::terminal_control)
         .with_evidence_payload_filter(
             ody_project_system::codex_return_source::filtered_evidence_payload,
         )

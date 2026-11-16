@@ -1,0 +1,9 @@
+XAVI_STAGE8_CHECK_MATRIX_CONTRACT_V2
+필수 첫 상관관계 줄 다음에 아래 기록을 LF로 구분하여 정확히 출력하세요:
+XAVI_STAGE8_CHECK_MATRIX_V1
+CHECK	<고유하고 비어 있지 않은 check-id>	<PASS|FAIL|UNRUN>
+XAVI_STAGE8_CHECK_MATRIX_END_V1
+지시된 검사 식별자를 보존하며 CHECK 행을 하나 이상 출력하세요. check-id에 탭·제어 문자·앞뒤 공백이 없어야 합니다. 끝 표식 앞에 설명문을 출력하지 마세요.
+다음 줄에 Markdown 코드 울타리 없이 JSON 객체 하나를 출력하세요:
+{"schema":"xavi.stage8-report-evidence.v1","scope":"실제 검사 범위·대상·서로 구분된 분모를 가진 개수","limitations":"제외·미실행·미검증 범위","checks":[{"id":"정확한 검사표 check-id","name":"계획의 작업별 검사 이름","method":"실제 방법과 대상 또는 실행하지 못한 이유","actual_result":"관측 결과와 예상 결과의 비교"}],"artifacts":[{"path":"정확히 선언된 BootstrapRoot 기준 상대 근거 파일 경로","sha256":"보존된 파일 바이트의 SHA-256"}]}
+검사표 행마다 checks 항목을 정확히 하나 포함하세요. PASS/FAIL/UNRUN은 검사표만 결정합니다. 관측한 사실만 기록하고 누락된 정보를 설명하세요. 검사 개수에서 제품 전체 검증 범위를 추론하지 마세요. 실제 보존된 각 선언 근거 파일을 도구가 함께 계산한 경로와 해시에 연결하세요. 근거 파일을 생성하지 않았다면 artifacts는 비어 있을 수 있습니다. 원래 명령·출력 바이트는 해당 파일에 보존하고 전체 로그를 반환에 복사하지 마세요.

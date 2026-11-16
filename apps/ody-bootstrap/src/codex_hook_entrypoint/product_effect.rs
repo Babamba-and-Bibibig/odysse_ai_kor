@@ -85,7 +85,8 @@ pub(super) fn verification_review_wait(
 
 pub(super) fn managed_execution_gate(input: &CodexHookInput, snapshot: &CanonicalCycleSnapshot, bootstrap_root: &Path) -> EntryResult<Option<CodexHookResponse>> {
     if input.is_pre_tool_use() && input.bash_pre_tool().is_some()
-        && snapshot.state().attempt().is_some_and(|a| a.stage() == CanonicalStage::Verification)
+        && matches!(snapshot.state().view(), CycleStateView::Active(a)
+            if a.stage() == CanonicalStage::Verification)
     {
         let view = DelegatedLifecycleService::project_snapshot(snapshot.records(), snapshot.state())?;
         if view.injection().is_some_and(|i| ody_application::services::selective_verification::managed::is_managed(i.stage_work_input()))
@@ -131,12 +132,11 @@ pub(super) fn pre(
     let code_injection = delegate.as_ref().and_then(|view| view.injection())
         .filter(|injection| code_stage && injection.stage_code_change_contract_version().is_some_and(|version| version.is_stored_reference()))
         .map(|injection| injection.encode());
-    let verification = state.attempt().is_some_and(|attempt| attempt.stage() == CanonicalStage::Verification);
+    let verification = matches!(state.view(), CycleStateView::Active(attempt)
+        if attempt.stage() == CanonicalStage::Verification);
     let mut declared = Vec::new();
     let mut runtime = Vec::new();
-    if verification
-        && (actor == ProductEffectActor::CurrentDelegate
-            || actor == ProductEffectActor::CurrentRoot && scope_denial.is_some())
+    if verification && actor != ProductEffectActor::NonCurrent
     {
         let view = if let Some(delegate) = delegate {
             delegate
@@ -149,7 +149,8 @@ pub(super) fn pre(
                 cycle_id,
                 injection.attempt().sequence().get(),
             )?;
-            if actor == ProductEffectActor::CurrentDelegate
+            if actor != ProductEffectActor::NonCurrent
+                && (actor != ProductEffectActor::CurrentRoot || !view.awaiting_final_return())
                 && effects.len() == 1 && effects.contains(&ProductEffect::DirectWrite)
                 && ody_project_system::codex_hook::product_effect::is_declared_verification_evidence_addition(
                 input, bootstrap_root, &declared,
@@ -187,6 +188,22 @@ pub(super) fn pre(
     if !code_paths.is_empty() { effects.insert(ProductEffect::DirectWrite); }
     if effects.is_empty() {
         return Ok(None);
+    }
+    // A current identity is necessary, but is not a grant to duplicate assigned
+    // execution or edit outside the immutable assignment's output contract.
+    if actor == ProductEffectActor::CurrentRoot
+        && matches!(state.view(), CycleStateView::Active(attempt)
+            if stage_uses_delegated_lifecycle(attempt.stage()))
+    {
+        let view = DelegatedLifecycleService::project_snapshot(records, state)?;
+        if view.awaiting_final_return() {
+            return Ok(Some(CodexHookResponse::DenyPreTool { reason:
+                "현재 배정된 실행이 아직 반환되지 않았습니다. 같은 제품 작업을 중복 실행하지 말고 기존 담당의 반환을 기다리세요.".into() }));
+        }
+    }
+    if effects.contains(&ProductEffect::DirectWrite) && code_injection.is_none() {
+        return Ok(Some(CodexHookResponse::DenyPreTool { reason:
+            "이 쓰기는 현재 배정의 코드 원본 보존 또는 선언된 검사 산출물 범위로 확인되지 않았습니다. 역할 이름만으로 제품 변경 권한을 만들지 않습니다.".into() }));
     }
     let Err(reason) = product_effect_gate(state, actor, &effects) else {
         if let Some(encoded) = code_injection.filter(|_| !code_paths.is_empty()) {

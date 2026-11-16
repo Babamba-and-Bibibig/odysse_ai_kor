@@ -168,14 +168,14 @@ pub fn assemble(
                 == Some(owner.source().record_id())
     }) {
         require(
-            !followup::would_replace_actual_failure(
+            !followup::would_replace_actual_failure_with_records(
                 &injection,
                 previous.source().payload(),
-                result.as_bytes(),
+                result.as_bytes(), records,
             ),
             "format correction cannot replace an actual FAIL or remaining UNRUN",
         )?;
-        if let Ok(matrix) = injection.decode_stage8_check_matrix_return(previous.source().payload())
+        if let Ok(matrix) = validate_return_with_records(&injection,previous.source().payload(),records)
             && let Ok(value) = serde_json::from_slice::<Value>(matrix.detailed_raw_evidence())
             && value["schema"] == "xavi.stage8-report-evidence.v1"
             && let Some(prior_artifacts) = value["artifacts"].as_array()

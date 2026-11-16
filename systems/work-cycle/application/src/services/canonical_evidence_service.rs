@@ -400,6 +400,16 @@ impl CanonicalEvidenceService {
         self.finish_judgment_append(&command, transition)
     }
 
+    pub(crate) fn append_plan_change_termination(
+        &self, state: CycleState, expected_previous_order: u64,
+        source: CanonicalSourceEnvelope, rationale: String,
+    ) -> CanonicalEvidenceServiceResult<JudgmentAppend> {
+        let transition = state.close_plan_change(rationale)?;
+        let command = CanonicalSourceCommit::plan_change_with_action(expected_previous_order, state,
+            transition.next_state(), source, PersistedCycleAction::from_transition(&transition))?;
+        self.finish_judgment_append(&command, transition)
+    }
+
     pub(crate) fn append_partial_report(
         &self, state: CycleState, expected_previous_order: u64,
         source: CanonicalSourceEnvelope, rationale: String,

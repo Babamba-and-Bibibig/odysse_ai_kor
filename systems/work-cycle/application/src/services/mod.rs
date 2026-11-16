@@ -30,3 +30,5 @@ pub mod operational_failure_service;
 
 /// Evidence-bound entry into report-only partial work.
 pub mod partial_report;
+/// Stage 3 plan correction termination.
+pub mod stage3_early_termination;

@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 const DIRECTORY: &str = "operational-exits";
 const SCHEMA: &str = "ody.operational-exit.v1";
+const TERMINAL_SCHEMA: &str = "ody.terminal-control.v2";
 
 /// Original association and observed failure retained after automatic execution is stopped.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,7 +50,7 @@ impl OperationalExit {
     }
 
     fn validate(&self, root: &Path, installation: &str) -> ProjectCodexHooksResult<()> {
-        if self.schema != SCHEMA
+        if !matches!(self.schema.as_str(), SCHEMA | TERMINAL_SCHEMA)
             || self.installation_id != installation
             || self.repository_root != path_text(root, "repository root")?
             || self.reason.trim().is_empty()
@@ -212,6 +213,29 @@ impl ProjectCodexHookManager {
         self.end_failure(installation, expected, trigger_sha256, reason, evidence, false)
     }
 
+    /// End authority comes from the exact accepted user input, never from a
+    /// model-authored reason. Publication precedes optional receipt cleanup.
+    pub fn end_user_request(
+        &self, installation: &str, expected: &ProjectHookAssociation,
+        request: &UserCycleStopRequestV1,
+    ) -> ProjectCodexHooksResult<OperationalExitReceipt> {
+        let saved = self.user_stop_request_for_cycle(installation,
+            request.active_cycle_id.as_deref().or(request.pending_cycle_id.as_deref())
+                .ok_or_else(|| invalid_state("End has no cycle"))?)?
+            .ok_or_else(|| invalid_state("End has no immutable input"))?;
+        if saved != *request {
+            return Err(context_mismatch("End input differs from accepted original"));
+        }
+        self.end_failure(installation, expected, &request.input_sha256,
+            "사용자 요청으로 종료", serde_json::json!({
+                "classification":"user_termination", "request_id":request.request_id,
+                "request_sha256":request.sha256()?, "session_id":request.session_id,
+                "turn_id":request.turn_id, "execution_cancellation":"unconfirmed",
+                "canonical_completion":"not_performed", "history_completion":"not_performed",
+                "documents":"unfinished", "generation":request.request_id
+            }), false)
+    }
+
     /// Retires only a preparation reservation with no live mutation owner. The evidence
     /// callback and publication run under that same lock; another preparation cannot race it.
     /// A busy/legacy lock returns None and grants neither termination nor execution authority.
@@ -257,7 +281,7 @@ impl ProjectCodexHookManager {
             ));
         }
         let record = OperationalExit {
-            schema: SCHEMA.into(),
+            schema: TERMINAL_SCHEMA.into(),
             installation_id: installation.into(),
             repository_root: path_text(&self.repository_root, "repository root")?.into(),
             active_cycle_id: receipt.active_cycle_id.clone(),
@@ -267,6 +291,9 @@ impl ProjectCodexHookManager {
             evidence,
         };
         record.validate(&self.repository_root, installation)?;
+        for cycle in [&record.active_cycle_id, &record.pending_cycle_id].into_iter().flatten() {
+            super::stop_request::revoke_local(&self.repository_root, cycle);
+        }
         let directory = directory(&self.repository_root, true)?.expect("created directory");
         let destination = record_path(&directory, installation, record.cycle_id());
         // Publish only fully synced bytes. A crash must leave either no barrier or a complete one.

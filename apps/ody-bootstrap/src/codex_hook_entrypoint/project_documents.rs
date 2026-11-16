@@ -16,6 +16,7 @@ use super::*;
 
 mod context_delivery;
 mod requests;
+mod review_basis;
 mod notice;
 pub(super) use notice::{CloseoutNotice, closeout_notice, closeout_observation};
 
@@ -595,10 +596,7 @@ fn completion_id(id: &str, files: &Value) -> String {
 
 pub(super) fn completed(root: &RootContext<'_>, pending: &Value) -> EntryResult<bool> {
     let Ok(files) = documents(root) else { return Ok(false) };
-    let id = pending["id"].as_str().ok_or("마감 영수증에 id가 없습니다")?;
-    Ok(read_event(root, &completion_id(id, &files))?.is_some_and(|completion| {
-        completion["documents"] == files && completion["pending_id"] == id
-    }))
+    review_basis::complete(root, pending, &files, review_basis::for_documents(root, pending, &files)?.as_ref())
 }
 
 fn closeout_command(root: &RootContext<'_>, pending: &Value, operation: &str) -> EntryResult<String> {
@@ -625,8 +623,15 @@ fn closeout_context(root: &RootContext<'_>, pending: &Value) -> EntryResult<Stri
 /// Stop reasons and PreTool denials are visible in the host UI. The full model
 /// instructions remain available through the authenticated status command.
 fn closeout_visible_context(root: &RootContext<'_>, pending: &Value) -> EntryResult<String> {
-    let state = if completed(root, pending)? {
-        "문서 검토 완료 · 실제 종료 확정 대기"
+    let files = inventory(root);
+    let basis = review_basis::for_documents(root, pending, &files)?;
+    if review_basis::complete(root, pending, &files, basis.as_ref())? {
+        return Ok(if pending["kind"] == "normal" {
+            "작업싸이클 미종료. 문서·입력 검토 완료. 현재 정식 FinalClose를 실행하세요. 문서 전체를 다시 읽거나 수정할 필요는 없습니다."
+        } else { "작업싸이클 미종료. 문서·입력 검토 완료. 실제 Stop의 종료 확정을 기다립니다." }.into());
+    }
+    let state = if basis.as_ref().is_some_and(|b| b["documents"] == files) {
+        "문서 검토 완료 · 새 사용자 입력의 판정 필요"
     } else if entry(root, "ender.md").is_err() {
         "project/doc/ender.md를 읽을 수 없어 복구 필요"
     } else {
@@ -638,7 +643,7 @@ fn closeout_visible_context(root: &RootContext<'_>, pending: &Value) -> EntryRes
         _ => "정상 마감",
     };
     Ok(format!(
-        "작업싸이클 미종료. {kind}: {state}.\n다음 명령으로 전체 마감 지침을 읽고 문서 검토를 이어가세요. 새 제품 작업은 시작하지 않습니다.\n{}",
+        "작업싸이클 미종료. {kind}: {state}.\n다음 명령에서 남은 검토와 현재 근거를 확인하세요. 새 제품 작업은 시작하지 않습니다.\n{}",
         closeout_command(root, pending, "status")?,
     ))
 }
@@ -658,6 +663,25 @@ pub(super) fn closeout_context_with_body(
 ) -> EntryResult<String> {
     let command = closeout_command(root, pending, "finish")?;
     let status = closeout_command(root, pending, "status")?;
+    let files = inventory(root);
+    let basis = review_basis::for_documents(root, pending, &files)?;
+    if pending["kind"] == "normal" && let Some(basis) = &basis
+        && basis["documents"] == files {
+        let ready = review_basis::complete(root, pending, &files, Some(basis))?;
+        let next = if ready {
+            "문서·입력 검토 완료. 현재 정식 FinalClose를 실행하세요.".to_owned()
+        } else {
+            format!("새 입력에 직접 답하고 남은 요청만 판정하세요. 문서 전체 검토·02 재작성은 필요하지 않습니다.\n{command} --input-json '{{\"requests\":[{{\"source_id\":\"제공된 새 입력 ID\",\"disposition\":\"closeout 또는 after_closeout\",\"reason\":\"답변·반영 위치 또는 남은 일\"}}]}}'")
+        };
+        let ender = entry(root, "ender.md")?;
+        let delivery = context_delivery::ender_delivery(root, pending, &ender)?;
+        let delivered = read_event(root, &format!("{}-delivered", delivery["id"].as_str().ok_or("전달 ID가 없습니다")?))?.is_some();
+        let body = if force_body || !delivered {
+            format!("\n문서 검토 근거는 유지합니다. 현재 수신 문맥에 필요한 지침 본문:\n<project-ender>\n{ender}\n</project-ender>{}", context_delivery::marker(&delivery))
+        } else { String::new() };
+        return Ok(format!("작업싸이클 미종료. 같은 문서의 검토 근거: {}.\n{next}\n{}{body}",
+            basis["receipt"], requests::review_context(root, pending, true)?));
+    }
     let review_state = if completed(root, pending)? {
         "종료 문서 마감 완료 · 종료 안내 전달 및 실제 종료 확정 대기"
     } else {
@@ -688,13 +712,19 @@ pub(super) fn closeout_context_with_body(
     if !force_body && read_event(root, &format!("{}-delivered", delivery["id"].as_str().ok_or("문맥 ID가 없습니다")?))?.is_some() {
         let request_context = requests::review_context(root, pending, false)?;
         return Ok(format!(
-            "작업싸이클 미종료. 같은 session/head/현재 ender 본문은 이미 출력됐습니다. 기존 본문을 재사용하되 기억이 없거나 압축 뒤 필요하면 status로 다시 읽으세요. FinalClose는 아직 확정하지 않았습니다.\n본문 참조: {}\n종료 사유: {}\n현재 검토 상태: {review_state}\n{request_context}\n본문 재읽기:\n{status}\n문서 검토 완료 또는 기존 완료 재전달:\n{command} --input-json '<기존 문서별 검토 JSON과 requests 판정>'",
+            "작업싸이클 미종료. 같은 수신자·현재 ender 본문은 이미 출력됐습니다. 기존 본문을 재사용하되 기억이 없거나 압축 뒤 필요하면 status로 다시 읽으세요. FinalClose는 아직 확정하지 않았습니다.\n본문 참조: {}\n종료 사유: {}\n현재 검토 상태: {review_state}\n{request_context}\n본문 재읽기:\n{status} --reread true\n문서 검토 완료 또는 기존 완료 재전달:\n{command} --input-json '<필요한 문서별 검토 JSON과 새 requests 판정>'",
             delivery["id"], pending["reason"],
         ));
     }
     let request_context = requests::review_context(root, pending, true)?;
+    let document_scope = if let Some(basis) = &basis {
+        let changed: Vec<_> = PROJECT_DOCUMENT_FILES.iter().filter(|name| basis["documents"][**name] != files[**name]).collect();
+        format!("이전 검토 이후 변경된 문서만 검토하세요: {}. 기존 문서 검토와 요청 판정은 보존합니다. 02를 형식상 다시 수정하지 마세요. documents에는 변경된 경로의 판정을 넣고 requests에는 새 입력만 넣습니다.", json!(changed))
+    } else {
+        "최초 마감입니다. 아홉 문서를 각각 검토하고 02_recent_changes.md에 실제 최종 결과를 갱신하세요. documents 판정은 최초 마감 기준 해시와 비교합니다.".to_owned()
+    };
     Ok(format!(
-        "작업싸이클 미종료. FinalClose는 아직 확정하지 않았습니다.\n현재 검토 상태: {review_state}\n종료 사유: {}\n{}/doc/ender.md 실제 본문:\n<project-ender>\n{ender}\n</project-ender>\n현재 문서 목록: {}\n이 싸이클의 실제 제품 변경·검사 결과·FAIL/UNRUN·남은 일만 문서 역할에 맞게 정리하세요. 02_recent_changes.md에는 이번 최종 결과를 반드시 갱신하세요. 제품 소스 수정·추가 검사·위임·재시도는 이 마감 권한에 포함되지 않습니다. Ody 루트 ender.md를 실행하거나 ody_doc/를 자동 마감하지 마세요.\n문서는 위 아홉 경로에 대한 apply_patch로만 수정합니다. ender.md 자체를 수정·복구했다면 확인 전에 다음 단독 명령으로 현재 본문을 다시 읽으세요:\n{status}\n이후 다음 단독 명령에 --input-json '<JSON>'을 붙여 확인합니다:\n{command}\nJSON 형식: {{\"summary\":\"실제 제품 작업 요약\",\"documents\":[{{\"path\":\"파일명\",\"disposition\":\"updated 또는 unchanged\",\"reason\":\"변경 또는 NO CHANGE의 실제 이유\"}}]}}. 아홉 파일을 각각 한 번 검토하며 갱신 여부는 마감 시작 해시와 비교합니다. 확인 뒤 원래 정상 종료 명령을 새 입력으로 실행하거나 오류/사용자 종료의 실제 Stop을 계속하세요.",
+        "작업싸이클 미종료. FinalClose는 아직 확정하지 않았습니다.\n현재 검토 상태: {review_state}\n종료 사유: {}\n{}/doc/ender.md 실제 본문:\n<project-ender>\n{ender}\n</project-ender>\n현재 문서 목록: {}\n이 싸이클의 실제 제품 변경·검사 결과·FAIL/UNRUN·남은 일만 문서 역할에 맞게 정리하세요. {document_scope} 제품 소스 수정·추가 검사·위임·재시도는 이 마감 권한에 포함되지 않습니다. Ody 루트 ender.md를 실행하거나 ody_doc/를 자동 마감하지 마세요.\n문서는 위 아홉 경로에 대한 apply_patch로만 수정합니다. ender.md 자체를 수정·복구했다면 확인 전에 다음 단독 명령으로 현재 본문을 다시 읽으세요:\n{status}\n이후 다음 단독 명령에 --input-json '<JSON>'을 붙여 확인합니다:\n{command}\nJSON 형식: {{\"summary\":\"실제 제품 작업 요약\",\"documents\":[{{\"path\":\"파일명\",\"disposition\":\"updated 또는 unchanged\",\"reason\":\"변경 또는 NO CHANGE의 실제 이유\"}}]}}. 갱신 여부는 마감 시작 해시와 비교하며 이전 검토 이후 바뀐 경로를 빠뜨리지 않습니다. 확인 뒤 원래 정상 종료 명령을 새 입력으로 실행하거나 오류/사용자 종료의 실제 Stop을 계속하세요.",
         pending["reason"].as_str().unwrap_or("작업싸이클 완료"),
         root.project_root,
         inventory(root),
@@ -831,14 +861,17 @@ pub(super) fn prepare(
     Ok(Some(closeout_context_for_input(root, &pending, input)?))
 }
 
-pub(super) fn finish(root: &RootContext<'_>, pending: &Value, review: Value) -> EntryResult<Value> {
+pub(super) fn finish(root: &RootContext<'_>, pending: &Value, mut review: Value) -> EntryResult<Value> {
     let files = documents(root)?;
-    let id = pending["id"].as_str().ok_or("마감 id가 없습니다")?;
+    let id = pending["id"].as_str().ok_or("마감 ID가 없습니다")?;
+    let basis = review_basis::for_documents(root, pending, &files)?;
+    let same_documents = basis.as_ref().is_some_and(|b| b["documents"] == files);
+    let same_ender = basis.as_ref().is_some_and(|b| b["documents"]["ender.md"] == files["ender.md"]);
     let ender_read =
         format!("{id}-ender-{}", files["ender.md"]["sha256"].as_str().ok_or("ender 해시가 없습니다")?);
-    if read_event(root, &ender_read)?.is_none() {
+    if !same_ender && read_event(root, &ender_read)?.is_none() {
         return Err(format!(
-            "마감 확인 전에 project-docs status로 현재 프로젝트 ender 본문을 읽으세요:\n{}",
+            "마감을 확인하기 전에 project-docs status로 현재 프로젝트 ender를 읽으세요:\n{}",
             closeout_command(root, pending, "status")?,
         ).into());
     }
@@ -846,11 +879,17 @@ pub(super) fn finish(root: &RootContext<'_>, pending: &Value, review: Value) -> 
     if read_event(root, &completion_id)?.is_some() {
         return Ok(json!({"status":"already_complete", "receipt":completion_id}));
     }
+    if same_documents && review.get("summary").is_none() {
+        review["summary"] = basis.as_ref().unwrap()["review"]["summary"].clone();
+    }
     if review["summary"].as_str().is_none_or(|value| value.trim().is_empty()) {
         return Err("프로젝트 문서 마감에는 실제 제품 작업 요약이 필요합니다".into());
     }
-    requests::validate_review(root, pending, &review)?;
-    let entries = review["documents"].as_array().ok_or("프로젝트 문서를 각각 검토하세요")?;
+    review_basis::merge_requests(root, pending, &mut review, basis.as_ref())?;
+    if same_documents && review.get("documents").is_none() {
+        review["documents"] = json!([]);
+    }
+    let entries = review["documents"].as_array().ok_or("변경된 프로젝트 문서를 각각 검토하세요")?;
     let mut seen = BTreeSet::new();
     for entry in entries {
         let name = entry["path"].as_str().ok_or("검토한 문서 경로가 없습니다")?;
@@ -863,26 +902,33 @@ pub(super) fn finish(root: &RootContext<'_>, pending: &Value, review: Value) -> 
             || entry["reason"].as_str().is_none_or(|value| value.trim().is_empty())
         {
             return Err(format!(
-                "문서 검토가 실제 바이트와 다르거나 이유가 없습니다: {name}"
+                "문서 검토가 실제 바이트와 일치하지 않거나 이유가 없습니다: {name}"
             )
             .into());
         }
     }
-    if seen.len() != PROJECT_DOCUMENT_FILES.len() {
-        return Err("무변경 이유를 포함해 프로젝트 문서 아홉 개를 모두 검토하세요".into());
+    if PROJECT_DOCUMENT_FILES.iter().any(|name| !seen.contains(name)
+        && basis.as_ref().is_none_or(|b| b["documents"][*name] != files[*name])) {
+        return Err("검토하지 않았거나 변경된 프로젝트 문서를 모두 검토하세요".into());
     }
-    if files["02_recent_changes.md"] == pending["documents"]["02_recent_changes.md"] {
+    if basis.is_none() && files["02_recent_changes.md"] == pending["documents"]["02_recent_changes.md"] {
         return Err(
-            "마감 전에 project/doc/02_recent_changes.md에 실제 최종 작업을 기록해야 합니다"
+            "project/doc/02_recent_changes.md에 마감 전에 실제 최종 작업을 기록해야 합니다"
                 .into(),
         );
     }
+    let delivery_id = if same_ender {
+        basis.as_ref().unwrap()["ender_delivery_id"].clone()
+    } else {
+        context_delivery::ender_delivery(root, pending, &entry(root, "ender.md")?)?["id"].clone()
+    };
     record_event(
         root,
         &completion_id,
         json!({"phase":"closeout_complete",
         "pending_id":id, "session":pending["session"], "turn":pending["turn"],
-        "documents":files, "review":review}),
+        "documents":files, "review":review, "ender_delivery_id":delivery_id,
+        "previous_review":basis.as_ref().map(|b| &b["receipt"])}),
     )?;
     Ok(json!({"status":"complete", "receipt":completion_id}))
 }
@@ -956,7 +1002,8 @@ pub(super) fn command_matches(
     input: &CodexHookInput,
 ) -> bool {
     let Ok(options) = CliOptions::parse(&arguments[3..]) else { return false };
-    options.ensure_only(&["repo-root", "cycle-id", "session-id", "turn-id", "input-json"]).is_ok()
+    options.ensure_only(&["repo-root", "cycle-id", "session-id", "turn-id", "input-json", "reread"]).is_ok()
+        && options.value("reread").is_none_or(|value| value == "true")
         && options.value("repo-root") == Some(root.bootstrap_root)
         && options.value("cycle-id") == Some(root.cycle_id)
         && options.value("session-id") == Some(input.runtime_session_id())
@@ -1086,6 +1133,12 @@ pub(super) fn resume_stop(
         }
     }
     let Some(pending) = pending(root, snapshot.records(), input)? else { return Ok(None) };
+    // A saved legacy failure closeout is evidence of unfinished aftercare,
+    // not a requirement to finish documents before revoking execution.
+    if pending["kind"] == "failed" {
+        return terminal::close_failed_cycle(input, context.database_path(), root,
+            pending["reason"].as_str().ok_or("원래 장애 사유가 없습니다")?).map(Some);
+    }
     if !completed(root, &pending)? {
         return Ok(Some(terminal::StopBoundaryOutcome::new(
             CodexHookResponse::Block { reason: closeout_visible_context(root, &pending)? },
@@ -1143,7 +1196,7 @@ pub(super) fn resume_stop(
 pub(crate) fn run(args: &[String]) -> EntryResult<()> {
     let command = args.first().ok_or("project-docs status 또는 finish가 필요합니다")?;
     let options = CliOptions::parse(&args[1..])?;
-    options.ensure_only(&["repo-root", "cycle-id", "session-id", "turn-id", "input-json"])?;
+    options.ensure_only(&["repo-root", "cycle-id", "session-id", "turn-id", "input-json", "reread"])?;
     let roots = resolve_project_roots(options.required_non_blank("repo-root")?)?;
     let bootstrap = roots.bootstrap_root().as_path();
     let manager = ProjectCodexHookManager::new(bootstrap)?;
@@ -1175,7 +1228,12 @@ pub(crate) fn run(args: &[String]) -> EntryResult<()> {
     }
     match command.as_str() {
         "status" => {
-            let context = closeout_context_with_body(&root, &pending, true)?;
+            let force_body = match options.value("reread") {
+                None => false,
+                Some("true") => true,
+                _ => return Err("전체 ender 본문을 명시적으로 요청할 때는 reread 값이 true여야 합니다".into()),
+            };
+            let context = closeout_context_with_body(&root, &pending, force_body)?;
             let mut output = std::io::stdout().lock();
             writeln!(output, "{context}")?;
             output.flush()?;

@@ -942,6 +942,12 @@ impl PersistedCycleAction {
                     .map_err(ReplayActionError::Transition)
             }
             Self::Judgment(action)
+                if action.kind == JudgmentKind::PlanChangeTerminated
+                    && action.next == NextDecision::EarlyTerminate => {
+                state.close_plan_change(action.rationale.clone())
+                    .map(|transition| transition.next_state()).map_err(ReplayActionError::Transition)
+            }
+            Self::Judgment(action)
                 if action.kind == JudgmentKind::OperationalFailureTerminated
                     && action.next == NextDecision::FinalClose => {
                 state.close_operational_failure(action.rationale.clone()).map(|t| t.next_state()).map_err(ReplayActionError::Transition)
@@ -1570,6 +1576,10 @@ fn encode_state_view(hasher: &mut Sha256, view: CycleStateView) {
         }
         CycleStateView::InterruptedHandoffComplete => hasher.update([6]),
         CycleStateView::FinalClose => hasher.update([8]),
+        CycleStateView::EarlyTerminated(attempt) => {
+            hasher.update([9]);
+            encode_attempt_hash(hasher, attempt.stage(), attempt.sequence());
+        }
     }
 }
 
@@ -1604,6 +1614,7 @@ fn encode_next_decision(output: &mut Vec<u8>, next: NextDecision) {
         NextDecision::BeginInterruptedHandoff => output.push(7),
         NextDecision::InterruptedHandoffComplete => output.push(8),
         NextDecision::FinalClose => output.push(9),
+        NextDecision::EarlyTerminate => output.push(10),
     }
 }
 
@@ -1622,6 +1633,7 @@ fn decode_next_decision(
         7 => Ok(NextDecision::BeginInterruptedHandoff),
         8 => Ok(NextDecision::InterruptedHandoffComplete),
         9 => Ok(NextDecision::FinalClose),
+        10 => Ok(NextDecision::EarlyTerminate),
         _ => Err(EvidenceValidationError::InvalidActionEncoding),
     }
 }
@@ -1813,6 +1825,7 @@ const fn judgment_kind_code(kind: JudgmentKind) -> u8 {
         JudgmentKind::AcceptedForReport => 17,
         JudgmentKind::AcceptedIncompleteForReport => 35,
         JudgmentKind::PartialWorkForReport => 36,
+        JudgmentKind::PlanChangeTerminated => 37,
         JudgmentKind::RetryTest => 18,
         JudgmentKind::AcceptedForCloseOperations => 19,
         JudgmentKind::RetryReport => 20,
@@ -1853,6 +1866,7 @@ fn decode_judgment_kind(code: u8) -> Result<JudgmentKind, EvidenceValidationErro
         17 => Ok(JudgmentKind::AcceptedForReport),
         35 => Ok(JudgmentKind::AcceptedIncompleteForReport),
         36 => Ok(JudgmentKind::PartialWorkForReport),
+        37 => Ok(JudgmentKind::PlanChangeTerminated),
         18 => Ok(JudgmentKind::RetryTest),
         19 => Ok(JudgmentKind::AcceptedForCloseOperations),
         20 => Ok(JudgmentKind::RetryReport),

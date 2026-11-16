@@ -12,7 +12,7 @@
   const acceptedKinds = { 1: "request-accepted", 2: "plan-ready-for-approval", 3: "approved", 4: "accepted-for-codegen", 5: "accepted-for-review", 6: "accepted-fix-list", 7: "accepted-for-test", 8: "accepted-for-report" };
   const stage1ThroughStage8Statuses = { complete: "완료", failed: "실패", interrupted: "중단", blocked: "차단", incomplete: "미완료", unavailable: "확인 불가" };
   const segmentEntryOrigins = { "normal-advance": "정상 진행", "fresh-start": "시작", restarted: "재시작", correction: "수정", "resumed-wait": "대기 재개" };
-  const segmentBoundaryKinds = { "in-progress": "진행 중", waiting: "대기", interrupted: "중단", failed: "실패", blocked: "차단" };
+  const segmentBoundaryKinds = { "in-progress": "진행 중", waiting: "대기", interrupted: "중단", "early-termination": "계획 변경으로 조기 종료", failed: "실패", blocked: "차단" };
   const segmentSuccessorKinds = new Set(["same-stage-restart", "next-stage", "correction-route", "same-attempt-continuation"]);
   const checkLabels = { pass: "PASS", fail: "FAIL", unrun: "UNRUN" };
   const matrixOutcomeLabels = { ...checkLabels, "required-set-satisfied": "적용 검사 충족 · 제외 항목 미검증" };
@@ -966,7 +966,7 @@
       || value.project_cycle_sequence !== cycle.sequence || !validReference(value.canonical_cutoff)
       || !Object.hasOwn(stage1ThroughStage8Statuses, value.development_status)
       || !["published", "not-published"].includes(value.report_status)
-      || !["final-close", "user-terminated", "nonterminal"].includes(value.terminal_status)
+      || !["final-close", "user-terminated", "nonterminal", "early-terminated"].includes(value.terminal_status)
       || !Array.isArray(value.stages) || value.stages.length !== 8) {
       throw new Error("선택한 회차와 진행 정보의 소속 또는 형식이 다릅니다.");
     }
@@ -1020,7 +1020,7 @@
     const progress = cycle.progress;
     if (!progress) add(section, "p", null, cycle.progressError || (cycle.progressRequest ? "진행 정보를 읽는 중입니다." : "진행 정보는 아래 버튼으로 조회할 수 있습니다."));
     else {
-      add(section, "p", null, `개발 ${stage1ThroughStage8Statuses[progress.development_status]} · 보고서 ${progress.report_status === "published" ? "발행" : "미발행"} · ${progress.terminal_status === "nonterminal" ? "진행 중" : "회차 종료"}`);
+      add(section, "p", null, `개발 ${stage1ThroughStage8Statuses[progress.development_status]} · 보고서 ${progress.report_status === "published" ? "발행" : "미발행"} · ${progress.terminal_status === "nonterminal" ? "진행 중" : progress.terminal_status === "early-terminated" ? "계획 변경으로 조기 종료" : "회차 종료"}`);
       add(section, "p", "detail-notice", "아래 내용은 저장된 개발·검사 기록입니다.");
       for (const stage of progress.stages.filter((stage) => stageNumber === null ? [5, 8].includes(stage.stage) : stage.stage === stageNumber)) {
         add(section, "h4", null, stageTitle(stage.stage));
@@ -1454,25 +1454,97 @@
 
 
 
+  function presentationSection(parent, heading, count = null, className = "") {
+    const section = add(parent, "details", `presentation-list-section ${className}`);
+    section.open = false;
+    const summary = add(section, "summary", "presentation-section-toggle");
+    add(summary, "span", "presentation-section-title", heading);
+    if (count !== null) add(summary, "span", "presentation-section-count", count);
+    return section;
+  }
+
+  function renderStructuredPresentation(parent, data, showTitle, stageNumber = null) {
+    if (showTitle) add(parent, "h4", "stage-one-line-summary", text(data.summary));
+    add(parent, "p", "presentation-help", "항목을 누르면 내용을 펼치거나 접을 수 있습니다. Stage 표시는 보고 근거의 위치이며, 실제 수행 여부나 다음 실행 단계를 뜻하지 않습니다.");
+    const labels = {
+      feature: "신규 기능", fix: "기능 수정", test_infrastructure: "검사 기반 정비",
+      investigation_documentation: "조사·문서", complete: "완료", partial: "부분 완료", incomplete: "미완료",
+      resolved: "해결", unresolved: "미해결", confirmed: "원인 확인", hypothesis: "추정", unknown: "미확인",
+      PASS: "통과", FAIL: "실패", UNRUN: "미실행", UNKNOWN: "미확인",
+      new: "이번 실행", adopted: "과거 결과 채택", not_run: "실행하지 않음",
+      high: "높음", normal: "보통", low: "낮음",
+    };
+    const sections = [
+      ["수행한 작업", "work_items", [["분류", "category"], ["상태", "status"], ["변경", "change"], ["이유", "reason"], ["이전 동작", "before"], ["현재 동작", "after"], ["완료 범위", "completion"]]],
+      ["발견한 문제와 처리", "issues", [["상태", "status"], ["발생 조건", "condition"], ["기대 동작", "expected"], ["실제 동작", "actual"], ["원인 판단", "certainty"], ["원인", "cause"], ["조치", "action"]]],
+      ["검증 결과", "verification_items", [["결과", "result"], ["실행 구분", "execution"], ["집계 단위", "unit"], ["개수와 범위", "counts"], ["미도달·한계", "limitations"]]],
+      ["남은 작업", "remaining_items", [["다음 행동", "next_action"], ["선행 조건", "prerequisite"], ["우선순위", "priority"], ["완료 조건", "completion_condition"]]],
+      ["사용자가 유심히 확인할 사항", "user_review_items", [["중요한 이유", "reason"], ["근거·미확인", "evidence_and_limits"], ["필요한 확인·판단", "decision"], ["판단의 영향", "impact"]]],
+    ];
+    const enumFields = new Set(["category", "status", "certainty", "result", "execution", "priority"]);
+    for (const [heading, key, fields] of sections) {
+      const entries = values(data[key]);
+      const history = key === "remaining_items" ? values(data.remaining_history) : [];
+      const basis = key === "remaining_items" ? data.remaining_basis : null;
+      const currentCount = basis && !basis.available ? "확인 불가" : `${entries.length}개`;
+      const count = history.length ? `${currentCount} · 이전 기록 ${history.length}개` : currentCount;
+      const section = presentationSection(parent, heading, count, key === "user_review_items" ? "user-review-section" : "");
+      if (basis) {
+        add(section, "h5", "remaining-basis", "마지막 보고 단계에 남긴 작업");
+        add(section, "p", "presentation-help", basis.available
+          ? "이 단계의 보고 시점에 남긴 내용입니다. 보고 이후의 완료 여부는 포함하지 않습니다."
+          : "마지막 보고 단계에 목록형 설명이 없어 남은 작업을 확인할 수 없습니다.");
+      } else if (key === "remaining_items") {
+        add(section, "p", "presentation-help", "이 보고 단계 당시의 후속 계획입니다. 이후 단계에서 완료됐을 수 있으며, 표시된 Stage에서 실행하라는 뜻은 아닙니다.");
+      }
+      function renderItems(target, items) {
+        const list = add(target, "ul", "presentation-items");
+        for (const item of items) {
+          const entry = add(list, "li", "presentation-item");
+          add(entry, "h6", null, text(item.title));
+          const sourceStage = item.report_stage || stageNumber;
+          if (sourceStage) add(entry, "p", "presentation-origin", `보고 근거: ${stageTitle(sourceStage)}${item.report_attempt ? ` · 기록 ${item.report_attempt}` : ""}`);
+          const status = item.result || item.status;
+          if (status) add(entry, "p", ["FAIL", "UNRUN", "unresolved", "partial", "incomplete"].includes(status) ? "presentation-attention" : "presentation-status", labels[status] || status);
+          renderFacts(entry, "facts presentation-item-facts", fields.map(([label, field]) => [label, enumFields.has(field) ? labels[item[field]] || text(item[field]) : text(item[field])]));
+          if (values(item.source_record_ids).length) rawText(disclosure(entry, "근거 기록 ID"), item.source_record_ids.join("\n"));
+        }
+      }
+      if (entries.length) renderItems(section, entries);
+      else if (!basis || basis.available) {
+        add(section, "p", "presentation-empty", key === "user_review_items" ? "별도 확인 요청 없음" : basis ? "마지막 보고 단계에서 남긴 항목 없음. 이전 항목이 모두 완료됐다는 뜻은 아닙니다." : "해당 항목 없음");
+      }
+      if (history.length) {
+        const previous = disclosure(section, `이전 단계 당시의 후속 계획 (${history.length}개)`);
+        add(previous, "p", "presentation-help", "당시 기록을 보존한 목록입니다. 현재 남은 작업으로 합산하지 않습니다.");
+        renderItems(previous, history);
+      }
+    }
+  }
+
   function renderPresentation(parent, presentation, stageNumber, showTitle = true) {
     if (!presentation || presentation.transformation_status !== "available" || !presentation.derived) {
       add(parent, "p", "summary-unavailable", "이 단계의 작업 설명이 기록되어 있지 않습니다.");
       return;
     }
+    if (presentation.format === "xavi.developer-presentation.v4" && isRecord(presentation.structured)) {
+      renderStructuredPresentation(parent, presentation.structured, showTitle, stageNumber);
+      return;
+    }
     const description = presentation.derived;
     if (showTitle) add(parent, "h4", "stage-one-line-summary", text(description.one_line_summary_ko));
-    const fields = add(parent, "dl", "presentation-grid");
     for (const [label, keys] of [
       ["배경 설명", ["rationale_ko"]],
       ["작업 요약", ["work_performed_ko"]],
       ["결과와 영향 요약", ["result_and_impact_ko"]],
       ["검증·남은 작업 요약", ["verification_ko", "remaining_and_next_ko"]],
     ]) {
-      const field = add(fields, "div", "presentation-section");
-      add(field, "dt", null, label);
-      const content = add(field, "dd");
+      const field = presentationSection(parent, label);
+      const content = add(field, "div", "presentation-legacy-content");
       for (const key of keys) add(content, "p", null, text(description[key]));
     }
+    const review = presentationSection(parent, "사용자가 유심히 확인할 사항", null, "user-review-section");
+    add(review, "p", "presentation-empty", "구형 보고서에 별도 항목 없음");
   }
 
   function rawText(parent, value) {
@@ -1837,7 +1909,7 @@
       if (legacyCheck) renderPresentation(entry, attempt.derived_developer_presentation, stage.stage);
       if (stage.stage === 8) renderStage8Matrix(entry, attempt.stage8_check_matrix, cycle, attempt);
       renderAttemptEvidence(entry, cycle, attempt, stage.stage);
-      if (!legacyCheck) renderPresentation(disclosure(entry, "보고 담당의 요약 설명", stage.stage < 5 || stage.stage === 8), attempt.derived_developer_presentation, stage.stage);
+      if (!legacyCheck) renderPresentation(attempt.derived_developer_presentation?.format === "xavi.developer-presentation.v4" ? entry : disclosure(entry, "보고 담당의 요약 설명", stage.stage < 5 || stage.stage === 8), attempt.derived_developer_presentation, stage.stage);
     }
     return item;
   }
@@ -1883,7 +1955,33 @@
     const request = cycle.compactStages[0]?.attempts.at(-1)?.presentation || latest(1)?.derived_developer_presentation;
     const taskTitle = request?.transformation_status === "available" ? request.derived?.one_line_summary_ko : null;
     add(article, "h4", "cycle-task-summary", nonemptyString(taskTitle) ? taskTitle : cycle.title || "작업 결과");
-    renderPresentation(article, presentation, mainStage, false);
+    const presentedAttempts = cycle.compactStages.flatMap(stage => values(stage.attempts).map((attempt, index) => ({
+      presentation: attempt.presentation, stage: stage.stage, sequence: attempt.sequence || index + 1,
+    }))).sort((left, right) => left.sequence - right.sequence || left.stage - right.stage);
+    const hasStructured = ({presentation}) => presentation?.transformation_status === "available"
+      && presentation.format === "xavi.developer-presentation.v4" && isRecord(presentation.structured);
+    const structured = presentedAttempts.filter(hasStructured);
+    if (structured.length) {
+      const combined = { summary: structured.at(-1).presentation.structured.summary };
+      const itemsAt = (attempt, key) => values(attempt.presentation.structured[key]).map(item => ({...item, report_stage:attempt.stage, report_attempt:attempt.sequence}));
+      for (const key of ["work_items", "issues", "verification_items", "user_review_items"]) combined[key] = structured.flatMap(attempt => itemsAt(attempt, key));
+      // Remaining work is a snapshot, not an accumulated current to-do list.
+      // Preserve earlier plans without inferring completion from later prose.
+      const lastAttempt = presentedAttempts.at(-1);
+      combined.remaining_basis = { available: hasStructured(lastAttempt) };
+      combined.remaining_items = hasStructured(lastAttempt) ? itemsAt(lastAttempt, "remaining_items") : [];
+      combined.remaining_history = structured.filter(attempt => attempt !== lastAttempt).flatMap(attempt => itemsAt(attempt, "remaining_items"));
+      add(article, "p", "cycle-result-summary", text(combined.summary));
+      if (structured.length !== presentedAttempts.length) {
+        add(article, "p", "presentation-attention", "일부 수행 기록에 목록형 설명이 없습니다. 아래 목록만으로 전체 작업의 완료 여부를 판단할 수 없습니다.");
+        for (const attempt of presentedAttempts.filter(attempt => !hasStructured(attempt))) {
+          const detail = add(article, "section", "presentation-list-section");
+          add(detail, "h5", null, `${stageTitle(attempt.stage)} · 수행 기록 ${attempt.sequence}`);
+          renderPresentation(detail, attempt.presentation, attempt.stage);
+        }
+      }
+      renderStructuredPresentation(article, combined, false);
+    } else renderPresentation(article, presentation, mainStage, false);
     const codeResults = [5, 7].flatMap(number => values(cycle.stages?.[number - 1]?.attempts).map(attempt => attempt.primary?.code_changes));
     if (codeResults.length && codeResults.every(result => ["changed", "no-change"].includes(result?.outcome))) {
       const paths = new Set(codeResults.flatMap(result => values(result.files).map(file => file.path)));
@@ -1893,12 +1991,12 @@
     if (matrix) {
       add(article, "p", "cycle-result-fact", `최근 검사: ${matrixOutcomeLabels[matrix.outcome] || "확인 불가"} · ${values(matrix.rows).length}개 검사 묶음`);
       const detail = stage8ReportDetails(matrix);
-      if (detail) renderFacts(article, "facts", [["실제 검사 범위", detail.scope], ["제외·미검증·한계", detail.limitations]]);
+      if (detail) renderFacts(disclosure(article, "검사 범위와 한계"), "facts", [["실제 검사 범위", detail.scope], ["제외·미검증·한계", detail.limitations]]);
     }
     routeAnchor(article, `${stageTitle(mainStage)} 자세히 보기`, `#cycle/${cycle.sequence}/stage/${mainStage}`, "evidence-link", cycle.sequence);
-    add(article, "h3", null, "단계별 작업 내용");
-    renderCycleStageIndex(article, cycle);
-    add(article, "p", "detail-notice", "단계를 선택하면 상황 판단과 지시, 작업 내용, 판정을 순서대로 볼 수 있습니다.");
+    const stages = disclosure(article, "단계별 작업 내용");
+    renderCycleStageIndex(stages, cycle);
+    add(stages, "p", "detail-notice", "단계를 선택하면 상황 판단과 지시, 작업 내용, 판정을 순서대로 볼 수 있습니다.");
     return section;
   }
 

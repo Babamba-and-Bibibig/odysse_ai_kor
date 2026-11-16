@@ -7,6 +7,7 @@ use crate::project_history::{
 };
 
 const NON_SUCCESS_TERMINAL_PREPARED_MAGIC: &[u8; 4] = b"XTP2";
+const PLAN_CHANGE_TERMINAL_PREPARED_MAGIC: &[u8; 4] = b"XTP5";
 const FAILURE_TERMINATED_TERMINAL_PREPARED_MAGIC: &[u8; 4] = b"XTP4";
 const USER_TERMINATED_TERMINAL_PREPARED_MAGIC: &[u8; 4] = b"XTP3";
 
@@ -505,6 +506,11 @@ pub enum TerminalPreparationBasisV1 {
         /// Reason completion was impossible.
         reason: String,
     },
+    /// Stage 3 ended for a corrected plan, without report publication.
+    PlanChangeTerminated {
+        /// Original correction reason.
+        reason: String,
+    },
 }
 
 impl TerminalPreparedV1 {
@@ -593,6 +599,26 @@ impl TerminalPreparedV1 {
         Ok(value)
     }
 
+    /// Records an explicit Stage 3 plan-change terminal basis.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn new_plan_change_terminated(
+        prepared_id: impl Into<String>,
+        logical_cycle_id: impl Into<String>,
+        final_close_anchor: CanonicalAnchorV1,
+        frozen_final_text_sha256: Sha256Digest,
+        reason: impl Into<String>,
+    ) -> Result<Self, ProjectHistoryLifecycleError> {
+        let value = Self {
+            prepared_id: prepared_id.into(),
+            basis: TerminalPreparationBasisV1::PlanChangeTerminated { reason: reason.into() },
+            logical_cycle_id: logical_cycle_id.into(),
+            final_close_anchor,
+            frozen_final_text_sha256,
+        };
+        value.validate()?;
+        Ok(value)
+    }
+
     fn validate(&self) -> Result<(), ProjectHistoryLifecycleError> {
         validate_text("prepared_id", &self.prepared_id)?;
         validate_text("logical_cycle_id", &self.logical_cycle_id)?;
@@ -614,7 +640,8 @@ impl TerminalPreparedV1 {
             TerminalPreparationBasisV1::UserTerminated { authorization } => {
                 validate_text("user_terminated_authorization", authorization)?;
             }
-            TerminalPreparationBasisV1::FailureTerminated { reason } => {
+            TerminalPreparationBasisV1::PlanChangeTerminated { reason }
+            | TerminalPreparationBasisV1::FailureTerminated { reason } => {
                 validate_text("failure_terminated_reason", reason)?;
             }
         }
@@ -640,7 +667,8 @@ impl TerminalPreparedV1 {
             TerminalPreparationBasisV1::Published { publication_id } => Some(publication_id),
             TerminalPreparationBasisV1::NonSuccess { .. }
             | TerminalPreparationBasisV1::UserTerminated { .. }
-            | TerminalPreparationBasisV1::FailureTerminated { .. } => None,
+            | TerminalPreparationBasisV1::FailureTerminated { .. }
+            | TerminalPreparationBasisV1::PlanChangeTerminated { .. } => None,
         }
     }
 
@@ -710,10 +738,33 @@ impl TerminalPreparedV1 {
                 ]));
                 output
             }
+            TerminalPreparationBasisV1::PlanChangeTerminated { reason } => {
+                let mut output = PLAN_CHANGE_TERMINAL_PREPARED_MAGIC.to_vec();
+                output.extend_from_slice(&encode_fields(&[
+                    self.prepared_id.as_bytes(),
+                    self.logical_cycle_id.as_bytes(),
+                    &self.final_close_anchor.encode(),
+                    self.frozen_final_text_sha256.as_bytes(),
+                    reason.as_bytes(),
+                ]));
+                output
+            }
         }
     }
 
     pub(super) fn decode(bytes: &[u8]) -> Result<Self, ProjectHistoryLifecycleError> {
+        if let Some(bytes) = bytes.strip_prefix(PLAN_CHANGE_TERMINAL_PREPARED_MAGIC) {
+            let mut reader = FieldReader::new(bytes);
+            let value = Self::new_plan_change_terminated(
+                decode_text("prepared_id", reader.field(1)?)?,
+                decode_text("logical_cycle_id", reader.field(2)?)?,
+                CanonicalAnchorV1::decode(reader.field(3)?)?,
+                decode_digest(reader.field(4)?)?,
+                decode_text("plan_change_terminated_reason", reader.field(5)?)?,
+            )?;
+            reader.finish()?;
+            return Ok(value);
+        }
         if let Some(bytes) = bytes.strip_prefix(FAILURE_TERMINATED_TERMINAL_PREPARED_MAGIC) {
             let mut reader = FieldReader::new(bytes);
             let value = Self::new_failure_terminated(

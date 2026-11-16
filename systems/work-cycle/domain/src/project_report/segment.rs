@@ -215,6 +215,8 @@ pub enum SegmentBoundaryKindV1 {
     Waiting,
     /// The cycle entered an interruption boundary.
     Interrupted,
+    /// The unapproved Stage 3 plan was closed after an actual user correction.
+    EarlyTermination,
     /// The cutoff retains an exact failed judgment.
     Failed,
     /// The cutoff remains fail-closed at a blocked judgment.

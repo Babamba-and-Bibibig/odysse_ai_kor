@@ -1,6 +1,9 @@
 use std::collections::BTreeSet;
 use std::num::NonZeroU64;
 
+mod structured;
+pub use structured::*;
+
 use crate::project_history::ReportableStageV1;
 
 use super::{
@@ -33,6 +36,8 @@ pub enum DeveloperPresentationTransformationStatus {
 /// Korean sections.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeveloperPresentationV1 {
+    format: &'static str,
+    structured: Option<StructuredPresentationV4>,
     transformation_status: DeveloperPresentationTransformationStatus,
     source_evidence: Vec<ReportEvidence>,
     one_line_summary_ko: Option<String>,
@@ -90,6 +95,8 @@ impl DeveloperPresentationV1 {
         validate_text("remaining_and_next_ko", &remaining_and_next_ko)?;
 
         Ok(Self {
+            format: Self::FORMAT_IDENTIFIER,
+            structured: None,
             transformation_status: DeveloperPresentationTransformationStatus::Available,
             source_evidence,
             one_line_summary_ko: Some(one_line_summary_ko),
@@ -125,6 +132,8 @@ impl DeveloperPresentationV1 {
         validate_text("unavailable_reason", &unavailable_reason)?;
 
         Ok(Self {
+            format: Self::FORMAT_IDENTIFIER,
+            structured: None,
             transformation_status: DeveloperPresentationTransformationStatus::Unavailable,
             source_evidence,
             one_line_summary_ko: None,
@@ -146,7 +155,13 @@ impl DeveloperPresentationV1 {
     /// Returns the fixed versioned format identifier.
     #[must_use]
     pub const fn format_identifier(&self) -> &'static str {
-        Self::FORMAT_IDENTIFIER
+        self.format
+    }
+
+    /// Returns the explicitly versioned lists, absent on historical paragraph presentations.
+    #[must_use]
+    pub fn structured(&self) -> Option<&StructuredPresentationV4> {
+        self.structured.as_ref()
     }
 
     /// Returns whether the Korean transformation is available.
@@ -240,6 +255,8 @@ pub struct Stage9DeveloperPresentationEntryInputV1 {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Stage9DeveloperPresentationContentV1 {
+    Structured(StructuredPresentationV4),
+    StructuredUnavailable(String),
     Available {
         one_line_summary_ko: String,
         work_performed_ko: String,
@@ -288,10 +305,12 @@ impl Stage9DeveloperPresentationEntryInputV1 {
     #[must_use]
     pub fn transformation_status(&self) -> DeveloperPresentationTransformationStatus {
         match &self.content {
-            Stage9DeveloperPresentationContentV1::Available { .. } => {
+            Stage9DeveloperPresentationContentV1::Available { .. }
+            | Stage9DeveloperPresentationContentV1::Structured(_) => {
                 DeveloperPresentationTransformationStatus::Available
             }
-            Stage9DeveloperPresentationContentV1::Unavailable { .. } => {
+            Stage9DeveloperPresentationContentV1::Unavailable { .. }
+            | Stage9DeveloperPresentationContentV1::StructuredUnavailable(_) => {
                 DeveloperPresentationTransformationStatus::Unavailable
             }
         }
@@ -324,6 +343,21 @@ impl Stage9DeveloperPresentationEntryInputV1 {
         }
 
         match self.content {
+            Stage9DeveloperPresentationContentV1::Structured(value) => {
+                value.validate_sources(&self.source_record_ids)?;
+                let mut presentation = DeveloperPresentationV1::unavailable(source_evidence, "structured")?;
+                presentation.format = "xavi.developer-presentation.v4";
+                presentation.transformation_status = DeveloperPresentationTransformationStatus::Available;
+                presentation.one_line_summary_ko = Some(value.summary.clone());
+                presentation.unavailable_reason = None;
+                presentation.structured = Some(value);
+                Ok(presentation)
+            }
+            Stage9DeveloperPresentationContentV1::StructuredUnavailable(reason) => {
+                let mut presentation = DeveloperPresentationV1::unavailable(source_evidence, reason)?;
+                presentation.format = "xavi.developer-presentation.v4";
+                Ok(presentation)
+            }
             Stage9DeveloperPresentationContentV1::Available {
                 one_line_summary_ko,
                 work_performed_ko,
@@ -463,6 +497,8 @@ impl Stage9DeveloperPresentationSequenceV1 {
 /// A reporter return before an outer reader binds its frozen input.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Stage9DeveloperPresentationReturn {
+    /// V4 structured lists; only explicitly declared V8 through V11 accept this body.
+    Structured(Stage9StructuredPresentationSequenceV4),
     /// Historical V1/V2 output with explicit source identities.
     Full(Stage9DeveloperPresentationSequenceV1),
     /// V3 output containing only ordered entry numbers and Korean explanations.
@@ -541,6 +577,9 @@ impl Stage9CompactPresentationSequenceV3 {
         let mut sources = BTreeSet::new();
         let mut entries = Vec::with_capacity(bindings.len());
         for (binding, content) in bindings.into_iter().zip(self.entries) {
+            if let Stage9DeveloperPresentationContentV1::Structured(value) = &content {
+                value.validate_sources(&binding.source_record_ids)?;
+            }
             if !is_stage9_present_value(&binding.logical_cycle_id)
                 || !is_stage9_present_value(&binding.report_input_key)
                 || binding.stage == ReportableStageV1::Stage9

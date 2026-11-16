@@ -168,8 +168,9 @@ impl<'a> ValidationContext<'a> {
         if let Some(value) = key.and_then(|key| self.memo.borrow().matrices.get(&key).cloned()) {
             return Ok(value);
         }
+        let resolved = super::managed::stored_result::resolve(injection, payload, self.records)?;
         let value = Rc::new(
-            injection.decode_stage8_check_matrix_return(payload).map_err(|e| e.to_string())?,
+            injection.decode_stage8_check_matrix_return(&resolved).map_err(|e| e.to_string())?,
         );
         if let Some(key) = key {
             self.memo.borrow_mut().matrices.insert(key, Rc::clone(&value));

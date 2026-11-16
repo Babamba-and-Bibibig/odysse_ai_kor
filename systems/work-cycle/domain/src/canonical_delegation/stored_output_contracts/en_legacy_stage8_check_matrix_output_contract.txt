@@ -1,0 +1,6 @@
+XAVI_STAGE8_CHECK_MATRIX_CONTRACT_V1
+After the required first correlation line, emit these exact LF-delimited records:
+XAVI_STAGE8_CHECK_MATRIX_V1
+CHECK	<unique nonblank check-id>	<PASS|FAIL|UNRUN>
+XAVI_STAGE8_CHECK_MATRIX_END_V1
+Emit one or more CHECK rows. A check-id must have no tab, control character, or leading/trailing whitespace. Emit no prose before the end marker. Optional detailed raw UTF-8 evidence may follow the end marker on the next line unchanged.

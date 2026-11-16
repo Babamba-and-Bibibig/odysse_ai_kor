@@ -14,6 +14,7 @@ use ody_domain::canonical_evidence::{
 
 
 const SCHEMA: &str = "ody.verification-run.v2";
+const RESULT_SCHEMA: &str = "ody.verification-result.v1";
 const REVISION_SCHEMA: &str = "ody.verification-run.v3";
 const LEGACY_SCHEMA: &str = "ody.verification-run.v1";
 
@@ -54,6 +55,10 @@ impl std::error::Error for AppendError {}
 
 /// Reserved identity for the final whole-input observation, including all-adopted attempts.
 pub const RESULT_CHECK: &str = "__ody_result__";
+/// Immutable presentation object, distinct from the execution seal.
+pub const RESULT_OBJECT_CHECK: &str = "__ody_result_object__";
+/// Original presentation text saved before execution sealing.
+pub const RESULT_METADATA_CHECK: &str = "__ody_result_metadata__";
 
 /// An immutable raw-output file, relative to BootstrapRoot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,6 +74,18 @@ pub struct Artifact {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Event {
+    /// Original explanation persisted before the seal; retries cannot replace it.
+    ResultMetadata {
+        /// Original scope supplied by the worker.
+        scope: String,
+        /// Original limitations supplied by the worker.
+        limitations: String,
+    },
+    /// Complete program-generated matrix; publication performs no execution.
+    ResultPublished {
+        /// Exact UTF-8 matrix bytes including original scope and limitations.
+        payload: String,
+    },
     /// Durable claim written before any subprocess creation.
     Reserved {
         /// Actual inputs immediately before reserving execution.
@@ -112,11 +129,13 @@ impl Event {
             Self::Finished { .. } => "finished",
             Self::NotStarted { .. } => "not-started",
             Self::Sealed { .. } => "sealed",
+            Self::ResultPublished { .. } => "result-published",
+            Self::ResultMetadata { .. } => "result-metadata",
         }
     }
     /// Whether no further subprocess may be launched for this claim.
     pub fn terminal(&self) -> bool {
-        matches!(self, Self::Finished { .. } | Self::NotStarted { .. } | Self::Sealed { .. })
+        matches!(self, Self::Finished { .. } | Self::NotStarted { .. } | Self::Sealed { .. } | Self::ResultPublished { .. } | Self::ResultMetadata { .. })
     }
 }
 
@@ -158,6 +177,9 @@ pub fn view(receipt: &Receipt) -> Value {
             json!({"state":"not-started","error":error,"retry_allowed":false})
         }
         Event::Sealed { .. } => json!({"state":"result-sealed","retry_allowed":false}),
+        Event::ResultMetadata { .. } => json!({"state":"result-metadata-saved","retry_allowed":false}),
+        Event::ResultPublished { payload } => json!({"state":"result-published","retry_allowed":false,
+            "byte_length":payload.len(),"sha256":Sha256Digest::of_payload(payload.as_bytes()).to_string()}),
     };
     json!({"run_id":receipt.run_id,"check_id":receipt.check_id,"injection_record_id":receipt.injection_record_id,
         "binding_record_id":receipt.binding_record_id,"record_id":format!("{}:{}",receipt.run_id,receipt.event.suffix()),
@@ -185,7 +207,7 @@ pub fn command(injection: &CompleteDelegatedInjection, records: &[StoredCanonica
 
 fn recorded_command(injection: &CompleteDelegatedInjection, records: &[StoredCanonicalSource], check_id: &str) -> Result<Option<Command>> {
     let context = ValidationContext::new(records);
-    if check_id == RESULT_CHECK || context.plan(injection)?.as_ref()
+    if matches!(check_id, RESULT_CHECK | RESULT_OBJECT_CHECK | RESULT_METADATA_CHECK) || context.plan(injection)?.as_ref()
         .and_then(|w| w.managed.as_ref()).is_none_or(|m| m.definition.version == 1) {
         Ok(None)
     } else {
@@ -204,10 +226,11 @@ pub fn decode(record: &StoredCanonicalSource) -> Result<Receipt> {
     require(is_record(record), "not a verification execution record")?;
     let data: Receipt =
         serde_json::from_slice(record.source().payload()).map_err(|e| e.to_string())?;
-    require(matches!(data.schema.as_str(), SCHEMA | LEGACY_SCHEMA | REVISION_SCHEMA), "unknown verification execution schema")?;
+    require(matches!(data.schema.as_str(), SCHEMA | LEGACY_SCHEMA | REVISION_SCHEMA | RESULT_SCHEMA), "unknown verification execution schema")?;
     let raw: Value = serde_json::from_slice(record.source().payload()).map_err(|e| e.to_string())?;
-    require(if data.schema == REVISION_SCHEMA { data.definition_revision.is_some() }
-        else { raw.get("definition_revision").is_none() }, "execution version and revision differ")?;
+    require(if data.schema == RESULT_SCHEMA { matches!(data.event, Event::ResultPublished { .. } | Event::ResultMetadata { .. }) }
+        else if data.schema == REVISION_SCHEMA { data.definition_revision.is_some() && !matches!(data.event, Event::ResultPublished { .. } | Event::ResultMetadata { .. }) }
+        else { raw.get("definition_revision").is_none() && !matches!(data.event, Event::ResultPublished { .. } | Event::ResultMetadata { .. }) }, "execution version and revision differ")?;
     Ok(data)
 }
 
@@ -304,6 +327,24 @@ fn validate_record_with_binding<'a>(
     )?;
     let previous = context.status(&data.run_id)?;
     match &data.event {
+        Event::ResultMetadata { scope, limitations } => {
+            require(data.check_id == RESULT_METADATA_CHECK && previous.is_none()
+                && !scope.trim().is_empty() && !limitations.trim().is_empty(), "invalid result explanation")?;
+            require(context.status(&run_id(&injection, RESULT_CHECK))?.is_none(), "cannot invent original explanation after sealing")?;
+            require(current_binding(&data.injection_record_id)?.source().record_id() == data.binding_record_id,
+                "result explanation actor is not current")?;
+        }
+        Event::ResultPublished { payload } => {
+            require(data.check_id == RESULT_OBJECT_CHECK && previous.is_none(), "invalid result object identity")?;
+            let sealed = context.status(&run_id(&injection, RESULT_CHECK))?.ok_or("result has no execution seal")?;
+            require(sealed.binding_record_id == data.binding_record_id, "result owner differs from original seal")?;
+            // Validate only the original canonical prefix, never current product files.
+            let matrix=super::super::validate_return_with_records(&injection, payload.as_bytes(), prior)?;
+            let detail:Value=serde_json::from_slice(matrix.detailed_raw_evidence()).map_err(|e|e.to_string())?;
+            let (scope,limitations)=super::stored_result::explanations(&injection,prior)?;
+            require(detail["scope"] == scope && detail["limitations"] == limitations,
+                "published result replaced the original pre-seal explanation")?;
+        }
         Event::Sealed { after } => {
             if data.schema != LEGACY_SCHEMA {
                 super::input_review::require_reviewed(&injection, prior)?;
@@ -320,13 +361,7 @@ fn validate_record_with_binding<'a>(
                 "final snapshot actor is not current",
             )?;
             matches_snapshot_in_context(&injection, after, context)?;
-            for check in &work.checks {
-                require(
-                    context.unresolved(&check.id)?.is_none(),
-                    "cannot seal unresolved execution",
-                )?;
-            }
-            prerequisites::allow_seal(&work, &injection, context)?;
+            require_completed_selection(&work, &injection, context)?;
         }
         Event::Reserved { before } => {
             require(
@@ -410,6 +445,19 @@ fn validate_record_with_binding<'a>(
     Ok(())
 }
 
+/// Pure sealing conditions shared with new result explanations. Historical
+/// metadata replay deliberately retains its original validation contract.
+fn require_completed_selection(
+    work: &super::super::Work,
+    injection: &CompleteDelegatedInjection,
+    context: &ValidationContext<'_>,
+) -> Result<()> {
+    for check in &work.checks {
+        require(context.unresolved(&check.id)?.is_none(), "cannot seal unresolved execution")?;
+    }
+    prerequisites::allow_seal(work, injection, context)
+}
+
 /// Appends one observation. Only a newly appended Reserved receipt can authorize spawn.
 pub fn append(
     service: &CanonicalEvidenceService,
@@ -472,7 +520,7 @@ fn append_once(
         context.instruction(owner).map_err(|e| e.to_string())?;
     let definition_revision = revision::reference(&injection, records)?;
     let data = Receipt {
-        schema: if definition_revision.is_some() { REVISION_SCHEMA } else { SCHEMA }.into(),
+        schema: if matches!(event, Event::ResultPublished { .. } | Event::ResultMetadata { .. }) { RESULT_SCHEMA } else if definition_revision.is_some() { REVISION_SCHEMA } else { SCHEMA }.into(),
         run_id: run_id(&injection, check_id),
         injection_record_id: owner.source().record_id().into(),
         binding_record_id: binding.source().record_id().into(),
@@ -494,6 +542,13 @@ fn append_once(
             "execution observation conflicts with an immutable receipt",
         )?;
         return Ok(false);
+    }
+    if matches!(data.event, Event::ResultMetadata { .. }) {
+        require(CycleStateFingerprint::of(state) == injection.state_fingerprint(),
+            "result explanation attempt is not current")?;
+        super::input_review::require_reviewed(&injection, records)?;
+        let work = context.plan(&injection)?.ok_or("verification plan is absent")?;
+        require_completed_selection(&work, &injection, &context)?;
     }
     let source = CanonicalSourceEnvelope::new(
         CanonicalSourceInput {
@@ -570,7 +625,7 @@ fn validate_matrix_in_context(
         let prefix = ValidationContext::new(&records[..position]);
         prerequisites::allow_seal(&work,injection,&prefix)?;
         require(!records[position+1..].iter().filter(|r| is_record(r)).any(|r|
-            context.receipt(r).is_ok_and(|receipt| receipt.run_id == run_id(injection,&receipt.check_id))),
+            context.receipt(r).is_ok_and(|receipt| receipt.check_id != RESULT_OBJECT_CHECK && receipt.run_id == run_id(injection,&receipt.check_id))),
             "verification receipts appeared after final sealing")?;
     }
     let detail: Value =

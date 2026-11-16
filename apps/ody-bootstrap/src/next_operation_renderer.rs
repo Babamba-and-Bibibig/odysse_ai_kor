@@ -354,6 +354,7 @@ const fn completion_metadata(operation: Option<NextOperation>) -> &'static str {
         | Some(NextOperation::AppendOrchestraPlan)
         | Some(NextOperation::ReviewStageTransition)
         | Some(NextOperation::ReviewPartialReport)
+        | Some(NextOperation::TerminatePlanChange)
         | Some(NextOperation::RuntimeRecovery)
         | Some(NextOperation::SubmitJudgment)
         | Some(NextOperation::SubmitPlanDecision)
@@ -515,7 +516,7 @@ pub(crate) const fn is_mutating_operation(operation: NextOperation) -> bool {
         operation,
         NextOperation::AppendOrchestraPlan
             | NextOperation::ReviewStageTransition
-            | NextOperation::ReviewPartialReport
+            | NextOperation::ReviewPartialReport | NextOperation::TerminatePlanChange
             | NextOperation::RuntimeRecovery
             | NextOperation::SubmitJudgment
             | NextOperation::SubmitPlanDecision
@@ -581,9 +582,9 @@ fn append_operation_inputs(
 ) {
     match operation {
         NextOperation::RecordDelegationOmission => {}
-        NextOperation::RuntimeRecovery | NextOperation::ReviewStageTransition | NextOperation::ReviewPartialReport => {
+        NextOperation::RuntimeRecovery | NextOperation::ReviewStageTransition | NextOperation::ReviewPartialReport | NextOperation::TerminatePlanChange => {
             unresolved_options(command, contract, &[("--record-id", "record_id")]);
-            if matches!(operation, NextOperation::ReviewStageTransition | NextOperation::ReviewPartialReport) {
+            if matches!(operation, NextOperation::ReviewStageTransition | NextOperation::ReviewPartialReport | NextOperation::TerminatePlanChange) {
                 command.literal("--input-json");
                 command.literal("stdin");
             }
@@ -781,6 +782,7 @@ const fn operation_subcommand(operation: NextOperation) -> &'static str {
     match operation {
         NextOperation::ReviewStageTransition => "transition",
         NextOperation::ReviewPartialReport => "partial-report",
+        NextOperation::TerminatePlanChange => "early-terminate",
         NextOperation::AppendOrchestraPlan => "plan",
         NextOperation::SubmitJudgment => "judge",
         NextOperation::ResumeClarification => "clarify",

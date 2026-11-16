@@ -37,6 +37,7 @@ enum TerminalPreparedInputBasisV1 {
     FailureTerminated {
         reason: String,
     },
+    PlanChangeTerminated { reason: String },
 }
 
 impl TerminalPreparedInputV1 {
@@ -134,6 +135,28 @@ impl TerminalPreparedInputV1 {
             final_close_anchor,
             frozen_final_text: frozen_final_text.into(),
             basis: TerminalPreparedInputBasisV1::FailureTerminated { reason: reason.into() },
+        }
+    }
+
+    /// Records an explicit Stage 3 plan-change terminal basis.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_plan_change_terminated(
+        captured_at: impl Into<String>,
+        runtime_session_id: impl Into<String>,
+        runtime_turn_id: impl Into<String>,
+        prepared_id: impl Into<String>,
+        final_close_anchor: CanonicalAnchorV1,
+        frozen_final_text: impl Into<String>,
+        reason: impl Into<String>,
+    ) -> Self {
+        Self {
+            captured_at: captured_at.into(),
+            runtime_session_id: runtime_session_id.into(),
+            runtime_turn_id: runtime_turn_id.into(),
+            prepared_id: prepared_id.into(),
+            final_close_anchor,
+            frozen_final_text: frozen_final_text.into(),
+            basis: TerminalPreparedInputBasisV1::PlanChangeTerminated { reason: reason.into() },
         }
     }
 }
@@ -324,6 +347,16 @@ fn build_prepared(
             ),
         TerminalPreparedInputBasisV1::FailureTerminated { reason } => lifecycle
             .prepare_failure_terminated_terminal(
+                captured_at,
+                &input.runtime_session_id,
+                &input.runtime_turn_id,
+                &input.prepared_id,
+                input.final_close_anchor.clone(),
+                &input.frozen_final_text,
+                reason,
+            ),
+        TerminalPreparedInputBasisV1::PlanChangeTerminated { reason } => lifecycle
+            .prepare_plan_change_terminated_terminal(
                 captured_at,
                 &input.runtime_session_id,
                 &input.runtime_turn_id,

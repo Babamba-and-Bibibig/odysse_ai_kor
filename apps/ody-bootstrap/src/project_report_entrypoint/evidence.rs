@@ -146,7 +146,9 @@ fn verification_artifacts(
             cycle,
             injection.attempt().sequence().get(),
         )?;
-        let matrix = injection.decode_stage8_check_matrix_return(returned)?;
+        let records = store.read_cycle(cycle)?;
+        let matrix = ody_application::services::selective_verification::validate_return_with_records(
+            &injection, returned, &records)?;
         let details = serde_json::from_slice::<Value>(matrix.detailed_raw_evidence()).ok();
         Ok((paths, details))
     })();

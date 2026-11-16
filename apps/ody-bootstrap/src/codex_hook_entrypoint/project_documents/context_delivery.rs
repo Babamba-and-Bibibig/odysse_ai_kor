@@ -27,10 +27,10 @@ pub(super) fn ender_delivery(
             .then_some(row.row_id)
         });
     let mut value = json!({"phase":"project_ender_output_prepared", "cycle":root.cycle_id,
-        "session":pending["session"], "head":pending["head"], "ender_sha256":digest(ender.as_bytes()),
+        "session":pending["session"], "ender_sha256":digest(ender.as_bytes()),
         "compact_row":compact});
     value["id"] =
-        json!(format!("project-ender-output-v1-{}", digest(value.to_string().as_bytes())));
+        json!(format!("project-ender-output-v2-{}", digest(value.to_string().as_bytes())));
     record_event(root, value["id"].as_str().unwrap(), value.clone())?;
     Ok(value)
 }

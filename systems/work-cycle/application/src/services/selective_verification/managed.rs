@@ -6,6 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// State-neutral, immutable per-check execution facts in the existing canonical stream.
 pub mod execution;
+/// Immutable result references and pure paged reads.
+pub mod stored_result;
 /// Read-only provenance of completed verification outputs.
 pub mod evidence;
 /// Explicit root judgments about inputs received during the current assignment.

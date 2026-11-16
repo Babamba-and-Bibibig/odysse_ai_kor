@@ -26,6 +26,20 @@ pub(super) fn permission(
         return Ok(CodexHookResponse::Continue);
     }
     let association = manager.resolve_installed_association(installation)?;
+    if let Some(arguments) = super::verification_reads::exact(input, root.as_path())
+        && arguments.get(2).map(String::as_str) == Some("read-result") {
+        let options = CliOptions::parse(&arguments[3..])?;
+        let cycle = options.required_non_blank("cycle-id")?;
+        if !cycle.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) {
+            return Ok(CodexHookResponse::DenyPermission { message: "invalid result cycle identity".into() });
+        }
+        let snapshot = reads.snapshot(&root.as_path().join(".xavi/cycles").join(cycle).join("canonical.sqlite3"), cycle)?;
+        return Ok(if super::verification_reads::allowed(input, &snapshot, root.as_path())? {
+            CodexHookResponse::Continue
+        } else {
+            CodexHookResponse::DenyPermission { message: "stored result reader differs from its original cycle authority".into() }
+        });
+    }
     let cycles: Vec<&str> = match &association {
         ProjectHookAssociation::Bound(cycle) | ProjectHookAssociation::Pending(cycle) => vec![cycle],
         ProjectHookAssociation::TerminalPending { active_cycle_id, pending_cycle_id } => vec![active_cycle_id, pending_cycle_id],

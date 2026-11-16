@@ -580,6 +580,10 @@ impl ActivityTrace {
         if manager.cached_command_is_exactly_disabled(installation)? {
             return Ok(None);
         }
+        if let Some((cycle, request)) = delegation_control::end_interrupt_origin(&manager, installation, input)? {
+            return Self::end_interrupt_trace(&manager, installation, bootstrap_root.as_path(),
+                input, reads, &cycle, &request);
+        }
         if input.is_post_tool_use() || input.subagent_stop().is_some() || input.stop().is_some() {
             let mut archived = None;
             for exit in manager.operational_exits(installation)? {
@@ -666,6 +670,61 @@ impl ActivityTrace {
 
     fn record(&self, event: RawEvidenceInput) -> EntryResult<RawEvidenceAppend> {
         record_activity(&self.path, event)
+    }
+
+    fn end_interrupt_trace(
+        manager: &ProjectCodexHookManager,
+        installation: &str,
+        bootstrap: &Path,
+        input: &CodexHookInput,
+        reads: &mut HookReadPhase,
+        cycle: &str,
+        request: &ody_project_system::project_codex_hooks::UserCycleStopRequestV1,
+    ) -> EntryResult<Option<Self>> {
+        let database = bootstrap.join(".xavi/cycles").join(cycle).join("canonical.sqlite3");
+        let snapshot = reads.snapshot(&database, cycle)?;
+        let path = bootstrap.join(".xavi/development_trace.sqlite3");
+        if input.is_pre_tool_use() {
+            if manager.resolve_installed_association(installation)? != ProjectHookAssociation::Unbound
+                || !delegation_control::end_interrupt_authorized(&snapshot, input, request)?
+            { return Ok(None); }
+        } else if input.is_post_tool_use() {
+            // A late response consumes the exact earlier authorization, not today's
+            // worker state or the association of a newer cycle.
+            use ody_application::services::raw_evidence_read_service::RawEvidenceReadService;
+            use ody_evidence_db::development_trace::sqlite_raw_evidence_reader::SqliteRawEvidenceReader;
+            if !path.try_exists()? { return Ok(None); }
+            let reader = RawEvidenceReadService::new(SqliteRawEvidenceReader::open_read_only(&path)?);
+            let tool = input.tool_activity().ok_or("중단 요청의 Post에 도구가 없습니다")?;
+            let mut matched = false;
+            for row in reader.list_cycle_kind(cycle, "PreToolUse")? {
+                let pre = CodexHookInput::read_stored(row.body.as_bytes())?;
+                let Some(prior) = pre.tool_activity() else { continue };
+                if pre.observed_runtime_agent_id().is_some()
+                    || pre.runtime_session_id() != input.runtime_session_id()
+                    || pre.runtime_turn_id() != input.runtime_turn_id()
+                    || prior.call_id != tool.call_id || prior.tool_name != tool.tool_name
+                    || prior.input != tool.input
+                { continue; }
+                let Some(decision) = reader.show_cycle_event(cycle, &format!("{}-decision", row.event_id))? else { continue };
+                let body: Value = serde_json::from_str(&decision.body)?;
+                let meta: Value = serde_json::from_str(&decision.metadata_json_raw)?;
+                if body["decision"] == "allow_end_interrupt" && meta["operationally_ended"] == true {
+                    if matched { return Err("중단 요청의 Post가 여러 원래 호출에 일치합니다".into()); }
+                    matched = true;
+                }
+            }
+            if !matched { return Ok(None); }
+        } else { return Ok(None); }
+        let authority = ControlBoundaryService::recovery_authority_from_snapshot(snapshot.records())?;
+        let actor = snapshot.records().iter().enumerate().rev().find_map(|(index, row)|
+            (row.source().runtime().runtime_session_ref().value() == Some(request.session_id.as_str())
+                && stored_source_is_root_control_turn(snapshot.records(), index)).then_some(row.source()))
+            .ok_or("원래 End의 루트 원본 근거를 사용할 수 없습니다")?.clone();
+        Ok(Some(Self { path, database, cycle: cycle.to_owned(), actor,
+            role: CanonicalRole::Orchestra, scope_only: true, operationally_ended: true,
+            root_logical_id: authority.root_logical_agent_id().to_owned(),
+            admission_prompt: None, report_started_at: None }))
     }
 
     pub(super) fn accepted_user_prompt_replay(&self, input: &CodexHookInput) -> bool {
@@ -820,6 +879,10 @@ impl ActivityTrace {
     ) -> EntryResult<Option<RawEvidenceAppend>> {
         let (decision, reason, updated_input) = match response.control_response() {
             CodexHookResponse::DenyPreTool { reason } => ("deny", reason.as_str(), None),
+            CodexHookResponse::Continue if self.operationally_ended && self.scope_only
+                && input.is_pre_tool_use() && input.tool_activity().is_some_and(|tool|
+                    tool.kind == ody_project_system::codex_hook::activity::ToolActivityKind::InterruptAgent) =>
+                ("allow_end_interrupt", "정확히 일치하는 원래 End 수신 주체가 중단을 요청할 수 있습니다. 완료 여부는 아직 확인되지 않았습니다", None),
             CodexHookResponse::AllowPreToolWithUpdatedInput { updated_input }
                 if input.tool_activity().is_some_and(|tool|
                     tool.delegated_wait_outcome() == Some(ody_project_system::codex_hook::activity::DelegatedWaitOutcome::Pending)) =>
@@ -829,7 +892,8 @@ impl ActivityTrace {
         let Some(mut event) = self.tool_event(input, reads)? else { return Ok(None) };
         event.event_id.push_str("-decision");
         event.kind = "XaviPreToolDecision".to_owned();
-        event.summary = if updated_input.is_some() { "Ody 위임 대기 입력 변경 제안" } else { "Ody 실행 전 거부" }.to_owned();
+        event.summary = if decision == "allow_end_interrupt" { "Ody 원래 담당 중단 요청 허용" }
+            else if updated_input.is_some() { "Ody 위임 대기 입력 변경 제안" } else { "Ody 실행 전 거부" }.to_owned();
         event.body = if let Some(updated_input) = updated_input {
             json!({"decision":decision, "reason":reason, "updated_input":updated_input,
                 "requested_input":input.tool_activity().map(|tool| tool.input), "execution_confirmed":false}).to_string()

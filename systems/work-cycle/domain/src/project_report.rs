@@ -49,6 +49,9 @@ pub use presentation::{
     Stage9DeveloperPresentationEntryInputV1, Stage9DeveloperPresentationSequenceV1,
     Stage9CompactPresentationSequenceV3, Stage9DeveloperPresentationReturn,
     Stage9PresentationBindingV3,
+    StructuredPresentationV4, Stage9StructuredPresentationSequenceV4,
+    PresentationWorkItem, PresentationIssue, PresentationVerificationItem,
+    PresentationRemainingItem, PresentationUserReviewItem,
     StageTimelineV2,
 };
 pub use provenance::{ReportInputIdentity, SegmentEntrance, SegmentExit, SequenceEvidence};
@@ -224,6 +227,8 @@ impl ReportEvidence {
 /// Stable factual state shown for one formal work cycle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CycleReportStatus {
+    /// Stage 3 ended for a changed plan before product execution.
+    EarlyTermination,
     /// Canonical close completed without a report disclosure classification.
     Complete,
     /// Canonical close completed while retaining one or more visible disclosures.
@@ -870,6 +875,11 @@ impl CycleReportSummary {
                 return Err(ProjectReportValidationError::CompleteCycleMissingFinalClose);
             }
             CycleReportStatus::Failed => {}
+            CycleReportStatus::EarlyTermination => {
+                if !final_close_observed || stage_ten_observed || input.stage9_artifact_manifest_hash.is_some() {
+                    return Err(ProjectReportValidationError::CompleteCycleMissingFinalClose);
+                }
+            }
             CycleReportStatus::Interrupted
             | CycleReportStatus::Blocked
             | CycleReportStatus::Incomplete => {}
@@ -893,6 +903,15 @@ impl CycleReportSummary {
             stages: input.stages,
             disclosures: input.disclosures,
         })
+    }
+
+    /// Projects an independently verified terminal-control fact without inventing
+    /// a canonical FinalClose, Stage 10, or a product failure.
+    pub fn with_terminal_control(mut self, user_requested: bool, detail: String)
+        -> Result<Self, ProjectReportValidationError> {
+        self.status = if user_requested { CycleReportStatus::Interrupted } else { CycleReportStatus::Failed };
+        self.disclosures.push(EvidenceDisclosure::new(EvidenceDisclosureKind::Other, detail, vec![])?);
+        Ok(self)
     }
 
     /// Attaches the Stage 1–8 result projected from this cycle's validated canonical snapshot.

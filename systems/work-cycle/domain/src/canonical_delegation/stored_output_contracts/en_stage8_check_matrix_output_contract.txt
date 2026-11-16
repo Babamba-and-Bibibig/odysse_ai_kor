@@ -1,0 +1,9 @@
+XAVI_STAGE8_CHECK_MATRIX_CONTRACT_V2
+After the required first correlation line, emit these exact LF-delimited records:
+XAVI_STAGE8_CHECK_MATRIX_V1
+CHECK	<unique nonblank check-id>	<PASS|FAIL|UNRUN>
+XAVI_STAGE8_CHECK_MATRIX_END_V1
+Emit one or more CHECK rows, preserving the instructed check identities. A check-id must have no tab, control character, or leading/trailing whitespace. Emit no prose before the end marker.
+On the next line emit one JSON object, without Markdown fences:
+{"schema":"xavi.stage8-report-evidence.v1","scope":"actual coverage, targets and counts with distinct denominators","limitations":"excluded, unrun and unverified scope","checks":[{"id":"exact matrix check-id","name":"task-specific check name from the plan","method":"actual method and target, or why it did not run","actual_result":"observed result and comparison with the expected result"}],"artifacts":[{"path":"exact declared BootstrapRoot-relative evidence file path","sha256":"SHA-256 of the retained file bytes"}]}
+Include exactly one checks entry per matrix row. The matrix alone owns PASS/FAIL/UNRUN. Record only observed facts and explain missing information; do not infer whole-product coverage from check counts. Bind each actually retained declared evidence file to its own path and digest, computed together by the tool. Artifacts may be empty when no evidence files were produced. Preserve original command/output bytes in those files; do not copy entire logs into the return.

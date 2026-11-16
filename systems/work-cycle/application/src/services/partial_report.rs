@@ -346,6 +346,7 @@ pub(crate) fn validate_record_from_prefix(
 }
 /// Verifies semantic input before protected execution begins.
 pub fn preflight(rows: &[StoredCanonicalSource], state: CycleState, bytes: &[u8]) -> Result<()> {
+    require(!super::stage3_early_termination::requires_early_termination(rows), "Stage3 correction requires early-terminate")?;
     let request = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
     build(rows, state, request, view(rows, state)?.as_ref()).map(|_| ())
 }
@@ -358,6 +359,7 @@ pub fn append(
     bytes: &[u8],
     at: &str,
 ) -> Result<()> {
+    require(!super::stage3_early_termination::requires_early_termination(rows), "Stage3 correction requires early-terminate")?;
     let request = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
     let current = view(rows, state)?;
     let data = build(rows, state, request, current.as_ref())?;
@@ -485,7 +487,7 @@ pub(crate) fn validate_injection(
                 && entry.source().record_id() == report_entry_record_id
                 && injection.attempt().stage() == CanonicalStage::ReportClose
                 && injection.target_role() == CanonicalRole::CycleReport
-                && injection.stage9_reporter_contract_version()
+                && injection.stage9_reporter_contract_version().map(|v| v.evidence_version())
                     == Some(Stage9ReporterContractVersion::V7),
             "report-only instruction differs from its dedicated entry/version",
         )?;

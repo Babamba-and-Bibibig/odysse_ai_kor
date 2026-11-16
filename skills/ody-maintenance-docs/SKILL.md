@@ -1,6 +1,6 @@
 ---
 name: ody-maintenance-docs
-description: Organize and prioritize Ody maintenance cases into one-case-per-session repair units, distinguish code fixes from skill or instruction improvements, and maintain case records, archival and references. Routine startup and closeout remain in starter.md and ender.md; excludes product documentation and job-cycle operations.
+description: Maintain Ody documents, cases and references; check public/development-only boundaries and links when editing documentation, and organize case repair order and archival. Routine startup and closeout remain in starter.md and ender.md; excludes product documentation and job-cycle operations.
 ---
 
 # Ody 유지보수 문서 시스템 관리
@@ -12,6 +12,8 @@ Ody 자체의 유지보수 문서를 정리한다. 프로젝트별 제품 문서
 문서의 역할·소유·필수 시작 절차는 [starter.md](../../starter.md#8-문서-역할과-읽기), 역할 재확인·갱신·검증·인계의 필수 마감 절차는 [ender.md](../../ender.md)가 직접 소유한다. 시작·마감은 이 스킬이 선택되는지와 관계없이 해당 문서대로 수행한다. 이 스킬에 그 절차의 다른 원본을 만들지 않는다.
 
 Case 등록·묶음·우선순위를 정할 때는 [Case의 수정 단위와 순서](references/document-system.md#case-repair-units)를, 조사 기록·자동 이관·개별 계획 통합에는 [작업 중 기록과 이관](references/document-system.md#작업-중-기록과-이관)을, 참조 정비에는 [문서 확인](references/document-system.md#문서-확인)을 읽는다. 시작·마감 중에도 해당 상세 작업이 있으면 적용한다.
+
+**문서 내용을 갱신하거나 링크·앵커를 추가할 때는 [공개 범위와 링크 검증](references/document-system.md#document-audience-and-links)을 적용한다.** 원본에 대상 파일이 있다는 사실만으로 공개본의 링크가 유효하다고 판단하지 않는다. 공통 요구 본문과 개발판 전용 Case 근거를 구분하고, 기존 분류·공식 동기화 검증·완료 영수증을 확인한다. 동기화 실패 시 원인을 고친 뒤 검증하며 같은 입력을 반복 제출하지 않는다.
 
 `project/` 아래 문서는 대상이 아니다. 문서 정리 지시를 코드 수정·빌드·설치·원격 게시 권한으로 확대하지 않는다. 사용자 지시로 이미 허용된 문서 갱신·이관은 파일별 재승인을 요구하지 않는다.
 

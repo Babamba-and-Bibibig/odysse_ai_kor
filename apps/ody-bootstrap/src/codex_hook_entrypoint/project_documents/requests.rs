@@ -19,15 +19,14 @@ fn prompt_chain(root: &RootContext<'_>, pending: &Value) -> EntryResult<Vec<Code
             read_event(root, previous)?.ok_or("이전 마감 요청 영수증이 사라졌습니다")?;
     }
     let mut raw_prompts = Vec::new();
+    let mut identities = BTreeSet::new();
     for current in chain.into_iter().rev() {
         for field in ["trigger", "continuation_prompt"] {
             if let Some(raw) = current[field].as_str() {
                 let input = CodexHookInput::parse(raw.as_bytes())?;
                 if input.user_prompt().is_some()
                     && input.observed_runtime_agent_id().is_none()
-                    && !raw_prompts
-                        .iter()
-                        .any(|previous: &CodexHookInput| previous.raw() == input.raw())
+                    && identities.insert(digest(input.raw()))
                 {
                     raw_prompts.push(input);
                 }
@@ -66,6 +65,10 @@ pub(super) fn review_context(
     include_body: bool,
 ) -> EntryResult<String> {
     let mut sources = sources(root, pending)?;
+    let basis = review_basis::previous(root, pending)?;
+    if let Some(reviewed) = basis.as_ref().and_then(|b| b["review"]["requests"].as_array()) {
+        sources.retain(|source| !reviewed.iter().any(|item| item["source_id"] == source["source_id"]));
+    }
     if sources.is_empty() {
         return Ok(REQUEST_RECONCILIATION_GUIDANCE.to_owned());
     }
@@ -119,11 +122,15 @@ pub(super) fn validate_review(
     review: &Value,
 ) -> EntryResult<()> {
     let sources = sources(root, pending)?;
+    validate_sources(&sources, review)
+}
+
+pub(super) fn validate_sources(sources: &[Value], review: &Value) -> EntryResult<()> {
     if sources.is_empty() && review.get("requests").is_none() {
         return Ok(());
     }
     let requests =
-        review["requests"].as_array().ok_or("requests에서 마감 중 받은 실제 입력을 각각 검토하세요")?;
+        review["requests"].as_array().ok_or("requests에서 실제 마감 입력을 각각 검토하세요")?;
     let mut seen = BTreeSet::new();
     for request in requests {
         let id = request["source_id"].as_str().ok_or("마감 요청의 source_id가 없습니다")?;
@@ -133,12 +140,12 @@ pub(super) fn validate_review(
             || request["reason"].as_str().is_none_or(|reason| reason.trim().is_empty())
         {
             return Err(
-                "마감 요청 검토에 알 수 없거나 반복된 출처 또는 유효하지 않은 판단이 있습니다".into(),
+                "마감 요청 검토에 알 수 없거나 중복된 원본 또는 올바르지 않은 판정이 있습니다".into(),
             );
         }
     }
     if seen.len() != sources.len() {
-        return Err("완료 전에 마감 중 받은 모든 실제 입력을 검토하세요".into());
+        return Err("완료 전에 실제 마감 입력을 모두 검토하세요".into());
     }
     Ok(())
 }
@@ -164,8 +171,9 @@ pub(super) fn after_release(
         return Ok(response);
     }
     let files = documents(root)?;
-    let completion_id = completion_id(pending["id"].as_str().ok_or("마감 ID가 없습니다")?, &files);
-    let Some(completion) = read_event(root, &completion_id)? else { return Ok(response) };
+    let Some(completion) = review_basis::previous(root, &pending)? else { return Ok(response) };
+    if completion["documents"] != files { return Ok(response) }
+    let completion_id = completion["receipt"].as_str().ok_or("완료 참조가 없습니다")?;
     let Some(review) = completion["review"]["requests"].as_array() else { return Ok(response) };
     validate_review(root, &pending, &completion["review"])?;
     let selected = sources(root, &pending)?

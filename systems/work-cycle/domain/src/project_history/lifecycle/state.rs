@@ -5,7 +5,7 @@ use super::publication_identity::{derive_stage9_publication_id_v1, stage9_input_
 use super::publication_validation::validate_live_publication_inputs;
 use super::{
     CanonicalAnchorV1, ContinuationDetectionModeV1, CycleContinuationProjectionV1,
-    LifecycleEventKindV1, LifecycleEventV1, OrdinaryLifecycleObservationV1,
+    IndependentTerminationV1, LifecycleEventKindV1, LifecycleEventV1, OrdinaryLifecycleObservationV1,
     ProjectHistoryLifecycleError, SegmentPauseV1, Stage9ArtifactSetV1, Stage9PublicationInputV1,
     Stage9SnapshotV1, StageAttemptV1, TerminalBoundV1, TerminalPreparationBasisV1,
     TerminalPreparedV1, VERSION,
@@ -41,6 +41,8 @@ pub enum LifecyclePhaseV1 {
     TerminalPrepared,
     /// Exact automatic Stop evidence released the cycle association.
     TerminalBound,
+    /// A verified independent stop revoked execution, without FinalClose or actual Stop binding.
+    IndependentlyTerminated,
 }
 
 impl LifecyclePhaseV1 {
@@ -51,6 +53,7 @@ impl LifecyclePhaseV1 {
             Self::Published => 3,
             Self::TerminalPrepared => 4,
             Self::TerminalBound => 5,
+            Self::IndependentlyTerminated => 6,
         }
     }
 }
@@ -226,6 +229,24 @@ impl ProjectHistoryLifecycleV1 {
         (self.phase == LifecyclePhaseV1::TerminalBound)
             .then(|| self.terminal_bounds.last())
             .flatten()
+    }
+
+    /// Observes the adapter-authenticated independent exit of this exact predecessor.
+    /// The observation's caller/time are not substituted for the original End or Stop.
+    ///
+    /// # Errors
+    /// Rejects another cycle, an invalid cutoff, or an already finalized predecessor.
+    pub fn observe_independent_termination(
+        &self,
+        captured_at: &str,
+        runtime_session_id: &str,
+        runtime_turn_id: &str,
+        termination: IndependentTerminationV1,
+    ) -> Result<LifecycleEventV1, ProjectHistoryLifecycleError> {
+        self.build_event(captured_at, runtime_session_id, runtime_turn_id,
+            MutationV1::IndependentTermination {
+                segment_id: self.current_segment()?.segment_id().to_owned(), termination,
+            })
     }
 
     /// Creates the exact next event for one unseen top-level formal session.
@@ -578,6 +599,35 @@ impl ProjectHistoryLifecycleV1 {
         )
     }
 
+    /// Records an explicit Stage 3 plan-change terminal basis.
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_plan_change_terminated_terminal(
+        &self,
+        captured_at: &str,
+        runtime_session_id: &str,
+        runtime_turn_id: &str,
+        prepared_id: &str,
+        final_close_anchor: CanonicalAnchorV1,
+        frozen_final_text: &str,
+        reason: &str,
+    ) -> Result<LifecycleEventV1, ProjectHistoryLifecycleError> {
+        validate_text("frozen_final_text", frozen_final_text)?;
+        let segment = self.current_segment()?;
+        let prepared = TerminalPreparedV1::new_plan_change_terminated(
+            prepared_id,
+            segment.logical_cycle_id(),
+            final_close_anchor,
+            Sha256Digest::of_payload(frozen_final_text.as_bytes()),
+            reason,
+        )?;
+        self.build_event(
+            captured_at,
+            runtime_session_id,
+            runtime_turn_id,
+            MutationV1::Prepare { segment_id: segment.segment_id().to_owned(), prepared },
+        )
+    }
+
     /// Creates structural terminal binding from the durable terminal preparation.
     ///
     /// # Errors
@@ -809,7 +859,10 @@ impl ProjectHistoryLifecycleV1 {
         self.state.segments().last().ok_or(ProjectHistoryLifecycleError::IllegalTransition)
     }
 
-    fn pending_formal_session(&self) -> Option<(&str, &str)> {
+    /// A session observation whose work boundary has not yet been committed.
+    /// Independent termination ends that old pending boundary without deleting its observation.
+    #[must_use]
+    pub fn pending_formal_session(&self) -> Option<(&str, &str)> {
         let event = self.events.last()?;
         let MutationV1::ObserveSession { runtime_session_id, project_session_sequence } =
             event.mutation()
@@ -867,8 +920,12 @@ impl ProjectHistoryLifecycleV1 {
             .map(|(session_id, turn_id)| (session_id.to_owned(), turn_id.to_owned()))
         {
             let consumes_pending = match mutation {
+                MutationV1::IndependentTermination { .. } => true,
+                MutationV1::ObserveSession { .. }
+                    if self.phase == LifecyclePhaseV1::IndependentlyTerminated => true,
                 MutationV1::OpenCycle { .. } => {
-                    runtime_session_id == pending_session_id && runtime_turn_id == pending_turn_id
+                    self.phase == LifecyclePhaseV1::IndependentlyTerminated
+                        || (runtime_session_id == pending_session_id && runtime_turn_id == pending_turn_id)
                 }
                 MutationV1::Continue(continuation) => {
                     continuation.destination_session_id() == pending_session_id
@@ -883,6 +940,38 @@ impl ProjectHistoryLifecycleV1 {
             }
         }
         match mutation {
+            MutationV1::IndependentTermination { segment_id, termination } => {
+                let segment = self.current_segment()?;
+                let entry = self.state.segment_entry_anchors().last()
+                    .ok_or(ProjectHistoryLifecycleError::IllegalTransition)?;
+                let cutoff = termination.cutoff();
+                let fits_cutoff = |anchor: &CanonicalAnchorV1| {
+                    anchor.cycle_order() < cutoff.cycle_order() || anchor == cutoff
+                };
+                if !matches!(self.phase, LifecyclePhaseV1::Active | LifecyclePhaseV1::Paused
+                    | LifecyclePhaseV1::Published | LifecyclePhaseV1::TerminalPrepared)
+                    || segment.segment_id() != segment_id
+                    || segment.logical_cycle_id() != termination.logical_cycle_id()
+                    || cutoff.cycle_order() < entry.canonical_cycle_order()
+                    || (cutoff.cycle_order() == entry.canonical_cycle_order()
+                        && (cutoff.record_id() != entry.canonical_record_id()
+                            || cutoff.envelope_hash() != entry.canonical_envelope_hash()
+                            || cutoff.after_state_hash() != entry.canonical_after_state_hash()
+                            || cutoff.prefix_digest() != entry.canonical_prefix_digest()))
+                    || self.publications.iter().any(|snapshot| {
+                        snapshot.triggering_cycle_id() == termination.logical_cycle_id()
+                            && !fits_cutoff(snapshot.report_close_anchor())
+                    })
+                    || self.current_terminal_prepared().is_some_and(|prepared|
+                        !fits_cutoff(prepared.final_close_anchor()))
+                    || self.pauses.iter().any(|pause| pause.segment_id() == segment_id
+                        && (!fits_cutoff(pause.source_exit_anchor()) || !fits_cutoff(pause.source_last_anchor())))
+                {
+                    return Err(ProjectHistoryLifecycleError::IllegalTransition);
+                }
+                self.phase = LifecyclePhaseV1::IndependentlyTerminated;
+                Ok(())
+            }
             MutationV1::Reopen { logical_cycle_id, segment_id, publication_id, transition } => {
                 let segment = self.current_segment()?;
                 let published = self.publications.last().ok_or(ProjectHistoryLifecycleError::IllegalTransition)?;
@@ -941,14 +1030,10 @@ impl ProjectHistoryLifecycleV1 {
         if !matches!(
             self.phase,
             LifecyclePhaseV1::Active | LifecyclePhaseV1::Paused | LifecyclePhaseV1::TerminalBound
+                | LifecyclePhaseV1::IndependentlyTerminated
         ) || observed_session_id != runtime_session_id
-            || self.state.formal_sessions().iter().any(|session| {
-                !self
-                    .state
-                    .segments()
-                    .iter()
-                    .any(|segment| segment.runtime_session_id() == session.runtime_session_id())
-            })
+            || (self.pending_formal_session().is_some()
+                && self.phase != LifecyclePhaseV1::IndependentlyTerminated)
             || self
                 .state
                 .formal_sessions()
@@ -975,13 +1060,14 @@ impl ProjectHistoryLifecycleV1 {
         entry_anchor: &CanonicalAnchorV1,
     ) -> Result<(), ProjectHistoryLifecycleError> {
         let current_session_id = self.current_segment()?.runtime_session_id();
-        let opening_session_is_valid = self.pending_formal_session().map_or(
+        let opening_session_is_valid = self.phase == LifecyclePhaseV1::IndependentlyTerminated
+            || self.pending_formal_session().map_or(
             current_session_id == runtime_session_id,
             |(pending_session_id, pending_turn_id)| {
                 pending_session_id == runtime_session_id && pending_turn_id == runtime_turn_id
             },
         );
-        if self.phase != LifecyclePhaseV1::TerminalBound
+        if !matches!(self.phase, LifecyclePhaseV1::TerminalBound | LifecyclePhaseV1::IndependentlyTerminated)
             || !opening_session_is_valid
             || !self
                 .state
@@ -1194,6 +1280,17 @@ impl ProjectHistoryLifecycleV1 {
             .iter()
             .any(|input| input.database().cycle_id() != snapshot.triggering_cycle_id());
         if carries_prior_cycle_inputs {
+            for event in self.events.iter().filter(|event| event.independent_termination().is_some()) {
+                let termination = event.independent_termination().expect("filtered independent termination");
+                for input in snapshot.inputs().iter().filter(|input|
+                    input.database().cycle_id() == termination.logical_cycle_id()
+                        && (input.identity().segment_id().is_none()
+                            || input.identity().segment_id() == event.segment_id())) {
+                    if input.visible_cutoff_anchor() != termination.cutoff() {
+                        return Err(ProjectHistoryLifecycleError::IllegalTransition);
+                    }
+                }
+            }
             let terminal_inputs_unchanged = self.terminal_bounds.iter().all(|bound| {
                 let Some(prepared) = self
                     .terminal_preparations
@@ -1221,7 +1318,8 @@ impl ProjectHistoryLifecycleV1 {
                     }
                     TerminalPreparationBasisV1::NonSuccess { .. }
                     | TerminalPreparationBasisV1::UserTerminated { .. }
-                    | TerminalPreparationBasisV1::FailureTerminated { .. } => {
+                    | TerminalPreparationBasisV1::FailureTerminated { .. }
+                    | TerminalPreparationBasisV1::PlanChangeTerminated { .. } => {
                         let mut inputs = snapshot.inputs().iter().filter(|input| {
                             input.database().cycle_id() == bound.logical_cycle_id()
                         });
@@ -1288,7 +1386,8 @@ impl ProjectHistoryLifecycleV1 {
                         < prepared.final_close_anchor().cycle_order()
             }
             TerminalPreparationBasisV1::UserTerminated { .. }
-            | TerminalPreparationBasisV1::FailureTerminated { .. } => {
+            | TerminalPreparationBasisV1::FailureTerminated { .. }
+                    | TerminalPreparationBasisV1::PlanChangeTerminated { .. } => {
                 let latest_cycle = self.state.logical_cycles().last();
                 let entry = self.state.segment_entry_anchors().last();
                 let exact_detected_final_close_entry = entry.is_some_and(|entry| {

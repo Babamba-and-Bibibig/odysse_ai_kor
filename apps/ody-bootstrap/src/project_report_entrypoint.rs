@@ -274,3 +274,17 @@ fn artifacts(
         published.report_data_sha256(),
     )]
 }
+
+/// Host identity stays in project-system; report runtime consumes only verified facts.
+pub(crate) fn terminal_control(root: &Path, cycle: &str) -> CliResult<Option<(bool, String)>> {
+    use ody_project_system::project_codex_hooks::ProjectCodexHookManager;
+    if !root.join(".xavi/codex-hooks/receipt.json").exists() { return Ok(None); }
+    let manager = ProjectCodexHookManager::new(root)?;
+    let target = manager.resolve_dispatch_target()?;
+    if let Some(exit) = manager.read_operational_exit(target.installation_id(), cycle)? {
+        return Ok(Some((exit.evidence["classification"] == "user_termination",
+            format!("종료됨: {}. 종료 기록 {}. DB·History 후처리 및 외부 중단은 별도 확인 대상입니다.", exit.reason, exit.sha256()?))));
+    }
+    Ok(manager.user_stop_request_for_cycle(target.installation_id(), cycle)?.map(|request|
+        (true, format!("사용자 종료됨. 종료 입력 {} 보존. 후속 공유 표시·DB·History·외부 중단은 미확인입니다.", request.request_id))))
+}

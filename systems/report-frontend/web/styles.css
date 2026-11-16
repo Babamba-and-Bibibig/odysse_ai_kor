@@ -727,3 +727,30 @@ a:hover {
     border:2px solid CanvasText;
   }
 }
+/* Start with the report outline; native disclosures retain keyboard access. */
+.presentation-list-section { margin: .65rem 0; min-width: 0; border: 1px solid var(--border); border-radius: .5rem; background: var(--surface); }
+.presentation-section-toggle { display: flex; align-items: baseline; gap: .65rem; padding: .9rem 1rem; cursor: pointer; list-style: none; }
+.presentation-section-toggle::-webkit-details-marker { display: none; }
+.presentation-section-toggle::before { content: "▸"; color: var(--muted); }
+.presentation-list-section[open] > .presentation-section-toggle::before { content: "▾"; }
+.presentation-section-title { font-weight: 700; flex: 1; }
+.presentation-section-count { color: var(--muted); font-size: .85rem; text-align: right; }
+.presentation-section-toggle:hover { background: var(--surface-soft); border-radius: .5rem; }
+.presentation-list-section h5 { margin: 1rem 1rem .5rem; font-size: 1rem; }
+.presentation-list-section > .presentation-help, .presentation-list-section > .presentation-empty, .presentation-legacy-content { margin: .75rem 1rem; }
+.presentation-list-section > .stage-detail { margin: 1rem; }
+.presentation-help { color: var(--muted); font-size: .9rem; }
+.presentation-items { margin: .75rem 1rem 1rem; padding-left: 1.3rem; display: grid; gap: 1rem; }
+.presentation-item { padding: .85rem; border: 1px solid var(--border); border-radius: .5rem; overflow-wrap: anywhere; min-width: 0; }
+.presentation-item h6 { margin: 0 0 .5rem; font-size: 1rem; }
+.presentation-item-facts { margin: .5rem 0; }
+.presentation-attention { font-weight: 700; color: var(--danger); }
+.presentation-status { font-weight: 700; }
+.user-review-section { border-left: .3rem solid var(--warning); background: var(--warning-soft); color: var(--text); }
+.presentation-empty, .presentation-origin { color: var(--muted); }
+@media (max-width: 640px) {
+  .presentation-items { padding-left: 1rem; }
+  .presentation-item-facts { display: block; }
+  .presentation-item-facts dt { margin-top: .6rem; }
+  .presentation-item-facts dd { margin-left: 0; }
+}

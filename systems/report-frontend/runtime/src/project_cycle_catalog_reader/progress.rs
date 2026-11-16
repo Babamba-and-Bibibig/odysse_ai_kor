@@ -17,8 +17,27 @@ impl ProjectCycleCatalogReader {
         sequence: NonZeroU64,
         published: bool,
     ) -> CycleCatalogReadResult<Vec<u8>> {
-        self.require_project_root_authority(cycle_id, project_root)?;
-        let draft = self.read_exact_draft(cycle_id)?;
+        let terminal=self.terminal_control(cycle_id)?;
+        let draft=match self.require_project_root_authority(cycle_id,project_root)
+            .and_then(|_|self.read_exact_draft(cycle_id)) {
+            Ok(draft)=>draft,
+            Err(error) if terminal.is_some()=> {
+                let root=self.bootstrap_cycles_root.parent().and_then(Path::parent)
+                    .ok_or_else(||integrity("종료 상태의 진행 정보 루트가 없습니다"))?;
+                let expected=require_plain_directory(&root.join("project"),"종료 상태의 ProjectRoot",CycleCatalogReadErrorKind::Rejected)?;
+                let supplied=require_plain_directory(project_root,"요청한 ProjectRoot",CycleCatalogReadErrorKind::Rejected)?;
+                if expected!=supplied {return Err(integrity("종료 상태의 진행 정보 작업공간이 다릅니다"));}
+                let (user,detail)=terminal.as_ref().unwrap();
+                return serde_json::to_vec(&json!({"schema":"xavi-operational-cycle-progress-v1",
+                    "project_id":project_id,"logical_cycle_id":cycle_id,"project_cycle_sequence":sequence.get(),
+                    "canonical_cutoff":null,"development_status":"unavailable",
+                    "report_status":if published {"published"} else {"not-published"},
+                    "terminal_status":if *user {"user-terminated"} else {"ody-failure-terminated"},
+                    "terminal_detail":detail,"canonical_unavailable":error.to_string(),"stages":[],"observed_timing":null}))
+                    .map_err(|e|integrity(format!("종료 상태의 진행 정보 인코딩 실패: {e}")));
+            }
+            Err(error)=>return Err(error),
+        };
         let snapshot = &draft.snapshot;
         let summary = project_cycle(sequence, &draft)?;
         let stages = (1..=8).map(|number| {
@@ -72,11 +91,13 @@ impl ProjectCycleCatalogReader {
             "canonical_cutoff": reference_json(&report_reference(head)?),
             "development_status": development_status_code(summary.development_status()),
             "report_status": if published { "published" } else { "not-published" },
-            "terminal_status": match snapshot.state().view() {
+            "terminal_detail":terminal.as_ref().map(|(_,detail)|detail),
+            "terminal_status": if let Some((user,_))=&terminal {if *user {"user-terminated"}else{"ody-failure-terminated"}} else {match snapshot.state().view() {
                 CycleStateView::FinalClose => "final-close",
+                CycleStateView::EarlyTerminated(_) => "early-terminated",
                 CycleStateView::InterruptedHandoffComplete => "user-terminated",
                 _ => "nonterminal",
-            },
+            }},
             "stages": stages,
             "observed_timing": snapshot.observed_timing(),
         })).map_err(|error| integrity(format!("작업싸이클 진행 정보 인코딩 실패: {error}")))
