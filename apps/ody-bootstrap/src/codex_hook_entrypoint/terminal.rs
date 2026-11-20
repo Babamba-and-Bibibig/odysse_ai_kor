@@ -13,7 +13,7 @@ use ody_domain::canonical_evidence::{CanonicalSourceKind, PersistedCycleAction, 
 use ody_domain::project_history::LifecycleEventKindV1;
 use ody_evidence_db::{CanonicalEvidenceStoreFactory, ProjectHistoryStoreFactory};
 use ody_project_system::codex_hook::{
-    ActiveStopContext, CodexHookInput, CodexHookResponse, route_stop_with_outcome,
+    ActiveStopContext, CodexHookInput, CodexHookResponse, CodexHookNoticeKind, route_stop_with_outcome,
 };
 
 use crate::project_history_entrypoint::{
@@ -61,12 +61,12 @@ impl StopBoundaryOutcome {
 
     fn terminal_failure(reason: impl Into<String>) -> Self {
         let reason = reason.into();
-        Self { response: CodexHookResponse::Continue.with_notice(reason.clone()),
+        Self { response: CodexHookResponse::Continue.with_notice_kind(CodexHookNoticeKind::Error, reason.clone()),
             release_authority: None, operational_failure: Some(reason) }
     }
 
     fn terminal_unresolved(reason: impl Into<String>) -> Self {
-        Self::new(CodexHookResponse::Continue.with_notice(reason), None)
+        Self::new(CodexHookResponse::Continue.with_notice_kind(CodexHookNoticeKind::Error, reason), None)
     }
 }
 
@@ -117,7 +117,8 @@ pub(super) fn route_stop_after_recovery(
         if let CodexHookResponse::WithNotice { notice: Some(current), .. } = &outcome.response {
             notice = format!("{current}\n{notice}");
         }
-        outcome.response = outcome.response.with_notice(notice);
+        let kind = outcome.response.notice_kind().unwrap_or(CodexHookNoticeKind::ActionRequired);
+        outcome.response = outcome.response.with_notice_kind(kind, notice);
     }
     Ok(outcome)
 }
@@ -284,7 +285,7 @@ fn route_plan_change_stop(input: &CodexHookInput, database: &Path, root: &RootCo
     })();
     match reconciled {
         Ok(()) => Ok(StopBoundaryOutcome::new(CodexHookResponse::Continue, Some(StopReleaseAuthority::PlanChange))),
-        Err(error) => Ok(StopBoundaryOutcome::new(CodexHookResponse::Continue.with_notice(
+        Err(error) => Ok(StopBoundaryOutcome::new(CodexHookResponse::Continue.with_notice_kind(CodexHookNoticeKind::Error,
             early::briefing(snapshot.records(), row, &format!("연결 정리 미완료: {error}. 같은 종료 기록을 유지하고 정리만 재시도해야 합니다."))?), None)),
     }
 }

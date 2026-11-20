@@ -74,15 +74,13 @@ Codex에서 **Ody 저장소 루트**를 작업 폴더로 열어야 합니다. �
 [features]
 hooks = true
 multi_agent = true
-
-[agents]
-default_subagent_model = "gpt-6.1-sol"
-default_subagent_reasoning_effort = "high"
 ```
 
-`hooks`는 Ody와의 사건 연결, `multi_agent`는 역할별 하위 에이전트 실행을 켭니다. `[agents]`는 하위 담당의 기본 모델·추론 수준입니다. 역할에서 명시한 모델이 기본값보다 우선합니다. [공식 설정 항목](https://learn.chatgpt.com/docs/config-file/config-reference)
+`hooks`는 Ody 사건 연결을, `multi_agent`는 역할별 하위 에이전트 실행을 켭니다. [공식 설정 항목](https://learn.chatgpt.com/docs/config-file/config-reference)
 
-현재 [작업 운영 스킬](skills/ody_skills/SKILL.md#delegation)은 **계획·검토·검증에 `gpt-6-astra`, 구현·수정·보고에 `gpt-6.1-sol`**, 추론 수준 `high`를 지정합니다. 설치 전에 사용하는 계정·호스트에서 이 모델과 하위 에이전트를 사용할 수 있는지 확인하세요. 사용할 수 없는 모델을 설정 문자열만으로 활성화할 수는 없습니다.
+Ody 폴더에서 `./ody models`를 실행하면 현재 설정 파일과 역할별 모델을 볼 수 있습니다. `./ody models --set ASTRA_MODEL SOL_MODEL`에서 두 인수를 실제 모델 이름으로 바꾸면 이 폴더의 다음 하위 에이전트 생성부터 적용됩니다. `./ody models --reset`으로 배포 기본값을 다시 사용합니다. 개인 선택은 `.xavi/subagent-models.json`에 저장돼 업데이트 후에도 유지됩니다. 처음 이 기능을 받는 기존 설치에서 Ody 문서를 보존했다면, 운영 스킬의 Delegation 절도 새 버전과 병합해야 합니다.
+
+계획·검수·검사는 첫 번째 모델을, 구현·정정·보고는 두 번째 모델을 사용합니다. 추론 수준은 모델이 답을 내기 전에 들이는 추론의 정도입니다. 두 그룹의 기본값은 `high`입니다. `./ody models --effort high medium`은 첫 그룹에 high, 둘째 그룹에 medium을 지정합니다. 현재 값은 `./ody models`, 지원 수준은 `./ody models --help`에서 확인합니다. 사용할 모델은 Codex 호스트와 계정에서 지원해야 합니다. [역할별 생성 지침](skills/ody_skills/SKILL.md#delegation)
 
 조직 정책이 프로젝트 훅·하위 에이전트·필요한 파일 접근을 막는 환경에서는 해당 권한을 먼저 확인하세요. Ody를 설치하기 위해 승인 절차나 샌드박스를 일괄 해제할 필요는 없습니다. 개인 인증·MCP·플러그인 설정은 그대로 유지합니다.
 

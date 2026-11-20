@@ -103,6 +103,46 @@ fn decorate(
     Ok(serde_json::to_vec(&value)?)
 }
 
+/// Only these direct response facts may open a terminal notice. Stage and judgment
+/// notices are separately backed by the canonical delivery cursor.
+pub(super) fn event_action(response: &CodexHookResponse) -> Option<&'static str> {
+    match response.control_response() {
+        CodexHookResponse::Block { .. } | CodexHookResponse::DenyPreTool { .. }
+            | CodexHookResponse::DenyPermission { .. } => Some("차단 사유와 대상을 확인하고 허용된 다음 행동을 선택합니다."),
+        CodexHookResponse::FinalizeRootStop { .. } => Some("확보한 결과와 남은 조건을 인계합니다."),
+        _ => match response.notice_kind()? {
+            CodexHookNoticeKind::Error => Some("오류의 영향 범위와 필요한 조치를 확인합니다."),
+            CodexHookNoticeKind::AgentCreated => Some("새 담당의 실행 결과를 기다립니다."),
+            CodexHookNoticeKind::StageEnded => Some("확보한 결과와 남은 조건을 인계합니다."),
+            _ => None,
+        }
+    }
+}
+
+pub(super) fn ended(response: CodexHookResponse) -> CodexHookResponse {
+    match response {
+        CodexHookResponse::WithNotice { response, notice: Some(notice), .. } =>
+            response.with_notice_kind(CodexHookNoticeKind::StageEnded, notice),
+        other => other.with_notice_kind(CodexHookNoticeKind::StageEnded, "작업싸이클의 마지막 단계가 종료됐습니다."),
+    }
+}
+
+pub(super) fn event_output(
+    args: &[String], input: &CodexHookInput, response: &CodexHookResponse,
+    display: Option<&EntryResult<NoticeState>>, reads: &mut HookReadPhase,
+) -> EntryResult<Vec<u8>> {
+    let Some(action) = event_action(response) else {
+        return response.encode_silently(input).map_err(Into::into);
+    };
+    let encoded = encode_in_phase(args, input, response, display, reads)?;
+    let mut value: Value = serde_json::from_slice(&encoded)?;
+    if let Some(message) = value["systemMessage"].as_str() {
+        let separator = if message.lines().count() >= 3 { " · " } else { "\n" };
+        value["systemMessage"] = serde_json::json!(format!("{message}{separator}다음 행동: {action}"));
+    }
+    Ok(serde_json::to_vec(&value)?)
+}
+
 pub(super) fn with_label(notice: &str, label: &str) -> String {
     format!("{notice}\n현재 단계: {label}")
 }
@@ -111,19 +151,8 @@ pub(super) fn unavailable_label() -> &'static str {
     "Stage 확인 불가"
 }
 
-pub(super) fn current_stage(state: CycleState) -> Option<CanonicalStage> {
-    state.attempt().map(|attempt| match state.view() {
-        CycleStateView::Waiting {
-            reason: WaitReason::UserApproval,
-            resume_at: CanonicalStage::UserApproval,
-            ..
-        } => CanonicalStage::UserApproval,
-        _ => attempt.stage(),
-    })
-}
-
 pub(super) fn state_label(state: CycleState) -> String {
-    if let Some(stage) = current_stage(state) {
+    if let Some(stage) = state.current_stage() {
         let phase = match state.view() {
             CycleStateView::Waiting { .. } => " · 대기",
             CycleStateView::Blocked(_) => " · 차단",

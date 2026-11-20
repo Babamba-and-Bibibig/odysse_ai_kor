@@ -3,7 +3,7 @@
 use std::fmt;
 
 use ody_domain::canonical_cycle::{
-    CycleState, JudgmentKind, NextDecision, StateTransition, TransitionError, WaitReason,
+    CanonicalStage, CycleState, JudgmentKind, NextDecision, StateTransition, TransitionError, WaitReason,
 };
 use ody_domain::canonical_delegation::{
     DelegatedDispatchBoundary, EarlyStopBoundary, RuntimeStartBoundary,
@@ -26,6 +26,8 @@ use crate::ports::canonical_evidence_store::{
 pub struct CanonicalCycleSnapshot {
     records: Vec<StoredCanonicalSource>,
     state: CycleState,
+    stage_changes: Vec<(u64, CanonicalStage)>,
+    decision_orders: Vec<usize>,
 }
 
 fn observed_nanoseconds(start: &str, end: &str) -> Option<u128> {
@@ -41,8 +43,40 @@ impl CanonicalCycleSnapshot {
     /// # Errors
     /// Returns the existing replay or lineage error; no unchecked state can be supplied.
     pub fn replay(records: Vec<StoredCanonicalSource>) -> CanonicalEvidenceServiceResult<Self> {
-        let state = replay_ordered_records(&records)?;
-        Ok(Self { records, state })
+        let mut stage_changes = Vec::new();
+        let mut decision_orders = Vec::new();
+        let state = {
+            let _memo = super::delegated_lifecycle_service::DelegatedValidationMemoFrame::enter(&records);
+            replay_ordered_records_uncached(&records, |row, before, after| {
+                let order = row.order().get();
+                if matches!(row.action(), Some(PersistedCycleAction::Judgment(_) | PersistedCycleAction::WaitResume(_)))
+                    || matches!(row.action(), Some(PersistedCycleAction::Control(control))
+                        if matches!(control.kind(), PersistedControlKind::VerificationInputReview
+                            | PersistedControlKind::PermissionDecision | PersistedControlKind::DelegatedRestriction
+                            | PersistedControlKind::OperationalFailureReview))
+                {
+                    decision_orders.push((order - 1) as usize);
+                }
+                if let Some(stage) = after.current_stage()
+                    && before.current_stage() != Some(stage)
+                {
+                    stage_changes.push((order, stage));
+                }
+            })?
+        };
+        Ok(Self { records, state, stage_changes, decision_orders })
+    }
+
+    /// Returns actual stage changes strictly after the supplied canonical record order.
+    pub fn stage_changes_after(&self, order: u64) -> impl Iterator<Item = CanonicalStage> + '_ {
+        let first = self.stage_changes.partition_point(|(at, _)| *at <= order);
+        self.stage_changes[first..].iter().map(|(_, stage)| *stage)
+    }
+
+    /// Returns validated judgments and substantive root decisions after a delivered canonical order.
+    pub fn report_decisions_after(&self, order: u64) -> impl DoubleEndedIterator<Item = &StoredCanonicalSource> + ExactSizeIterator {
+        let first = self.decision_orders.partition_point(|&index| (index as u64) < order);
+        self.decision_orders[first..].iter().map(|&index| &self.records[index])
     }
 
     /// Returns exact records in canonical store order.
@@ -760,11 +794,12 @@ pub(crate) fn replay_ordered_records(
     stored: &[StoredCanonicalSource],
 ) -> CanonicalEvidenceServiceResult<CycleState> {
     let memo = super::delegated_lifecycle_service::DelegatedValidationMemoFrame::enter(stored);
-    memo.replay_state(|| replay_ordered_records_uncached(stored))
+    memo.replay_state(|| replay_ordered_records_uncached(stored, |_, _, _| {}))
 }
 
 fn replay_ordered_records_uncached(
     stored: &[StoredCanonicalSource],
+    mut observe_change: impl FnMut(&StoredCanonicalSource, CycleState, CycleState),
 ) -> CanonicalEvidenceServiceResult<CycleState> {
     let mut state = CycleState::start();
     let mut last_order = 0_u64;
@@ -774,7 +809,9 @@ fn replay_ordered_records_uncached(
         if record.order().get() != expected_order {
             return Err(CanonicalEvidenceServiceError::ReplayOrderMismatch);
         }
-        state = record.validate_replay(state)?;
+        let after = record.validate_replay(state)?;
+        observe_change(record, state, after);
+        state = after;
         last_order = expected_order;
     }
     StoredCanonicalSource::validate_ordered_lineage(stored)?;

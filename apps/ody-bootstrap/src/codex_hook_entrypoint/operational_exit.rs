@@ -156,7 +156,7 @@ pub(super) fn pending_conversation_boundary(
 
 fn unresolved(reason: String) -> terminal::StopBoundaryOutcome {
     // Ending the response cannot claim that a failed save, History binding or release succeeded.
-    terminal::StopBoundaryOutcome::new(CodexHookResponse::Continue.with_notice(reason), None)
+    terminal::StopBoundaryOutcome::new(CodexHookResponse::Continue.with_notice_kind(ody_project_system::codex_hook::CodexHookNoticeKind::Error, reason), None)
 }
 
 /// Only the original actual terminal Stop may settle remaining History after an exit.

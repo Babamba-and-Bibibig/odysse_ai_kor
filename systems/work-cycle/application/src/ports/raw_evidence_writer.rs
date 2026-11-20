@@ -13,5 +13,18 @@ pub trait RawEvidenceWriter: Send + Sync {
     ///
     /// # Errors
     /// Returns a storage error or an event-identity conflict.
-    fn append(&self, input: &RawEvidenceInput) -> RawEvidenceWriteResult<RawEvidenceAppend>;
+    fn append(&self, input: &RawEvidenceInput) -> RawEvidenceWriteResult<RawEvidenceAppend> {
+        self.append_together(input, &[])
+    }
+
+    /// Commits all observations from one output together and returns the first receipt.
+    /// A conflict or failed readback leaves every pre-existing row intact.
+    ///
+    /// # Errors
+    /// Returns a storage error or an event-identity conflict.
+    fn append_together(
+        &self,
+        first: &RawEvidenceInput,
+        accompanying: &[RawEvidenceInput],
+    ) -> RawEvidenceWriteResult<RawEvidenceAppend>;
 }

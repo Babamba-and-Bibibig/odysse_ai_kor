@@ -320,6 +320,17 @@ impl CycleState {
         self.view
     }
 
+    /// Stage presented to the user, including the approval wait before its active attempt.
+    #[must_use]
+    pub fn current_stage(self) -> Option<CanonicalStage> {
+        match self.view {
+            CycleStateView::Waiting {
+                reason: WaitReason::UserApproval, resume_at: CanonicalStage::UserApproval, ..
+            } => Some(CanonicalStage::UserApproval),
+            _ => self.attempt().map(StageAttempt::stage),
+        }
+    }
+
     /// Returns the stage attempt retained by an active, waiting, blocked, or interrupted state.
     #[must_use]
     pub const fn attempt(self) -> Option<StageAttempt> {

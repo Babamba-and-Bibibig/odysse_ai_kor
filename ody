@@ -148,9 +148,10 @@ def plain(root, name, *, directory=False):
     current = root
     for i, part in enumerate(relative.parts):
         current = current / part
-        if not os.path.lexists(current):
+        try:
+            info = current.lstat()
+        except FileNotFoundError:
             continue
-        info = current.lstat()
         folder = i < len(relative.parts) - 1 or directory
         if (folder and not stat.S_ISDIR(info.st_mode)) or (
                 not folder and (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1)):
@@ -881,8 +882,98 @@ def update(root, *, project_doc=False, ody_doc=False, force=False):
             print("최초 설치는 실행하지 않았습니다. 필요하면 bash start.command를 실행하세요.")
 
 
+MODEL_GROUPS = ("astra", "sol")
+EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max", "ultra")
+
+
+def validate_models(settings):
+    if not isinstance(settings, dict) or set(settings) - {"astra", "sol", "reasoning_effort"}:
+        raise ValueError("astra, sol 및 선택 사항인 reasoning_effort가 필요합니다")
+    # The original two-ID format selected high effort for both groups.
+    efforts = settings.setdefault("reasoning_effort", {"astra": "high", "sol": "high"})
+    if not isinstance(efforts, dict) or set(efforts) != set(MODEL_GROUPS):
+        raise ValueError("reasoning_effort에는 astra와 sol이 필요합니다")
+    for group in MODEL_GROUPS:
+        model = settings.get(group)
+        if not isinstance(model, str) or not model or not model.isprintable() or any(c.isspace() for c in model):
+            raise ValueError(f"{group}: 모델 ID가 필요합니다")
+        if efforts[group] not in EFFORT_LEVELS:
+            raise ValueError(f"{group}: 잘못된 reasoning_effort")
+    return settings
+
+
+def read_models(path):
+    return validate_models(json.loads(path.read_bytes()))
+
+
+def selected_models(root, options):
+    default = plain(root, "apps/ody-bootstrap/subagent-models.json")
+    local = plain(root, ".xavi/subagent-models.json")
+    if not (options.set or options.effort or options.reset):
+        try:
+            return local, read_models(local)
+        except FileNotFoundError:
+            return default, read_models(default)
+    local.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # Serialize partial edits and reset. Readers see either complete file through atomic replace.
+    with plain(root, ".xavi/subagent-models.lock").open("a+b") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        if options.reset:
+            settings = read_models(default)
+            local.unlink(missing_ok=True)
+            return default, settings
+        source = local if local.exists() else default
+        if options.set and (options.effort or not source.exists()):
+            settings = {}
+        else:
+            settings = read_models(source)
+        if options.set:
+            settings.update(zip(MODEL_GROUPS, options.set))
+        if options.effort:
+            settings["reasoning_effort"] = dict(zip(MODEL_GROUPS, options.effort))
+        validate_models(settings)
+        save(local, settings)
+        return local, settings
+
+
+def manage_models(root, args):
+    parser = argparse.ArgumentParser(prog="./ody models", description="Ody 4–9단계 하위 에이전트 모델")
+    parser.add_argument("--set", nargs=2, metavar=("ASTRA_MODEL", "SOL_MODEL"),
+                        help="이 작업공간에 두 모델 ID 저장")
+    parser.add_argument("--effort", nargs=2, choices=EFFORT_LEVELS, metavar=("ASTRA_LEVEL", "SOL_LEVEL"),
+                        help="그룹별 추론 수준: " + ", ".join(EFFORT_LEVELS))
+    parser.add_argument("--reset", action="store_true", help="번들 모델과 추론 수준 복원")
+    options = parser.parse_args(args)
+    if options.reset and (options.set or options.effort):
+        parser.error("--reset은 단독으로 사용해야 합니다")
+    os.umask(0o077)
+    try:
+        source, models = selected_models(root, options)
+    except (OSError, ValueError) as error:
+        print(f"Ody models: {error}", file=sys.stderr)
+        return 1
+    print(f"하위 에이전트 모델과 추론 수준 ({source.relative_to(root)})")
+    print(f"  4·6·8 계획·검수·검사   {models['astra']} / {models['reasoning_effort']['astra']}")
+    print(f"  5·7·9 구현·정정·보고   {models['sol']} / {models['reasoning_effort']['sol']}")
+    print("조회 ./ody models  ·  모델 변경 ./ody models --set ASTRA_MODEL SOL_MODEL")
+    print("추론 수준 ./ody models --effort ASTRA_LEVEL SOL_LEVEL  ·  기본값 복원 ./ody models --reset")
+    print("지원 수준과 사용법 ./ody models --help  ·  업데이트 도움말 ./ody update --help")
+    skill = root / "skills/ody_skills/SKILL.md"
+    try:
+        instructions = skill.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        instructions = ""
+    if ".xavi/subagent-models.json" not in instructions or "reasoning_effort.astra" not in instructions:
+        print("현재 운영 스킬의 Delegation 절이 모델·추론 설정을 읽도록 갱신됐는지 확인하세요.", file=sys.stderr)
+    return 0
+
+
 def main():
-    parser = argparse.ArgumentParser(description="AI 호출 없이 Ody 배포 소스를 업데이트합니다.")
+    root = Path(__file__).resolve().parent
+    if sys.argv[1:2] == ["models"]:
+        return manage_models(root, sys.argv[2:])
+    parser = argparse.ArgumentParser(description="Ody · ./ody update · ./ody models --help",
+                                     usage="%(prog)s update [options] | %(prog)s models [--help]")
     parser.add_argument("command", choices=("update",))
     parser.add_argument("-project_doc", action="store_true", help="프로젝트 기본9문서도 백업 후 베어본으로 갱신")
     parser.add_argument("-ody_doc", action="store_true", help="배포 소유 Ody 기본 문서도 백업 후 베어본으로 갱신")
@@ -890,7 +981,7 @@ def main():
     options = parser.parse_args()
     os.umask(0o077)
     try:
-        update(Path(__file__).resolve().parent, project_doc=options.project_doc,
+        update(root, project_doc=options.project_doc,
                ody_doc=options.ody_doc, force=options.force)
     except (OSError, ValueError, KeyError, TypeError) as error:
         print("Ody 업데이트 중단: " + str(error), file=sys.stderr)

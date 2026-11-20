@@ -45,6 +45,7 @@ pub(super) fn observe(
     input: &CodexHookInput,
     context: &ResolvedProjectHookContext,
     root: &RootContext<'_>,
+    continuation: Option<&str>,
 ) -> EntryResult<CodexHookResponse> {
     let (contract, wait_id, rationale) = current_wait(context.database_path(), root.cycle_id)?;
     let digest = Sha256Digest::of_payload(input.raw()).to_string();
@@ -78,12 +79,12 @@ pub(super) fn observe(
     let next = render_next_operation(
         &contract,
         RenderContext {
-            executable: path_text(&executable, "설치된 실행 파일")?,
-            database: path_text(context.database_path(), "canonical 데이터베이스")?,
+            executable: path_text(&executable, "설치된 실행파일")?,
+            database: path_text(context.database_path(), "정식 데이터베이스")?,
             repository_root: Some(root.bootstrap_root),
         },
     )?;
-    let guidance = serde_json::json!({
+    let mut guidance = serde_json::json!({
         "schema": "xavi.clarification_candidate.v1",
         "cycle_id": root.cycle_id,
         "wait_record_id": wait_id,
@@ -92,6 +93,7 @@ pub(super) fn observe(
         "selection_rule": "현재 사용자 입력이 저장된 질문에 대한 실제 답변인지 오케스트라가 판단하세요. 상태 문의·무관한 대화·다른 작업 지시는 채택하지 말고 대기를 유지하세요. 답변으로 채택하면 새 키워드를 요청하지 말고 아래 clarify 명령을 현재 턴에서 실행한 뒤 같은 Stage의 다음 동작을 이어가세요. 부분 답변이면 받은 정보를 보존하고 부족한 항목만 다시 ClarificationRequired로 질문하세요. 후보 관측은 계획 승인이나 Stage 전진이 아닙니다.",
         "next_operation": serde_json::from_str::<serde_json::Value>(&next)?,
     });
+    if let Some(text) = continuation { guidance["continuation_context"] = text.into(); }
     Ok(CodexHookResponse::AddUserPromptContext { context: guidance.to_string() }
         .with_notice("답변 후보 보관; 오케스트라의 채택 판단 대기"))
 }

@@ -308,7 +308,7 @@ fn status(args: &[String]) -> CliResult<()> {
     let snapshot = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(database, cycle_id)?;
     if let Some(known_hash) = known_work_input {
         let mut output = Vec::new();
-        write_snapshot_status(&snapshot, cycle_id, context, actionable, &mut output)?;
+        write_snapshot_status(&snapshot, cycle_id, context, actionable, reuse.as_ref(), &mut output)?;
         let mut value: serde_json::Value = serde_json::from_slice(&output)?;
         let prepared = &mut value["next_operation"]["prepared_instruction"];
         if prepared.is_object() {
@@ -328,7 +328,7 @@ fn status(args: &[String]) -> CliResult<()> {
         crate::read_reuse::deliver(reuse.as_ref(), output.as_bytes(), &mut io::stdout().lock())?;
         Ok(())
     } else {
-        let mut output=Vec::new();write_snapshot_status(&snapshot,cycle_id,context,actionable,&mut output)?;
+        let mut output=Vec::new();write_snapshot_status(&snapshot,cycle_id,context,actionable,reuse.as_ref(),&mut output)?;
         crate::read_reuse::deliver(reuse.as_ref(), &output, &mut io::stdout().lock())?;
         Ok(())
     }
@@ -408,6 +408,7 @@ fn write_snapshot_status(
     cycle_id: &str,
     context: RenderContext<'_>,
     actionable: bool,
+    delivery: Option<&crate::read_reuse::Delivery>,
     writer: &mut impl Write,
 ) -> CliResult<()> {
     let contract = NextOperationService::project_snapshot(cycle_id, snapshot)?;
@@ -421,20 +422,21 @@ fn write_snapshot_status(
         contract
     };
     let next_operation = if actionable {
-        let mut value: serde_json::Value = serde_json::from_str(
-            &crate::next_operation_renderer::render_actionable(&contract, context)?,
-        )?;
+        let mut value = crate::next_operation_renderer::actionable_value(&contract, context)?;
+        if let Some(key) = delivery.and_then(|delivery| delivery.guidance_key(&value)) {
+            value["guidance_sha256"] = key.into();
+        }
         if let Some(preparation) = contract.preparation() {
             value["prepared_instruction"]["fields"] = prompt_fields(preparation.exact_prompt())?;
             value["prepared_instruction"]["review_instruction"] = serde_json::json!(
-                "dispatch-review 전에 이 정본 필드를 검토하세요. 이 필드는 현재 \
-                 스냅샷에서 가져온 것이므로, 이 내용이 제공되면 별도로 프롬프트를 조회할 필요가 없습니다. \
-                 위임받은 작업자는 여전히 자신의 전체 프롬프트 파일을 읽어야 합니다."
+                "dispatch-review 전에 이 정식 필드를 검토하세요. 이 필드는 현재 \
+                 스냅샷에서 가져왔으며, 이 내용을 사용할 수 있으면 프롬프트를 별도로 조회할 필요가 없습니다. \
+                 위임받은 담당은 여전히 자신의 프롬프트 파일 전체를 읽어야 합니다."
             );
             if let Some(reference) = value["prepared_instruction"]["material"]["prompt_file"].as_object_mut() {
                 reference["read_instruction"] = serde_json::json!(
-                    "루트 검토에는 이 응답의 prepared_instruction.fields를 사용하세요. \
-                     위임받은 작업자를 위해 이 파일 참조를 정확히 유지하세요."
+                    "root 검토에는 이 응답의 prepared_instruction.fields를 사용하세요. \
+                     위임받은 담당을 위해 이 정확한 파일 참조를 유지하세요."
                 );
             }
         }
@@ -1698,16 +1700,14 @@ fn write_dispatch_reservation(
     Ok(())
 }
 
-const REPORT_CONTENT_GUIDANCE: &str = "출처 레코드 ID는 표시된 시도와 일치해야 합니다. \
-    이 대화나 Ody 내부 작업 절차를 보지 않은 독자를 위해 작성하세요. \
-    각 기술 용어를 사용하기 전에 그 의미와 역할을 설명하세요. 간결하게 쓰기 위해 반복은 줄이되, \
-    중요한 요구 사항, 조건, 조치, 결과, 이유, 영향, 불확실성 또는 남은 작업은 절대 빼지 마세요. \
-    제목, 요약, 본문과 검사 표에는 실제 검사 목적/이름을 사용하고 PASS, FAIL \
-    및 UNRUN을 관측된 이유와 함께 설명하세요; B01/P03/P04와 내부 상태 이름은 보조 참조이며, \
-    설명을 대신하지 않습니다. 증거가 없으면 검사의 의미를 추측하지 마세요. 사실과 추론을 구분하고, \
-    변경이 없다고 주장하기 전에 무엇을 비교했는지 설명하세요. 보고 완료가 제품 완료를 뜻하지는 않습니다. \
-    제출 전에 이러한 내용 요구 사항을 검토하되 정확한 버전별 필드, \
-    상관관계 행, 출처 식별 정보와 원본 증거를 보존하세요.";
+const REPORT_CONTENT_GUIDANCE: &str = "처음 읽는 사람을 위해 작성하세요. 최종 시도의 요약에서는 \
+    목적, 실제 변경, 관측된 효과, 실패 지점과 원인 또는 불확실성, 사용자 조치(없으면 없음), \
+    다음 수정과 검사를 연결해 설명하세요. 부분 수행이면 마지막으로 도달한 단계와 검사를 생략한 이유를 제시하세요. \
+    각 항목의 출처만 사용하고 누락된 근거를 표시하세요. 용어는 역할로 정의하세요. 제목과 본문 \
+    및 표에서 검사 이름을 밝히고 각 PASS, FAIL 또는 UNRUN을 설명하세요. ID만으로는 결과를 설명할 수 없습니다. \
+    중요한 조건을 보존하고 추론과 관측, 작성한 코드와 동작이 \
+    검증된 코드를 구분하며 보고 완료와 제품 완료도 구분하세요. 변경 없음 주장은 비교 근거로 뒷받침하세요. \
+    버전이 명시된 정확한 필드, 상관관계 줄, 출처 식별 정보와 원래 근거를 유지하세요.";
 
 fn delegated_execution_contract(
     stage: CanonicalStage,
@@ -1719,9 +1719,9 @@ fn delegated_execution_contract(
         return Ok((
             stage9_reporter_declaration(selected_version).1,
             REPORT_CONTENT_GUIDANCE,
-            "원시 반환과 오케스트라 판단은 분리된 상태로 유지됩니다",
-            "Stage 1부터 Stage 8까지의 모든 제시 자료가 디코딩됩니다",
-            "출처 증거가 없거나 일치하지 않습니다",
+            "원시 반환과 오케스트라의 판단은 분리해서 유지",
+            "제공된 모든 항목을 디코딩할 수 있으며 근거로 확인된 결과를 설명합니다.",
+            "출처 근거가 없거나 일치하지 않음",
         ));
     }
     if reporter_contract_version.is_some() {
@@ -1730,49 +1730,51 @@ fn delegated_execution_contract(
     if stage == CanonicalStage::Verification {
         return Ok((
             STAGE8_CHECK_MATRIX_OUTPUT_CONTRACT,
-            "실행이나 결과 근거를 만들어 내지 마세요. 모든 검증 근거를 \
-             Stage 9 재확인까지 보존하고 수정·삭제·이동·덮어쓰기를 하지 마세요. 관리형 v2는 \
-             실행기가 생성한 출력만 허용하며, 레거시 출력 파일은 명시적으로 선언해야 합니다.",
-            "Test starter의 실행, 근거 및 입력 검토 규칙 전체를 적용하세요. \
-             exit_code와 명시적 결과 계약을 확인하세요. 진단용 stderr만으로는 FAIL이 아닙니다. \
-             실행기 또는 선언된 직접 캡처를 통해 원시 바이트를 보존하세요. 모델에 표시된 출력에서 이를 재구성하지 \
-             마세요. 도구 코드에서 식별자/해시를 비교하세요. 필수 실시간 검토를 \
-             유지하세요. EOF는 입력 누락이며 통과한 체크포인트가 아닙니다. 관리형 \
-             실행기의 stdin은 닫혀 있으며 실시간 프로그램 입력은 지원되지 않습니다. definition3의 \
-             command.input_mode를 선언하세요. 대화형 입력 요구사항은 preparation-unavailable이며 PASS가 아닙니다. \
+            "실행이나 결과 근거를 만들어내지 마세요. 모든 검증 근거를 \
+             Stage 9 재조회까지 보존하고 갱신·삭제·이동·덮어쓰기를 하지 마세요. Managed v2는 \
+             실행기가 생성한 출력만 허용하며, 기존 방식의 출력 파일은 명시적으로 선언해야 합니다.",
+            "Test starter의 실행·근거·입력 검토 규칙 전체를 적용하세요. \
+             exit_code와 명시적인 결과 계약을 확인하세요. 진단용 stderr만으로는 FAIL이 아닙니다. \
+             실행기나 선언된 직접 캡처를 통해 원시 바이트를 보존하세요. 이를 \
+             모델에 표시된 출력으로 재구성하지 마세요. 식별 정보와 해시는 도구 코드에서 비교하세요. \
+             필수 실시간 검토를 유지하세요. EOF는 입력 누락이며 검사 지점 통과가 아닙니다. 관리형 \
+             실행기의 stdin은 닫혀 있으며 프로그램의 실시간 입력은 지원하지 않습니다. definition3의 \
+             command.input_mode를 선언하세요. 대화형 입력 요구는 preparation-unavailable이지 PASS가 아닙니다. \
              query_grants_execution은 조회 권한으로만 해석하세요. current_execution은 \
-             현재 시작/봉인 조건을 설명합니다. 더 이상 권장되지 않는 execution_authorized 별칭은 \
-             기존 권한을 취소하지 않습니다. 실행 전에 충족되어야 할 조건을 다시 확인합니다. \
-             외부 PTY와 root의 review-inputs는 프로그램 stdin을 제공할 수 없습니다. 권한이 있는 \
-             native/free-form 경로만 실시간 입력을 사용할 수 있습니다. 관리형 정의를 하위 버전으로 낮추지 마세요. \
+             현재 시작·확정 조건을 설명합니다. 더 이상 권장되지 않는 execution_authorized 별칭은 \
+             기존 권한을 철회하지 않습니다. 실행 전에 필요한 긍정 조건을 다시 확인합니다. \
+             외부 PTY와 root의 review-inputs는 프로그램 stdin을 제공할 수 없습니다. 권한이 부여된 \
+             네이티브/자유 형식 경로만 실시간 입력을 사용할 수 있으며 관리형 정의를 하위 방식으로 바꾸지 마세요. \
              승인된 작업에 브라우저 검증이 포함된 경우에만 먼저 \
-             skills/ody_skills/references/browser-verification.md 문서를 BootstrapRoot 아래에서 읽으세요. \
-             경과 시간에 따른 만료는 실행 권한을 부여하거나 제거하지 않습니다.",
-            "모든 필수 검사를 실제 근거와 사유를 붙여 PASS, FAIL 또는 UNRUN으로 반환하세요. \
-             실제 반환은 root 검토 전까지 미판정 상태입니다.",
-            "예상하지 못한 첫 필수 검사 실패나 필수 근거 불일치가 발생하면 \
-             남은 검사를 중단하고 FAIL/UNRUN을 보존하세요. 계획된 부정 검사는 \
-             해당 계약에 따라 평가하세요. 제품/테스트/픽스처 코드를 수정하거나 실패한 검사를 \
+             skills/ody_skills/references/browser-verification.md를 BootstrapRoot 아래에서 읽으세요. \
+             경과 시간의 만료만으로 실행 권한이 부여되거나 제거되지는 않습니다.",
+            "각 필수 검사의 PASS, FAIL 또는 UNRUN, 이유와 근거를 반환하세요. 준비 실패 시 \
+             도달한 검사와 수행하지 못한 비교를 구분하세요. root가 반환을 검토합니다.",
+            "첫 예상 밖 필수 검사 실패 또는 필수 근거 불일치가 발생하면 \
+             남은 검사를 중지하고 FAIL/UNRUN을 보존하세요. 계획된 부정 검사는 \
+             해당 계약에 따라 평가하세요. 제품·테스트·픽스처 코드를 수정하거나 실패한 검사를 \
              같은 시도에서 다시 실행하지 마세요. 보조 오류만으로 실행 중인 프로세스를 종료하거나 \
-             필수 실시간 검토를 건너뛰지 말고 Test starter의 교정 절차를 따르세요.",
+             필수 실시간 검토를 건너뛰지 마세요. Test starter의 정정 절차를 따르세요.",
         ));
     }
     if matches!(stage, CanonicalStage::Implementation | CanonicalStage::Correction) {
         return Ok((
             STORED_STAGE_CODE_CHANGE_SET_OUTPUT_CONTRACT,
-            "작업 트리에서 변경 사항을 추론하지 말고, 이 시도가 실제로 수행한 정확한 변경 사항만 나타내세요",
-            "Ody code-evidence context가 정확한 캡처/봉인 argv를 제공합니다. 프로그램이 발급한 참조만 반환하세요",
-            "수정 전에 capture하고 수정 후 seal하며 정확한 저장 근거 참조를 반환한다",
-            "최초 before snapshot이 없으면 멈춘다; 모델 반환 분량에 맞추려고 큰 텍스트 diff를 생략하지 않는다",
+            "이번 시도의 변경만 보고하고 작업 트리에서 추론하지 마세요. 새 테스트는 \
+             준비 입력을 API와 대조하고 범위 안에서 비교까지 추적하세요.",
+            "Ody code-evidence context가 정확한 capture/seal 인수 목록을 제공합니다. 프로그램이 발급한 참조만 반환하세요",
+            "capture로 수정 전 상태를 저장하고, seal로 수정 후 상태를 확정한 뒤, 저장된 근거의 정확한 참조를 반환하세요",
+            "최초 수정 전 스냅샷이 없으면 중지하세요. 모델 반환 크기에 맞추려고 큰 텍스트 변경 내역을 생략하지 마세요",
         ));
     }
     if stage == CanonicalStage::Review {
         return Ok((
             STAGE_REVIEW_FINDING_SET_OUTPUT_CONTRACT,
-            "제품 파일을 수정하거나 이번 정확한 검수 시도 밖의 지적을 추정하지 않는다; 구현 반환이 XAVI_STAGE_CODE_CHANGE_REFERENCE_V1이면 설치된 Ody의 code-evidence read --repo-root <BootstrapRoot> --record-id <evidence_record_id>를 사용하고 --path로 실제 hunk를 선택한다; 짧은 참조만 보지 말고 저장된 변경과 직접 호출자를 검토한다",
-            "정본 출처 식별자는 호출자가 첨부하므로 출력해서는 안 됩니다",
-            "정확한 구조화 지적 사항 집합 하나를 반환하세요",
-            "정확한 검토 증거가 누락되면 중단하세요",
+            "제품 파일을 수정하거나 이번 정확한 검토 시도 범위 밖의 지적 사항을 추론하지 마세요. XAVI_STAGE_CODE_CHANGE_REFERENCE_V1 구현 반환의 경우 설치된 Ody의 code-evidence read --repo-root <BootstrapRoot> --record-id <evidence_record_id>를 사용하고 실제 변경 구간은 --path로 선택하세요. 간략한 참조만 보지 말고 저장된 변경과 직접 호출자를 검토하세요",
+            "정식 출처 식별 정보는 호출자가 첨부하므로 출력하지 마세요",
+            "변경된 테스트는 준비 입력부터 API를 거쳐 비교까지 추적하세요. 정확한 \
+             지적 사항 집합을 반환하거나 Review starter에 따라 누락된 근거를 밝히세요.",
+            "정확한 검토 근거가 없으면 중지하세요",
         ));
     }
     Ok((

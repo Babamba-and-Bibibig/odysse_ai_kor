@@ -39,20 +39,15 @@ pub(super) fn response_notice(
     input: &CodexHookInput,
 ) -> Option<String> {
     match response {
-        CodexHookResponse::DenyPreTool { reason } | CodexHookResponse::Block { reason } => {
-            return Some(format!(
-                "{}: {}",
-                if input.is_pre_tool_use() {
-                    "실행 전 거부"
-                } else {
-                    "조건 미충족으로 계속 요청"
-                },
-                short_text(reason)
-            ));
+        // The encoder appends the reason after resolving and masking the denied target.
+        CodexHookResponse::DenyPreTool { .. } | CodexHookResponse::Block { .. } => {
+            return Some(if input.is_pre_tool_use() {
+                "실행 전 거부"
+            } else {
+                "조건 미충족으로 계속 요청"
+            }.into());
         }
-        CodexHookResponse::DenyPermission { message } => {
-            return Some(format!("권한 요청 거부: {}", short_text(message)));
-        }
+        CodexHookResponse::DenyPermission { .. } => return Some("권한 요청 거부".into()),
         CodexHookResponse::AllowPermission => return Some("권한 요청 허용".into()),
         CodexHookResponse::AllowPreToolWithUpdatedInput { .. } => return None,
         CodexHookResponse::AddPostToolContext { .. } => {
@@ -196,7 +191,15 @@ impl ToolActivity<'_> {
     #[must_use]
     pub fn failure_notice(self) -> Option<String> {
         let response = self.response?;
-        if self.tool_name == "Bash"
+        let name = self.tool_name.rsplit('.').next().unwrap_or(self.tool_name);
+        let parsed;
+        let response = if matches!(name, "exec_command" | "write_stdin" | "shell_command")
+            && let Some(text) = response.as_str()
+        {
+            parsed = serde_json::from_str::<Value>(text).ok()?;
+            &parsed
+        } else { response };
+        if matches!(name, "Bash" | "exec_command" | "write_stdin" | "shell_command")
             && let Some(code) = response.get("exit_code").and_then(Value::as_i64)
             && code != 0
         {

@@ -36,6 +36,14 @@ impl Delivery {
             .then(||json!({"session":identity["session"],"boundary":identity["boundary"],
                 "epoch":identity["epoch"],"cycle":identity["intent"]["cycle"]}))
     }
+    /// A name for two explanatory fields retained by the caller. It carries
+    /// no source version, execution data, or claim of successful delivery.
+    pub(crate) fn guidance_key(&self, operation: &Value) -> Option<String> {
+        let scope = Self::field_scope(&self.identity)?;
+        let shell = operation.get("project_shell_command_usage")?;
+        let assistance = operation.get("assistance")?;
+        Some(hash(&serde_json::to_vec(&(scope, shell, assistance)).ok()?))
+    }
     fn field_path(&self)->Option<PathBuf> {
         Self::field_scope(&self.identity).map(|scope|self.path.with_file_name(
             format!("fields-{}.json",hash(scope.to_string().as_bytes()))))
@@ -50,19 +58,28 @@ impl Delivery {
         let mut value:Value=serde_json::from_slice(output)?;
         let fields=value.as_object_mut().ok_or("query output is not an object")?;
         let mut reused=serde_json::Map::new();
+        let mut verified = std::collections::HashMap::new();
         for (key,reference) in saved["fields"].as_object().ok_or("field index absent")? {
             let Some(current)=fields.get(key) else{continue};
             if key=="cycle_id" || key=="reused_fields" {continue}
             let path=PathBuf::from(reference["retained_result"].as_str().ok_or("field receipt absent")?);
             if path.parent()!=self.path.parent(){return Err("field receipt escaped cache".into())}
-            let receipt:Value=serde_json::from_slice(&fs::read(&path)?)?;
-            let text=receipt["output"].as_str().ok_or("field output absent")?;
-            if receipt["version"]!=self.version || receipt["delivered"]!=true
-                || receipt["sha256"]!=hash(text.as_bytes())
-                || Self::field_scope(&receipt["identity"])!=Self::field_scope(&self.identity) {return Err("field delivery differs".into())}
-            let prior:Value=serde_json::from_str(text)?;
+            let (prior, digest) = match verified.entry(path.clone()) {
+                std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    let receipt: Value = serde_json::from_slice(&fs::read(&path)?)?;
+                    let text = receipt["output"].as_str().ok_or("field output absent")?;
+                    let digest = hash(text.as_bytes());
+                    if receipt["version"] != self.version || receipt["delivered"] != true
+                        || receipt["sha256"] != digest
+                        || Self::field_scope(&receipt["identity"]) != Self::field_scope(&self.identity) {
+                        return Err("field delivery differs".into());
+                    }
+                    entry.insert((serde_json::from_str::<Value>(text)?, digest))
+                }
+            };
             if prior.get(key)!=Some(current){continue}
-            let reference=json!({"retained_result":path,"field":key,"sha256":receipt["sha256"]});
+            let reference=json!({"retained_result":path,"field":key,"sha256":digest});
             // Do not replace tiny fields with a larger reference.
             if current.to_string().len()<=reference.to_string().len()+32 {continue}
             reused.insert(key.clone(),reference);
@@ -223,5 +240,5 @@ pub(crate) fn rewrite(root:&Path,input:&ody_project_system::codex_hook::CodexHoo
     let command=argv.iter().map(|s|quote(s)).collect::<Vec<_>>().join(" ");
     let mut updated=bash.tool_input().clone();updated["command"]=json!(command);
     let updated=CodexHookResponse::AllowPreToolWithUpdatedInput{updated_input:updated};
-    match response {CodexHookResponse::WithNotice{notice:Some(notice),..}=>updated.with_notice(notice),_=>updated}
+    match response {CodexHookResponse::WithNotice{notice:Some(notice),kind,..}=>updated.with_notice_kind(kind,notice),_=>updated}
 }

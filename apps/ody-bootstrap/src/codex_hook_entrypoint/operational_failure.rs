@@ -42,6 +42,6 @@ pub(super) fn route(
     let response = if input.stop().is_some() { CodexHookResponse::FinalizeRootStop { reason:notice } }
         else if input.is_pre_tool_use() { CodexHookResponse::DenyPreTool { reason:notice } }
         else if input.event_name() == "PermissionRequest" { CodexHookResponse::DenyPermission { message:notice } }
-        else { CodexHookResponse::Continue.with_notice(notice) };
+        else { CodexHookResponse::Continue.with_notice_kind(CodexHookNoticeKind::Error, notice) };
     Ok(Some(terminal::StopBoundaryOutcome::new(response, None)))
 }

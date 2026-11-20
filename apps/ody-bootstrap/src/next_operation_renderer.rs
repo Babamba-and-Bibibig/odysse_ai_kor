@@ -97,6 +97,12 @@ impl OperationIntent {
 }
 
 pub(crate) fn render(contract: &NextOperationContract, context: RenderContext<'_>) -> String {
+    render_base(contract, context, false)
+}
+
+// Build the four auxiliary summaries directly. Their executable payloads belong
+// to the full view and are never consumed by the actionable view.
+fn render_base(contract: &NextOperationContract, context: RenderContext<'_>, actionable: bool) -> String {
     let refresh = refresh_command(contract, context);
     let initial_review = contract.initial_review_operation();
     let followup_review = contract.followup_review_operation();
@@ -105,7 +111,12 @@ pub(crate) fn render(contract: &NextOperationContract, context: RenderContext<'_
     let stage_transition = contract.stage_transition_operation();
     let partial_report = contract.partial_report_operation();
     let mut stdin_delivery = std::collections::BTreeMap::new();
-    for operation in [Some(contract), initial_review.as_ref(), followup_review.as_ref(), omission_report.as_ref(), runtime_recovery.as_ref(), stage_transition.as_ref(), partial_report.as_ref()].into_iter().flatten() {
+    let alternatives = [
+        initial_review.as_ref(), followup_review.as_ref(), omission_report.as_ref(),
+        runtime_recovery.as_ref(), stage_transition.as_ref(), partial_report.as_ref(),
+    ];
+    let stdin_sources = if actionable { &[][..] } else { alternatives.as_slice() };
+    for operation in std::iter::once(contract).chain(stdin_sources.iter().copied().flatten()) {
         if operation.operation().is_some_and(is_mutating_operation) {
             let payload = operation.inputs().iter().any(|input| input.origin() == RequiredInputOrigin::StdinPayload);
             stdin_delivery.insert(if payload { "payload" } else { "empty" }, stdin_delivery_instructions(payload));
@@ -114,11 +125,19 @@ pub(crate) fn render(contract: &NextOperationContract, context: RenderContext<'_
     let auxiliary = |operation: &NextOperationContract| {
         format!("{{{}}}", render_operation_fields(operation, context))
     };
+    let review = |operation: &NextOperationContract| {
+        if actionable {
+            format!("{{\"operation\":{},\"disposition\":{}}}",
+                optional_debug(operation.operation()), debug_value(operation.disposition()))
+        } else {
+            auxiliary(operation)
+        }
+    };
     format!(
         "{{\"schema\":\"xavi.next_operation.v1\",\
          \"snapshot\":{{\"cycle_id\":{},\"head_order\":{},\"head_hash\":{}}},\
          \"state\":{},\"stage\":{},\"attempt\":{},{},\"stdin_delivery_instructions\":{},\
-         \"project_shell_command_usage\":\"프로젝트 프로그램 명령에 project_shell_command_prefix를 적용하세요. 공통 Ody 문서와 프롬프트 파일은 절대 경로로 읽고, BootstrapRoot 기준 상대 경로로 문서를 읽을 때는 프로젝트 접두사를 붙이지 마세요. Git 문서 조회에서는 각 파일을 추적하는 저장소를 -C로 명시적으로 선택해야 합니다. Ody 문서는 BootstrapRoot를, 프로젝트 문서 9개는 BootstrapRoot에서 project/doc/<file>을 사용하거나 ProjectRoot에서 doc/<file>을 사용하세요. ls-files --error-unmatch -- <exact files>로 추적 여부를 확인한 뒤 diff --check를 수행하세요. 빈 diff만으로는 문서 검사 통과로 볼 수 없습니다. 두 저장소가 모두 문서를 추적하면 두 기준선을 모두 보고하세요. 공식 Ody executable/argv는 cd, 환경 래퍼 또는 리디렉션 없이 독립 명령으로 제출하세요. actionable에서는 argv/argv_bindings를 직접 사용하세요. full 뷰에만 별도의 inline_input 객체가 있습니다.\",\
+         \"project_shell_command_usage\":\"프로젝트 프로그램 명령에는 project_shell_command_prefix를 적용하세요. 공통 Ody 문서와 프롬프트 파일은 절대 경로로 읽고, BootstrapRoot-relative 문서 읽기에는 프로젝트 접두사를 붙이지 마세요. Git 문서 조회는 -C로 각 파일을 추적하는 저장소를 명시적으로 선택해야 합니다. Ody 문서는 BootstrapRoot를 사용하고, 아홉 프로젝트 문서는 BootstrapRoot에서 project/doc/<file>을 사용하거나 ProjectRoot에서 doc/<file>을 사용하세요. ls-files --error-unmatch -- <exact files>로 추적 여부를 확인한 뒤 diff --check를 실행하세요. 빈 diff만으로 문서 검사를 통과한 것은 아닙니다. 두 저장소가 모두 문서를 추적하면 두 기준선을 모두 보고하세요. 공식 Ody executable/argv는 단독 명령으로 제출하고 cd, 환경 래퍼 또는 리디렉션을 붙이지 마세요. actionable에서는 해당 argv/argv_bindings를 직접 사용하세요. full 뷰에만 별도의 inline_input 객체가 있습니다.\",\
          \"refresh_argv\":{},\"refresh_argv_bindings\":{},\"launch\":{},\"delegation_recovery\":{},\"initial_review\":{},\"followup_review\":{},\"followup_launch\":{},\"prepared_instruction\":{},\"omission_report\":{},\"delegated_review_argv\":{},\"runtime_recovery\":{},\"runtime_recovery_context\":{},\"stage_transition\":{},\"partial_report\":{},\"observed_timing\":{},\"verification_view\":{}}}",
         json_string(contract.cycle_id()),
         contract.snapshot_head_order(),
@@ -136,8 +155,8 @@ pub(crate) fn render(contract: &NextOperationContract, context: RenderContext<'_
             .launch()
             .map_or_else(|| "null".to_owned(), |launch| render_launch(launch, context)),
         recovery::render_recovery(contract),
-        initial_review.as_ref().map_or_else(|| "null".to_owned(), auxiliary),
-        followup_review.as_ref().map_or_else(|| "null".to_owned(), auxiliary),
+        initial_review.as_ref().map_or_else(|| "null".to_owned(), review),
+        followup_review.as_ref().map_or_else(|| "null".to_owned(), review),
         contract.followup_launch().map_or_else(
             || "null".to_owned(),
             |(target, message)| {
@@ -158,7 +177,7 @@ pub(crate) fn render(contract: &NextOperationContract, context: RenderContext<'_
                 )
             }
         ),
-        omission_report.as_ref().map_or_else(|| "null".to_owned(), auxiliary),
+        omission_report.as_ref().map_or_else(|| "null".to_owned(), review),
         if let Some(repository_root) = context.repository_root.filter(|_| omission_report.is_some())
         {
             serde_json::json!([
@@ -178,8 +197,9 @@ pub(crate) fn render(contract: &NextOperationContract, context: RenderContext<'_
         } else {
             "null".to_owned()
         },
-        runtime_recovery.as_ref().map_or_else(|| "null".to_owned(), auxiliary),
-        serde_json::json!(contract.runtime_recovery_context()).to_string(),
+        runtime_recovery.as_ref().map_or_else(|| "null".to_owned(), review),
+        if actionable && contract.operation() != Some(NextOperation::RuntimeRecovery) { "null".into() }
+        else { serde_json::json!(contract.runtime_recovery_context()).to_string() },
         stage_transition.as_ref().map_or_else(|| "null".to_owned(), auxiliary),
         partial_report.as_ref().map_or_else(|| "null".to_owned(), auxiliary),
         serde_json::json!(contract.observed_timing()).to_string(),
@@ -247,15 +267,19 @@ pub(crate) fn render_actionable(
     contract: &NextOperationContract,
     context: RenderContext<'_>,
 ) -> Result<String, serde_json::Error> {
-    let mut value: serde_json::Value = serde_json::from_str(&render(contract, context))?;
+    serde_json::to_string(&actionable_value(contract, context)?)
+}
+
+pub(crate) fn actionable_value(
+    contract: &NextOperationContract,
+    context: RenderContext<'_>,
+) -> Result<serde_json::Value, serde_json::Error> {
+    let mut value: serde_json::Value = serde_json::from_str(&render_base(contract, context, true))?;
     let mut additional = Vec::new();
     for key in ["initial_review", "followup_review", "omission_report", "runtime_recovery"] {
         if let Some(operation) = value.as_object_mut().and_then(|object| object.remove(key)) {
             if !operation.is_null() {
-                additional.push(serde_json::json!({
-                    "operation": operation["operation"],
-                    "disposition": operation["disposition"],
-                }));
+                additional.push(operation);
             }
         }
     }
@@ -293,7 +317,7 @@ pub(crate) fn render_actionable(
     value["assistance"] = serde_json::json!({
         "argv_prefix":[context.executable,"assist"],
         "operations":crate::work_assist::OPERATIONS,
-        "usage":"이미 관측한 JSON을 --input-json 또는 --input-stdin true로 제공하고 --max-bytes로 전체 출력 한도를 명시하세요. 아직 읽지 않은 페이지는 이전 페이지의 --offset과 --sha256을 함께 사용해 이어 읽으세요. 이 기능은 자료만 준비하며 원래 argv·출처·행위자·검증기가 권위를 유지합니다."
+        "usage":"이미 관측한 JSON을 --input-json 또는 --input-stdin true로 제공하고 --max-bytes로 전체 출력 예산을 명시하세요. 읽지 않은 페이지는 이전 페이지의 --offset과 --sha256을 모두 사용해 이어 읽으세요. 이는 데이터 준비만 수행하며, 원래 인수 목록·출처·행위자·검증기가 계속 권위 있는 기준입니다."
     });
     value["additional_operations"] = serde_json::json!(additional);
     value["details_argv"] = serde_json::json!(details.argv);
@@ -307,9 +331,9 @@ pub(crate) fn render_actionable(
                 }
             }
         }
-        value["verification_view"]["input_detail"] = serde_json::json!("이미 검토한 검사 입력을 사용하세요. 전체 식별 정보가 필요하면 details_argv로 복원하세요. 해시는 영향 검토를 대신하지 않습니다.");
+        value["verification_view"]["input_detail"] = serde_json::json!("이미 검토한 검사 입력을 사용하세요. 필요하면 details_argv로 전체 식별 정보를 복원할 수 있습니다. 해시는 영향 검토를 대신하지 않습니다.");
     }
-    serde_json::to_string(&value)
+    Ok(value)
 }
 
 pub(crate) fn operation_intent(

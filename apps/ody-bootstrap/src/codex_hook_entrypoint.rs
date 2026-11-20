@@ -1193,7 +1193,7 @@ fn reconcile_case4_bash_post(
                     observation,
                     "Ody 명령 실행이 시작됐지만 결과를 확정하지 못했습니다(PartialOrUnknownEffect). 저장된 재실행 금지 상태를 유지합니다. 같은 명령을 다시 실행하지 마세요.",
                 ),
-            }));
+            }.with_notice_kind(CodexHookNoticeKind::Error, "보호 명령의 실행 결과 미확인 · 같은 명령을 재실행하지 마세요.")));
         }
         if matches!(outcome, BashAdmissionPostOutcome::FreshExecution { .. }) {
             let notice = match activity_trace::record_command_sources(
@@ -1208,7 +1208,7 @@ fn reconcile_case4_bash_post(
                     *observations_replayed = Some(false);
                     return Ok(Some(CodexHookResponse::AddPostToolContext {
                         context: format!("명령 결과는 확정됐으나 활동 기록에 실패했습니다: {error}"),
-                    }.with_notice("명령 결과 확인 · 활동 기록 실패")));
+                    }.with_notice_kind(CodexHookNoticeKind::Error, "명령 결과 확인 · 활동 기록 실패")));
                 }
             };
             let notice = notice.unwrap_or_else(|| match outcome.admission().operation() {
@@ -1218,10 +1218,10 @@ fn reconcile_case4_bash_post(
             return Ok(Some(CodexHookResponse::Continue.with_notice(notice)));
         }
         if matches!(outcome, BashAdmissionPostOutcome::PreEffectRejected { .. }) {
-            return Ok(Some(CodexHookResponse::Continue.with_notice("보호 명령 실행 전 거부 확인")));
+            return Ok(Some(CodexHookResponse::Continue.with_notice_kind(CodexHookNoticeKind::Error, "보호 명령 실행 전 거부 확인")));
         }
         if matches!(outcome, BashAdmissionPostOutcome::ConfirmedNoEffect { .. }) {
-            return Ok(Some(CodexHookResponse::Continue.with_notice(
+            return Ok(Some(CodexHookResponse::Continue.with_notice_kind(CodexHookNoticeKind::Error,
                 "판단 기록의 미커밋 확인; 새 실행은 별도 입장 검증 필요",
             )));
         }
@@ -1975,7 +1975,8 @@ fn handle_project(
     stdin.read_to_end(&mut raw)?;
     let input = CodexHookInput::parse(raw)?;
     if let Some(response) = termination::accept_end_before_observation(args, &input)? {
-        stdout.write_all(&response.encode(&input)?)?;
+        let end_state = Ok(stage_notice::NoticeState { label: "사용자 종료 요청".into(), closeout: None });
+        stdout.write_all(&stage_notice::event_output(args, &input, &response, Some(&end_state), &mut HookReadPhase::default())?)?;
         stdout.flush()?;
         if let Err(error)=project_documents::acknowledge_output(args,&response) {
             eprintln!("Ody 프로젝트 문맥은 출력됐지만 전달 영수증 저장은 실패했습니다: {error}");
@@ -2133,24 +2134,27 @@ fn handle_project(
             return Err(format!("{notice}\n활동 기록 확인: {}", trace_errors.join("; ")).into());
         }
     };
-    // All notices for this delivery share the post-routing closeout projection.
-    // A silent wait/replay must not trigger a display query of its own.
-    let show_state = input.session_start().is_none() && replayed != Some(true)
-        && (input.user_prompt().is_some()
-            || activity_trace::tool_notice(&input, &response, trace.as_ref()).is_some());
+    // Resolve the closeout label only for the matching user operation or an actual diagnostic.
+    let show_state = input.user_prompt().is_some_and(|p| is_user_termination_prompt(p.prompt()))
+        || (input.session_start().is_none() && replayed != Some(true)
+            && stage_notice::event_action(&response).is_some());
     let display = show_state.then(|| stage_notice::current_in_phase(args, &mut reads));
-    let closeout = display.as_ref().and_then(|result| result.as_ref().ok())
-        .and_then(|display| display.closeout.as_ref());
     if let Some(Ok(display)) = &display {
         response = display.accept_user_closeout(&input, response);
     }
-    if input.is_observation_only() && trace.is_none() {
+    if input.is_observation_only() && trace.is_none()
+        && !matches!(response.control_response(), CodexHookResponse::DenyPermission { .. }) {
         response = response.without_notice();
     }
-    if trace.is_some()
-        && let Some(notice) = input.tool_activity().and_then(|tool| tool.failure_notice())
-    {
-        response = response.with_notice_kind(CodexHookNoticeKind::Error, notice);
+    if let Some(tool) = input.tool_activity() && let Some(failure) = tool.failure_notice() {
+        let prior = match &response {
+            CodexHookResponse::WithNotice { kind: CodexHookNoticeKind::Error, notice: Some(text), .. }
+                if text != &failure => format!(" · {text}"),
+            _ => String::new(),
+        };
+        let actor = trace.as_ref().map_or("도구", activity_trace::ActivityTrace::notice_actor);
+        response = response.with_notice_kind(CodexHookNoticeKind::Error,
+            format!("{failure}{prior} · {actor} · {} · 호출 {}", tool.tool_name, tool.call_id));
     }
     if replayed == Some(true) && input.session_start().is_none() {
         response = response.without_notice();
@@ -2173,7 +2177,8 @@ fn handle_project(
         response =
             response.with_notice_kind(CodexHookNoticeKind::Error, format!("{failure}활동 기록 실패: {}", trace_errors.join("; ")));
     }
-    if let Some(notice) = activity_trace::tool_notice_with_closeout(&input, &response, trace.as_ref(), closeout) {
+    if response.denial_summary().is_some() && replayed != Some(true)
+        && let Some(notice) = activity_trace::tool_notice(&input, &response, trace.as_ref()) {
         let kind = activity_trace::tool_notice_kind(&input, &response);
         response = response.with_notice_kind(kind, notice);
     }
@@ -2192,7 +2197,7 @@ fn handle_project(
         },
         _ => response,
     };
-    let encoded = stage_notice::encode_in_phase(args, &input, &response, display.as_ref(), &mut reads)?;
+    let encoded = stage_notice::event_output(args, &input, &response, display.as_ref(), &mut reads)?;
     let progress = trace.as_ref().and_then(|trace| {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
         match trace.prepare_report_in_phase(&input, &response, replayed, now, &mut reads) {
@@ -2213,7 +2218,6 @@ fn handle_project(
         },
         None => (encoded, None),
     };
-    let encoded = local_tool_notice::decorate(args, &input, encoded);
     let (encoded, observation_notice) = if let Some(notice) = observation_notice {
         match notice.decorate(&encoded) {
             Ok(decorated)=>(decorated,Some(notice)),
@@ -2223,6 +2227,9 @@ fn handle_project(
             }
         }
     } else { (encoded,None) };
+    let encoded = if progress.is_some() || observation_notice.is_some() || stage_notice::event_action(&response).is_some() {
+        local_tool_notice::decorate(args, &input, encoded)
+    } else { encoded };
     let encoded = if encoded.len() < 8192 { encoded } else { (|| -> EntryResult<Vec<u8>> {
         let options = CliOptions::parse(args)?;
         let root = Path::new(options.required_non_blank("repo-root")?);
@@ -2281,7 +2288,7 @@ fn handle_project_response_in_phase(
                 reads.clear();
                 return response;
             }
-            CodexHookResponse::Continue.with_notice(stage_notice::with_label(&format!(
+            CodexHookResponse::Continue.with_notice_kind(CodexHookNoticeKind::Error, stage_notice::with_label(&format!(
                 "Ody 시작 상태를 확인하지 못했습니다: {error}. 작업싸이클을 자동 재개하지 않습니다. 기존 연결을 확인한 뒤 수동 복구 {FORMAL_CYCLE_RECOVERY_MARKER} 또는 종료 {FORMAL_CYCLE_END_MARKER}를 선택하세요."
             ), stage_notice::unavailable_label()))
         }));
@@ -2309,13 +2316,13 @@ fn handle_project_response_in_phase(
             match response {
                 CodexHookResponse::WithNotice { response, notice, .. } => CodexHookResponse::WithNotice {
                     response,
-                    kind: CodexHookNoticeKind::ActionRequired,
+                    kind: CodexHookNoticeKind::Error,
                     notice: Some(match notice {
                         Some(existing) => format!("{existing}\n{guidance}"),
                         None => guidance,
                     }),
                 },
-                other => other.with_notice(guidance),
+                other => other.with_notice_kind(CodexHookNoticeKind::Error, guidance),
             }
         } else { response });
     }
@@ -2787,7 +2794,7 @@ fn handle_project_response_in_phase(
                         ).into_response());
                     }
                     return if released {
-                        project_documents::after_release(&bound_root, context.database_path(), input, response)
+                        project_documents::after_release(&bound_root, context.database_path(), input, response).map(stage_notice::ended)
                     } else { Ok(response) };
                 }
                 if input.subagent_start().is_some() {
@@ -3026,7 +3033,7 @@ fn handle_project_response_in_phase(
             ProjectHookAssociation::Unbound => {
                 if input.stop().is_some() {
                     return Ok(operational_exit::reconcile_terminal_stop(&manager, installation_id, bootstrap_root, input)
-                        .unwrap_or_else(|error| CodexHookResponse::Continue.with_notice(format!(
+                        .unwrap_or_else(|error| CodexHookResponse::Continue.with_notice_kind(CodexHookNoticeKind::Error, format!(
                             "Ody 오류 종료의 남은 이력 처리를 완료하지 못했습니다: {error}. 자동 재개 연결은 해제된 상태이며 같은 작업을 반복하도록 강제하지 않습니다."
                         ))));
                 }
@@ -3043,14 +3050,14 @@ fn handle_project_response_in_phase(
                     return Ok(response);
                 }
                 if let Err(error) = operational_exit::review_before_new_cycle(&manager, installation_id, bootstrap_root) {
-                    return Ok(CodexHookResponse::Continue.with_notice(format!(
+                    return Ok(CodexHookResponse::Continue.with_notice_kind(CodexHookNoticeKind::Error, format!(
                         "새 작업싸이클을 시작하지 않았습니다. 이전 오류 종료의 실행·기록 검토가 필요합니다: {error}. 현재 일반 대화와 Ody 유지보수는 계속할 수 있습니다."
                     )));
                 }
                 if let Err(error) = crate::project_history_entrypoint::prepare_history_for_start(
                     &manager, installation_id, bootstrap_root, project_root, input, &captured_at(),
                 ) {
-                    return Ok(CodexHookResponse::Continue.with_notice(format!(
+                    return Ok(CodexHookResponse::Continue.with_notice_kind(CodexHookNoticeKind::Error, format!(
                         "새 작업싸이클을 시작하지 않았습니다. 이전 싸이클의 이력과 종료 근거 확인이 필요합니다: {error}. 현재 일반 대화와 Ody 유지보수는 계속할 수 있습니다."
                     )));
                 }
@@ -3244,7 +3251,7 @@ fn handle_project_response_in_phase(
                 if release_authority == Some(StopReleaseAuthority::PlanChange) {
                     let snapshot = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(context.database_path(), context.cycle_id())?;
                     let row = snapshot.records().last().ok_or("조기 종료 원본 근거가 없습니다")?;
-                    return Ok(CodexHookResponse::Continue.with_notice(
+                    return Ok(CodexHookResponse::Continue.with_notice_kind(CodexHookNoticeKind::Error,
                         ody_application::services::stage3_early_termination::briefing(snapshot.records(), row,
                             &format!("종료 이력은 결속됐지만 연결 정리는 미완료입니다: {error}. 같은 종료 기록의 정리만 재시도하세요."))?));
                 }
@@ -3257,10 +3264,11 @@ fn handle_project_response_in_phase(
                 let row = snapshot.records().last().ok_or("조기 종료 원본 근거가 없습니다")?;
                 let briefing = ody_application::services::stage3_early_termination::briefing(
                     snapshot.records(), row, "종료 이력 결속과 작업싸이클 연결 정리를 완료했습니다. HTML 보고서는 생성하지 않았습니다.")?;
-                return Ok(response.with_notice(briefing));
+                return Ok(response.with_notice_kind(CodexHookNoticeKind::StageEnded, briefing));
             }
             return if release_authority.is_some() {
-                project_documents::after_release(&root, context.database_path(), input, response)
+                let response = project_documents::after_release(&root, context.database_path(), input, response)?;
+                Ok(stage_notice::ended(response))
             } else { Ok(response) };
         }
         let delegated_view = match state.view() {
@@ -3407,12 +3415,12 @@ fn association_failure_response(
         return Ok(CodexHookResponse::DenyPreTool { reason });
     }
     if input.tool_activity().is_some() {
-        return Ok(CodexHookResponse::AddPostToolContext { context: reason });
+        return Ok(CodexHookResponse::AddPostToolContext { context: reason.clone() }.with_notice_kind(CodexHookNoticeKind::Error, reason));
     }
     if input.stop().is_some() {
         // An unavailable installation cannot authorize mutation. It also cannot force
         // unlimited model turns to repair the same unavailable association.
-        return Ok(CodexHookResponse::Continue.with_notice(reason));
+        return Ok(CodexHookResponse::Continue.with_notice_kind(CodexHookNoticeKind::Error, reason));
     }
     if input.user_prompt().is_some()
         || input.subagent_stop().is_some_and(|stop| !stop.stop_hook_active())
@@ -3434,7 +3442,7 @@ fn casual_recovery_notice_best_effort_in_phase(
         }
         CodexHookResponse::AddUserPromptContext {
             context: format!("Ody 자동 연결을 완료하지 못했습니다: {error}. 기존 작업싸이클과 단계 제한은 유지됩니다. 저장된 근거를 확인한 뒤 수동 복구 {FORMAL_CYCLE_RECOVERY_MARKER} 또는 종료 {FORMAL_CYCLE_END_MARKER}를 선택할 수 있습니다. 복구 표식은 절차 요청이며 저장 무결성 오류의 해결을 보장하지 않습니다. 자동 연결 실패·도구 거부·응답 Stop·사용자 종료를 구분하여 실제 실패 범위와 필요한 결정을 설명하세요."),
-        }
+        }.with_notice_kind(CodexHookNoticeKind::Error, format!("Ody 자동 연결 실패: {error}"))
     })
 }
 
@@ -3458,7 +3466,7 @@ fn active_session_notice_in_phase(args: &[String], reads: &mut HookReadPhase) ->
             )));
         }
         ProjectHookAssociation::Pending(cycle) => {
-            return Ok(CodexHookResponse::Continue.with_notice(stage_notice::with_label(&format!(
+            return Ok(CodexHookResponse::Continue.with_notice_kind(CodexHookNoticeKind::Error, stage_notice::with_label(&format!(
                 "Ody 작업싸이클 {cycle}의 시작 준비가 완료되지 않았습니다. 작업 설명을 아직 확인할 수 없으며 자동 재개하지 않습니다. 기존 시작 입력과 저장 상태를 확인하세요."
             ), "시작 대기")));
         }
@@ -3517,7 +3525,10 @@ fn active_session_notice_in_phase(args: &[String], reads: &mut HookReadPhase) ->
                 stage.number(),
             )
     };
-    Ok(CodexHookResponse::Continue.with_notice(stage_notice::with_label(&format!(
+    let kind = if matches!(state.view(), CycleStateView::Blocked(_) | CycleStateView::InterruptHandoffPending(_)) {
+        CodexHookNoticeKind::Error
+    } else { CodexHookNoticeKind::Status };
+    Ok(CodexHookResponse::Continue.with_notice_kind(kind, stage_notice::with_label(&format!(
         "{status} 작업: {}.{pending}",
         cycle_request_summary(snapshot.records()),
     ), &display.label)))
@@ -3664,7 +3675,7 @@ fn casual_recovery_notice_in_phase(
         ) && authority.runtime_session_id() == input.runtime_session_id()
             && records.last().is_some_and(|record| record.source().payload() == input.raw())
         {
-            return clarification::observe(input, &context, &root);
+            return clarification::observe(input, &context, &root, None);
         }
         return next_operation_response(context.database_path(), &root);
     }
@@ -3675,16 +3686,17 @@ fn casual_recovery_notice_in_phase(
         ) {
             let continuation =
                 user_continuation::observe_in_snapshot(input, &context, &root, &authority, installation_id, snapshot);
-            let candidate = clarification::observe(input, &context, &root).unwrap_or_else(|error| {
+            let continuation_text = match &continuation {
+                Ok(CodexHookResponse::AddUserPromptContext { context }) => Some(context.as_str()),
+                _ => None,
+            };
+            let candidate = clarification::observe(input, &context, &root, continuation_text).unwrap_or_else(|error| {
                 CodexHookResponse::AddUserPromptContext {
                     context: format!("Ody 답변 후보를 보관하지 못했습니다: {error}. 저장된 대기는 유지됩니다. 원문이나 사용자 이벤트를 만들어 재개하지 마세요."),
                 }
             });
             return Ok(match continuation {
-                Ok(CodexHookResponse::Continue) => candidate,
-                Ok(CodexHookResponse::AddUserPromptContext { context }) => {
-                    candidate.with_notice(context)
-                }
+                Ok(CodexHookResponse::Continue | CodexHookResponse::AddUserPromptContext { .. }) => candidate,
                 Ok(response) => response,
                 Err(error) => CodexHookResponse::AddUserPromptContext {
                     context: format!(
@@ -3698,7 +3710,7 @@ fn casual_recovery_notice_in_phase(
     let response = route_ongoing_runtime_recovery(input, context.database_path(), &root)?;
     if matches!(state.view(), CycleStateView::Waiting { reason: WaitReason::UserClarification, .. })
     {
-        return clarification::observe(input, &context, &root);
+        return clarification::observe(input, &context, &root, None);
     }
     Ok(response)
 }
@@ -5348,7 +5360,9 @@ fn route_delegated_post_in_snapshot(
     } else {
         format!("{} 담당 지시 접수 확인 — 결과 대기", stage_work_name(injection.attempt().stage()))
     };
-    Ok(CodexHookResponse::Continue.with_notice_kind(CodexHookNoticeKind::Status, notice))
+    let worker = observation.logical_task_handle().or(observation.runtime_agent_candidate()).unwrap_or(&logical_task_name);
+    Ok(CodexHookResponse::Continue.with_notice_kind(CodexHookNoticeKind::AgentCreated,
+        format!("새 담당 생성 · {worker}\n{notice}")))
 }
 
 fn bind_retained_start_after_post(database: &Path, root: &RootContext<'_>) -> EntryResult<()> {
@@ -5691,7 +5705,7 @@ fn route_subagent_stop(
                 "Ody 반환 원문 보관 실패; canonical 확정 여부를 주장할 수 없습니다: {error}"
             );
             return Ok(if stop.stop_hook_active() {
-                CodexHookResponse::Continue.with_notice(reason)
+                CodexHookResponse::Continue.with_notice_kind(CodexHookNoticeKind::Error, reason)
             } else {
                 CodexHookResponse::Block { reason }
             });
@@ -5722,7 +5736,7 @@ fn route_subagent_stop(
             let extra = failure
                 .err()
                 .map_or_else(String::new, |e| format!("; 실패 관찰 추가 기록 실패: {e}"));
-            CodexHookResponse::FinalizeSubagentStop.with_notice(format!(
+            CodexHookResponse::FinalizeSubagentStop.with_notice_kind(CodexHookNoticeKind::Error, format!(
                 "담당 반환 보관 — 정식 연결 대기: {error}{extra}. 원래 실행의 완료를 확인한 뒤 후속 복구 경계에서 처리합니다."
             ))
         }

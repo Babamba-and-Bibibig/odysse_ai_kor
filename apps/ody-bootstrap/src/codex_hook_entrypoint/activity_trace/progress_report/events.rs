@@ -311,9 +311,9 @@ impl ActivityTrace {
         let label = event.label;
         let stage = display.label;
         let context = format!(
-            "사건별 진행 보고: {label}. 현재 {stage}. 원인 확정을 기다리지 말고 이미 받은 근거로 현재 작업·마지막 실제 결과·막힘·입력이 필요한 주체와 전달 경로·다음 행동을 사용자에게 짧게 설명하세요. 정상 승인·담당·명령 대기는 실패가 아니며 같은 실행과 권한을 유지합니다. 새 알림은 담당 완료나 PASS의 증거가 아닙니다. 첫 대기 설명 뒤 같은 상태의 timeout을 재보고하거나 보고용 조회·검사·감시기·모델 깨움을 만들지 마세요. 활동 중1분 소통은 실제 root 차례에서 적용하며 호스트가 차례를 주지 않는 동안 정확한 발언 간격을 보장하지 않습니다. 이 출력 영수증과 실제 agentMessage, 사용자 화면 표시·읽음은 별개이며 미관측은 미확인입니다."
+            "사건별 진행 보고: {label}. 현재 {stage}. 확인한 사실과 영향, 다음 행동을 3~4줄로 보고하세요. 원래 도구 결과와 권한을 유지하세요."
         );
-        Ok(Some(ProgressReport { _guard: guard, path: self.path.clone(),
+        Ok(Some(ProgressReport { accompanying: Vec::new(), stage_notice: None, _guard: guard, path: self.path.clone(),
             receipt: RawEvidenceInput { event_id, cycle_id: self.cycle.clone(),
                 user_turn_id: input.runtime_turn_id().map(str::to_owned), kind: REPORT_KIND.into(),
                 role_name: "Orchestra".into(), summary: format!("{label} 문맥 출력 · 실제 발언은 별도"),

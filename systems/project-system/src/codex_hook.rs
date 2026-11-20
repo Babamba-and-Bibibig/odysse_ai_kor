@@ -26,6 +26,7 @@ use ody_domain::canonical_evidence::{
 };
 
 pub mod activity;
+mod denial_notice;
 pub mod product_effect;
 mod shell_directory;
 pub mod storage;
@@ -95,6 +96,8 @@ impl CodexHookInput {
                     dto.turn_id,
                     dto.tool_name,
                     dto.tool_input,
+                    value.get("tool_use_id").and_then(Value::as_str)
+                        .filter(|id| !id.is_empty()).map(str::to_owned),
                 )?)
             }
             "PostToolUse" => {
@@ -868,6 +871,7 @@ struct PermissionRequestBoundary {
     turn_id: String,
     tool_name: String,
     tool_input: Value,
+    tool_use_id: Option<String>,
 }
 
 impl PermissionRequestBoundary {
@@ -876,11 +880,12 @@ impl PermissionRequestBoundary {
         turn_id: String,
         tool_name: String,
         tool_input: Value,
+        tool_use_id: Option<String>,
     ) -> Result<Self, CodexHookParseError> {
         validate_turn(&session_id, &turn_id)?;
         required_text("tool_name", &tool_name)?;
         validate_object("tool_input", &tool_input)?;
-        Ok(Self { session_id, turn_id, tool_name, tool_input })
+        Ok(Self { session_id, turn_id, tool_name, tool_input, tool_use_id })
     }
 }
 
@@ -1600,6 +1605,10 @@ pub enum CodexHookNoticeKind {
     Status,
     /// An observed processing or recording error that remains visible.
     Error,
+    /// A successful, authenticated new worker creation observed by the delegating root.
+    AgentCreated,
+    /// The active cycle ended and execution authority was released.
+    StageEnded,
     /// Guidance or a request that needs attention; the conservative legacy default.
     ActionRequired,
 }
@@ -1743,30 +1752,42 @@ impl CodexHookResponse {
     /// # Errors
     /// Returns an error if a response is used with an unproved event category or has blank text.
     pub fn encode(&self, input: &CodexHookInput) -> Result<Vec<u8>, CodexHookResponseError> {
+        let mut value = self.encode_value(input)?;
+        denial_notice::decorate(&mut value, self, input);
+        serde_json::to_vec(&value).map_err(|error| CodexHookResponseError::Encoding(error.to_string()))
+    }
+
+    /// Encodes all host controls and model context without projecting a terminal message.
+    ///
+    /// # Errors
+    /// Uses the same event and response validation as normal encoding.
+    pub fn encode_silently(&self, input: &CodexHookInput) -> Result<Vec<u8>, CodexHookResponseError> {
+        let mut value = self.encode_value(input)?;
+        value.as_object_mut().unwrap().remove("systemMessage");
+        serde_json::to_vec(&value).map_err(|error| CodexHookResponseError::Encoding(error.to_string()))
+    }
+
+    fn encode_value(&self, input: &CodexHookInput) -> Result<Value, CodexHookResponseError> {
         let mut value = match self {
             Self::WithDenialSummary { response, summary } => {
                 response_text(summary)?;
                 let Self::DenyPreTool { reason } = response.control_response() else {
                     return Err(CodexHookResponseError::UnsupportedForEvent);
                 };
-                let mut value: Value = serde_json::from_slice(&response.encode(input)?)
-                    .map_err(|error| CodexHookResponseError::Encoding(error.to_string()))?;
+                let mut value = response.encode_value(input)?;
                 value["hookSpecificOutput"]["permissionDecisionReason"] = json!(summary);
                 value["hookSpecificOutput"]["additionalContext"] = json!(reason);
-                return serde_json::to_vec(&value)
-                    .map_err(|error| CodexHookResponseError::Encoding(error.to_string()));
+                return Ok(value);
             }
             Self::WithNotice { response, notice, .. } => {
-                let mut value: Value = serde_json::from_slice(&response.encode(input)?)
-                    .map_err(|error| CodexHookResponseError::Encoding(error.to_string()))?;
+                let mut value = response.encode_value(input)?;
                 if let Some(notice) = notice {
                     response_text(notice)?;
                     value["systemMessage"] = json!(format!("[Ody] {notice}"));
                 } else {
                     value.as_object_mut().unwrap().remove("systemMessage");
                 }
-                return serde_json::to_vec(&value)
-                    .map_err(|error| CodexHookResponseError::Encoding(error.to_string()));
+                return Ok(value);
             }
             Self::Continue => json!({}),
             Self::AddSessionStartContext { context } => {
@@ -1898,8 +1919,7 @@ impl CodexHookResponse {
         if let Some(notice) = notice {
             value["systemMessage"] = json!(format!("[Ody] {notice}"));
         }
-        serde_json::to_vec(&value)
-            .map_err(|error| CodexHookResponseError::Encoding(error.to_string()))
+        Ok(value)
     }
 }
 

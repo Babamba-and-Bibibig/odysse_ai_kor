@@ -113,7 +113,7 @@ pub(in crate::codex_hook_entrypoint) fn prepare(root:&Path,installation:&str,ses
             let finished=read_finished(&reader,&request)?;
             let final_hash=finished.as_ref().map(|(_,hash)|hash.clone());
             let outcome=finished.as_ref().map(|(value,_)|&value.outcome);
-            if outcome.is_none() && request.background(){continue;}
+            if outcome.is_none(){continue;}
             let scope=scope(&request);
             let (fingerprint,successful)=state(outcome);
             let previous=reader.latest_cycle_summary(&request.identity.cycle_id,NOTICE_KIND,&scope,None)?
@@ -153,7 +153,7 @@ impl PreparedNotice {
         let previous=value.get("systemMessage").and_then(Value::as_str);
         value["systemMessage"]=json!(match previous {
             Some(text) if !text.is_empty()=>format!("{text}\n{}",self.text),
-            _=>format!("[Ody] {}",self.text),
+            _=>format!("[Ody] 관측 상태 변경\n{}\n다음 행동: 원래 작업의 근거와 도착한 결과를 확인합니다.",self.text),
         });
         Ok(serde_json::to_vec(&value)?)
     }

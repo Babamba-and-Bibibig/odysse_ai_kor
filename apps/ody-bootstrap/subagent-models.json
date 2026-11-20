@@ -1,0 +1,8 @@
+{
+  "astra": "gpt-6.2-astra",
+  "sol": "gpt-6.2-sol",
+  "reasoning_effort": {
+    "astra": "high",
+    "sol": "high"
+  }
+}

@@ -26,7 +26,7 @@ use ody_evidence_db::development_trace::{
     sqlite_raw_evidence_reader::SqliteRawEvidenceReader,
     sqlite_raw_evidence_writer::SqliteRawEvidenceWriter,
 };
-use ody_project_system::codex_hook::{CodexHookInput, CodexHookResponse};
+use ody_project_system::codex_hook::{CodexHookInput, CodexHookNoticeKind, CodexHookResponse};
 use ody_project_system::project_codex_hooks::{
     ProjectCodexHookManager, ProjectHookAssociation, ResolvedProjectHookContext,
 };
@@ -65,7 +65,7 @@ pub(super) fn accept_end_before_observation(
         Ok(value) => value,
         Err(error) => return Ok(Some(CodexHookResponse::AddUserPromptContext { context: format!(
             "Ody 종료 요청 저장 실패: {error}. 현재 제어 경로를 중단합니다. 공유 종료 기록·다른 프로세스 및 재시작 후 종료 효력·외부 프로그램 중단은 미확인입니다. 새 작업 없이 확보 결과와 미완료를 즉시 보고하세요."
-        ) })),
+        ) }.with_notice_kind(CodexHookNoticeKind::Error, format!("종료 요청 저장 실패: {error}")))),
     };
     let Some(request) = accepted else {
         return Ok(Some(CodexHookResponse::AddUserPromptContext { context: no_admitted_cycle_context() }));
@@ -81,7 +81,7 @@ pub(super) fn accept_end_before_observation(
     Ok(Some(CodexHookResponse::AddUserPromptContext { context: format!(
         "Ody 작업싸이클을 사용자 요청으로 종료했습니다. {detail} 종료 요청: {}. 기존 결과·FAIL/UNRUN은 보존합니다. 문서·DB·History 후처리는 미완료이며 종료 조건이 아닙니다. 외부 프로그램의 실제 중단은 미확인입니다. 확보 결과와 남은 일을 사용자에게 보고하고 추가 검사·위임·복구·문서 작업을 시작하지 마세요.",
         request.request_id
-    ) }))
+    ) }.with_notice_kind(CodexHookNoticeKind::StageEnded, format!("사용자 요청으로 작업싸이클 종료 · {}\n{detail}", request.request_id))))
 }
 
 fn with_stop_receipt(response:CodexHookResponse,receipt:String)->CodexHookResponse {

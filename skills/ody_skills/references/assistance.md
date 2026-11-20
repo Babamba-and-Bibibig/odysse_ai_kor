@@ -10,18 +10,45 @@
 
 `next_offset`가 null이 아닌 동안 `--offset <next_offset> --sha256 <sha256>`로 같은 소스를 이어서 읽는다. 소스/해시와 실제 검토한 범위를 추적한다. 해시만으로는 읽었다는 증거가 되지 않는다. 소스가 바뀌면 이전 근거를 보존하면서 새 해시와 그 소스의 범위를 사용한다. 새 텍스트에 이전 커서를 적용하지 않는다. 없거나 접근이 거부된 소스를 이미 검토한 것으로 취급하지 않는다. 긴 한 줄이나 예상 밖의 추가 줄도 포함해 필요한 텍스트를 실제 끝까지 읽는다. 추정한 줄 수로 완전성을 판단하지 않는다. 나뉜 JSON은 해석하기 전에 도구 안에서 재조립한다. 전달만 잘렸다면 전체 응답을 반복하는 대신 캡처된 동일 소스 결과나 제공된 정확한 `output read` 참조에서 누락된 필수 범위를 복구한다. 보조 도구가 이전에 거부된 소스를 읽을 수 있게 해 주지는 않는다.
 
-| 작업 | 실제 입력과 사용법 |
+| 작업 | 실제 입력과 사용 방법 |
 | --- | --- |
-| `page` | `{"text":<already obtained exact UTF-8>}`. 긴 단일 행을 포함해 필요한 모든 텍스트를 서로 겹치지 않는 바이트 범위로 읽는다. |
-| `select` | `{"documents":[{"id":<source>,"value":<observed JSON>}],"pointers":["/metadata/actor", ...]}`. 명시적 JSON 포인터를 사용한다. 부재와 null은 구분한다. 선택하지 않은 중첩 본문은 제외된다. |
-| `commands` | 현재 실행 가능한 JSON. 원래 argv/결속 정보, 상태, cwd 접두사와 실행 조건을 확인해 반영한다. 추가적인 `--help`, `--version`, Git 또는 인터프리터 권한을 추론하지 않는다. |
-| `delegation` | 정확한 `cycle prompt --format fields` 결과. Stage 6/7에서는 `evidence:[{source:<actual source reference>,text:<actual findings or implementation return>}]`와 제공된 `code_evidence_read_argv`를 전달한다. 새 Stage 7 프롬프트에는 이미 `cautions`에 정확한 정정 반환이 담겨 있다. 명시적 값이 없으면 helper가 이 내용과 제공된 읽기 argv를 추출한다. `missing`을 검토하고 실제 근거를 읽은 뒤 보존된 필드/근거를 한 번 전달한다. ID만으로는 충분하지 않다. 기존 Stage7 `correction_source`는 계속 권위를 갖는다. 그 작업 입력 envelope에 `correction_bases`를 만들어 넣지 않는다. |
-| `definition` | `{"definition":<proposed actual managed definition>}`. 준비 시 실제 스키마/예시를 확인하고 필요할 때 제안한 definition을 한 번 검증한다. `definition.frozen`은 `source`, `envelope`, `binary` 배열을 담은 객체이며, 각 검사의 `dependencies`도 배열이다. 환경에 관한 의미 판단 전에 이 그룹, 명령과 수용 조건을 읽는다. 거절 뒤에는 지적된 필드를 정정한다. 변경 없는 입력을 재제출하거나 매 단계 검증을 반복하지 않는다. 이는 파일을 확보하거나 제품을 준비하거나 잠긴 definition을 변경하지 않는다. |
-| `verification` | 현재 실행 가능한 JSON 또는 실제 `verification prepare` 검토와 자신의 `selections` 배열. `missing_reviewed_changes`, 관측된 전체 검사와 `input_review`를 확인한다. 영향 판단 이유는 직접 작성한다. 검토 부재는 Execute를 뜻하지 않는다. 실제 `rerun_request`와 엔진의 후보/차단 요인을 보존한다. 이후 입력에는 제공된 정식 `verification review-inputs` 작업을 사용한다. |
-| `diagnostic` | `{"facts":[{source,actor,stage,attempt,command,proposal,outcome,error,return,execution_receipt,limitations}]}`; 실제로 확보한 사실만 포함한다. Helper는 원인을 평가하지 않은 상태로 둔다. 보고서에서 제안/거절된 호출, 프로세스 결과와 채택된 반환을 구분한다. |
-| `case-append` | `{"existing":<exact current Case file>,"addition":<new problem block>}`. `before_sha256`를 다시 확인하고, 현재 root의 기존 허용된 패치 도구를 통해 준비된 추가 전용 `patch`를 한 번 적용한 뒤, 기존 바이트가 변경되지 않았는지와 `after_sha256`를 검증한다. Helper는 쓰기를 수행하지 않는다. 원문이 변경됐다면 이전 텍스트를 삭제/정리하지 말고 다시 준비해야 한다. |
+| `page` | `{"text":<already obtained exact UTF-8>}`. 긴 단일 행을 포함해 필요한 본문 전체를 겹치지 않는 바이트 범위로 읽는다. |
+| `select` | `{"documents":[{"id":<source>,"value":<observed JSON>}],"pointers":["/metadata/actor", ...]}`. 명시적인 JSON 포인터를 사용한다. 부재와 null은 구별한다. 선택하지 않은 중첩 본문은 생략된다. |
+| `commands` | 내부의 실행 가능한 `status.next_operation`. 원래 argv·바인딩, 상태, cwd 접두사, 실행 조건을 확인해 사용한다. 추가적인 `--help`, `--version`, Git 또는 인터프리터 권한을 추론하지 않는다. |
+| `delegation` | 정확한 `cycle prompt --format fields` 결과. Stage 6/7에는 `evidence:[{source:<actual source reference>,text:<actual findings or implementation return>}]`와 제공된 `code_evidence_read_argv`를 제공한다. 새 Stage 7 프롬프트는 이미 `cautions`에 정확한 수정 반환을 담고 있다. 명시적 값이 없으면 도우미가 해당 반환과 제공된 읽기 argv를 추출한다. `missing`을 검토하고 실제 근거를 읽은 뒤 보존된 필드·증거를 한 번 전달한다. ID만으로는 충분하지 않다. 기존 Stage7 `correction_source`가 계속 권위 있는 기준이다. 해당 작업 입력 봉투에 `correction_bases`를 만들어 넣지 않는다. |
+| `definition` | `{"definition":<proposed actual managed definition>}`. 준비 시 실제 스키마·예시를 확인하고 필요하면 제안된 정의를 한 번 검증한다. `definition.frozen`는 `source`, `envelope`, `binary` 배열을 포함하는 객체이며, 세 배열 모두에 바이너리를 포함한 실제 필수 입력이 있어야 한다. 각 검사의 `dependencies`도 배열이다. 환경에 대한 의미적 판단을 하기 전에 이 그룹, 명령, 수락 기준을 읽는다. 거부 후에는 지적된 필드를 수정한다. 변경하지 않은 입력을 다시 제출하거나 매 단계마다 검증을 반복하지 않는다. 이 작업은 파일을 캡처하거나 제품을 준비하거나 잠긴 정의를 변경하지 않는다. |
+| `verification` | 최상위 `checks`가 있는 실제 준비 객체에 대해 `{verification_view: prep, selections}`를 전달하거나, 해당 필드에 `status.next_operation.verification_view`를 사용한다. `review` 래퍼는 유효하지 않다. `missing_reviewed_changes`, 관찰된 검사 전체, `input_review`를 확인한다. 영향 이유는 직접 작성한다. 검토가 없다고 Execute를 뜻하지는 않는다. 실제 `rerun_request`와 엔진 후보·차단 요인을 보존한다. 이후 입력에는 제공된 공식 `verification review-inputs` 작업을 사용한다. |
+| `diagnostic` | `{"facts":[{source,actor,stage,attempt,command,proposal,outcome,error,return,execution_receipt,limitations}]}`. 실제로 확보된 사실만 포함한다. 도우미는 원인을 평가하지 않은 상태로 둔다. 보고서에서 제안·거부된 호출, 프로세스 결과, 채택된 반환을 구분한다. |
+| `case-append` | `{"existing":<exact current Case file>,"addition":<new problem block>}`. `before_sha256`을 다시 확인하고, 현재 루트의 기존 허용 패치 도구로 준비된 추가 전용 `patch`를 한 번 적용한 다음, 기존 바이트가 바뀌지 않았는지와 `after_sha256`를 검증한다. 도우미는 쓰기를 수행하지 않는다. 원본이 바뀌었으면 다시 준비해야 하며, 이전 본문을 삭제·정리하지 않는다. |
 
 호스트가 큰 훅 맥락을 잘랐다면 첫 줄에 `output read` argv가 제공된다. 이는 원래 워크스페이스/세션/에이전트 귀속 정보를 유지한 채, 자체 해시 결합 저장소에서 정확히 **그 호출에 대해 Ody가 생성한 응답**을 읽는다. 반환된 해시/커서로 이어서 읽는다. 원래 응답의 제어, 소스와 버전 의미를 유지한다. 더 최신인 `cycle status`는 이전 호출이 아니다. 임의의 `hook_outputs` 경로를 읽거나 임시 디렉터리 접근 범위를 넓히지 않는다. 캐시 오류는 정확히 그 대체 경로를 사용할 수 없다는 뜻이지, 원래 소스가 손상되었다는 뜻이 아니다.
+
+<a id="displaying-a-current-status"></a>
+
+### 현재 상태 표시
+
+완전한 상태를 받아 성공적으로 파싱한 바로 그 도구 호출에서 해당 상태를 도구 변수에 보관하고 아래 판단 뷰를 반환한다. 명령에는 현재 객체를 사용한다. 반환·입력·전이 후에는 새 head와 그 argv를 사용한다. 문서 차이를 확인할 때는 먼저 `git -C <root> ls-files --error-unmatch -- <exact path>`를 사용해 어느 저장소가 해당 파일을 추적하는지 확인한다.
+
+```js
+function decisionView(status, reviewed) {
+    const op = status.next_operation;
+    if (op?.view !== "actionable") return status;
+    const view = { ...op };
+    for (const key of ["refresh_argv", "refresh_argv_bindings", "details_argv", "details_argv_bindings"]) {
+        delete view[key]; // Available from the retained current status.
+    }
+    if (op.guidance_sha256 && reviewed?.guidance_sha256 === op.guidance_sha256 &&
+        typeof reviewed.project_shell_command_usage === "string" &&
+        op.project_shell_command_usage === reviewed.project_shell_command_usage &&
+        op.assistance && JSON.stringify(op.assistance) === JSON.stringify(reviewed.assistance)) {
+        delete view.project_shell_command_usage;
+        delete view.assistance;
+    }
+    return { ...status, next_operation: view };
+}
+```
+
+이 수신자의 현재 맥락에서 실제로 끝까지 읽은 원래 두 지침 필드로부터 `reviewed`를 전달한다. 크기가 제한된 외부 전달이 완전하게 끝났음을 확인한 뒤에만 해당 필드를 검토 완료로 처리한다. 데이터 누락·잘림·압축이 있으면 검토 완료 필드가 없는 상태에서 시작한다. 지침 다이제스트는 두 값을 사이클, 수신자, 턴, 압축 세대에 연결한다. 다이제스트만으로는 충분하지 않다. 합산 출력 예산에 맞게 판단 뷰를 선택하거나 페이지로 나누기 전에 현재 상태 전체를 별도로 저장한다. 실패, 부분 결과, 필드 재사용 수신 확인 또는 종료 제어는 원래 의미를 유지한다. 필요할 때는 보관한 현재 객체에서 정확한 명령 필드를 확인해 사용한다.
 
 <a id="usage-and-cost"></a>
 

@@ -29,7 +29,9 @@ fn append_notice(encoded: Vec<u8>, notice: &str) -> Vec<u8> {
 }
 
 pub(super) fn decorate(args: &[String], input: &CodexHookInput, encoded: Vec<u8>) -> Vec<u8> {
-    if input.observed_runtime_agent_id().is_some()
+    // Silent hooks must not spawn a utility or reopen a terminal notice.
+    if !serde_json::from_slice::<Value>(&encoded).is_ok_and(|value| value["systemMessage"].is_string())
+        || input.observed_runtime_agent_id().is_some()
         || !(input.user_prompt().is_some()
             || input.session_start().is_some()
             || input.stop().is_some()

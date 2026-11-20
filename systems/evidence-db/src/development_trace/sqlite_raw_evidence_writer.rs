@@ -170,63 +170,77 @@ fn file_identity(path: &Path) -> RawEvidenceWriteResult<(u64, u64)> {
 }
 
 impl RawEvidenceWriter for SqliteRawEvidenceWriter {
-    fn append(&self, input: &RawEvidenceInput) -> RawEvidenceWriteResult<RawEvidenceAppend> {
+    fn append_together(
+        &self,
+        first: &RawEvidenceInput,
+        accompanying: &[RawEvidenceInput],
+    ) -> RawEvidenceWriteResult<RawEvidenceAppend> {
         let mut current = self.connection()?;
         let transaction =
             current.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let existing = transaction
-            .query_row(
-                "SELECT id, cycle_id, user_turn_id, kind, role_name, metadata_json, body, content_hash
-             FROM development_trace_entries WHERE event_id=?1",
-                [&input.event_id],
-                |row| {
-                    Ok((
-                        row.get::<_, i64>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, Option<String>>(2)?,
-                        row.get::<_, String>(3)?,
-                        row.get::<_, Option<String>>(4)?,
-                        row.get::<_, String>(5)?,
-                        row.get::<_, String>(6)?,
-                        row.get::<_, Option<String>>(7)?,
-                    ))
-                },
-            )
-            .optional()?;
-        if let Some((id, cycle, turn, kind, role, metadata, body, hash)) = existing {
-            if cycle != input.cycle_id
-                || turn != input.user_turn_id
-                || kind != input.kind
-                || role.as_deref() != Some(input.role_name.as_str())
-                || metadata != input.metadata_json
-                || body != input.body
-                || hash.as_deref()
-                    != Some(Sha256Digest::of_payload(body.as_bytes()).to_string().as_str())
-            {
-                return Err("raw event identity conflicts with its stored consumed facts".into());
-            }
-            transaction.commit()?;
-            return Ok(RawEvidenceAppend::Replayed(id));
-        }
-        let hash = Sha256Digest::of_payload(input.body.as_bytes()).to_string();
-        transaction.execute(
-            "INSERT INTO development_trace_entries
-             (event_id, cycle_id, user_turn_id, kind, role_name, summary, body, metadata_json, content_hash, created_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
-            params![input.event_id, input.cycle_id, input.user_turn_id, input.kind, input.role_name,
-                input.summary, input.body, input.metadata_json, hash, input.received_at],
-        )?;
-        let id = transaction.last_insert_rowid();
-        let exact: bool = transaction.query_row(
-            "SELECT event_id=?1 AND cycle_id=?2 AND body=?3 AND metadata_json=?4 AND content_hash=?5
-             FROM development_trace_entries WHERE id=?6",
-            params![input.event_id, input.cycle_id, input.body, input.metadata_json, hash, id],
-            |row| row.get(0),
-        )?;
-        if !exact {
-            return Err("raw evidence append readback differs".into());
+        let first_receipt = append_in_transaction(&transaction, first)?;
+        for input in accompanying {
+            append_in_transaction(&transaction, input)?;
         }
         transaction.commit()?;
-        Ok(RawEvidenceAppend::Appended(id))
+        Ok(first_receipt)
     }
+}
+
+fn append_in_transaction(
+    transaction: &rusqlite::Transaction<'_>,
+    input: &RawEvidenceInput,
+) -> RawEvidenceWriteResult<RawEvidenceAppend> {
+    let existing = transaction
+        .query_row(
+            "SELECT id, cycle_id, user_turn_id, kind, role_name, metadata_json, body, content_hash
+         FROM development_trace_entries WHERE event_id=?1",
+            [&input.event_id],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, String>(6)?,
+                    row.get::<_, Option<String>>(7)?,
+                ))
+            },
+        )
+        .optional()?;
+    if let Some((id, cycle, turn, kind, role, metadata, body, hash)) = existing {
+        if cycle != input.cycle_id
+            || turn != input.user_turn_id
+            || kind != input.kind
+            || role.as_deref() != Some(input.role_name.as_str())
+            || metadata != input.metadata_json
+            || body != input.body
+            || hash.as_deref()
+                != Some(Sha256Digest::of_payload(body.as_bytes()).to_string().as_str())
+        {
+            return Err("raw event identity conflicts with its stored consumed facts".into());
+        }
+        return Ok(RawEvidenceAppend::Replayed(id));
+    }
+    let hash = Sha256Digest::of_payload(input.body.as_bytes()).to_string();
+    transaction.execute(
+        "INSERT INTO development_trace_entries
+         (event_id, cycle_id, user_turn_id, kind, role_name, summary, body, metadata_json, content_hash, created_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+        params![input.event_id, input.cycle_id, input.user_turn_id, input.kind, input.role_name,
+            input.summary, input.body, input.metadata_json, hash, input.received_at],
+    )?;
+    let id = transaction.last_insert_rowid();
+    let exact: bool = transaction.query_row(
+        "SELECT event_id=?1 AND cycle_id=?2 AND body=?3 AND metadata_json=?4 AND content_hash=?5
+         FROM development_trace_entries WHERE id=?6",
+        params![input.event_id, input.cycle_id, input.body, input.metadata_json, hash, id],
+        |row| row.get(0),
+    )?;
+    if !exact {
+        return Err("raw evidence append readback differs".into());
+    }
+    Ok(RawEvidenceAppend::Appended(id))
 }
