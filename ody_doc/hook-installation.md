@@ -236,6 +236,25 @@ git status --short --branch
 
 두 언어판의 소스 배포를 운영하는 개발 환경에서는 정식 번역 검토와 게시 절차를 따릅니다. 이 설치 안내서만 보고 생성된 언어판 파일을 직접 고치거나 검토 기록·manifest를 수동 조작해 배포하지 않습니다. 수신자 환경에서는 그 배포판의 [README](../README.md)에 있는 업데이트 안내를 따르고, 설치 반영 여부는 이 문서의 절차로 확인합니다.
 
+<a id="recipient-update-recovery"></a>
+
+### 기존 배포판 업데이트와 복구
+
+사용 중인 배포판 루트에서 `./ody update`를 실행하면 프로그램을 갱신하고 기존 문서와 `project/`를 보존합니다. 새 README 등 Ody 문서도 받으려면 `./ody update -ody_doc`을 실행하세요. 이 옵션은 루트 지침과 번들 스킬 문서도 함께 교체합니다. 변경 전 파일은 `.xavi/updates/<id>/before/`에 백업됩니다.
+
+구버전 업데이트 도구가 새 옵션을 인식하지 못하면 다음 명령으로 공식 도구를 한 번 실행할 수 있습니다. 먼저 `git remote get-url origin`이 현재 언어판의 공식 원격(한국어판은 `Babamba-and-Bibibig/odysse_ai_kor`, 영어판은 `Babamba-and-Bibibig/odysse_ai_eng`)인지 확인하세요. 기존 SSH/HTTPS 주소와 인증 방식을 유지합니다.
+
+```sh
+(
+  set -e
+  git fetch --no-tags --no-recurse-submodules origin main
+  ody_updater=$(mktemp ./.ody-update.XXXXXX)
+  trap 'rm -f -- "$ody_updater"' EXIT
+  git show FETCH_HEAD:ody > "$ody_updater"
+  python3 "$ody_updater" update -ody_doc
+)
+```
+
 <a id="hook-install-troubleshooting"></a>
 ## 8. 실패했을 때 확인할 것
 

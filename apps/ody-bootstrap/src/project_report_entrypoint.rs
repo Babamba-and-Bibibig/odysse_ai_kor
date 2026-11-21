@@ -22,7 +22,7 @@ mod stage9;
 mod trust;
 
 pub(crate) use server_lifecycle::require_report_execution_environment;
-pub(crate) use stage9::PreparedStage9ReporterHandoff;
+pub(crate) use stage9::{ReporterDispatchInput, plan_reporter_dispatch};
 pub(crate) use trust::operational_token_reader;
 
 type CliResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
@@ -100,24 +100,6 @@ pub(crate) fn prepare_stage9(
     })
 }
 
-/// Freezes the Stage 1 through Stage 8 packet and returns its verified file handoff.
-pub(crate) fn prepare_stage9_reporter_handoff(
-    bootstrap_root: &Path,
-    project_root: &Path,
-    triggering_cycle_id: &str,
-    attempt_sequence: NonZeroU64,
-    canonical_cutoff: &CanonicalAnchorV1,
-    reporter_contract_version: Stage9ReporterContractVersion,
-) -> CliResult<PreparedStage9ReporterHandoff> {
-    stage9::prepare_reporter_handoff(
-        bootstrap_root,
-        project_root,
-        triggering_cycle_id,
-        attempt_sequence,
-        canonical_cutoff,
-        reporter_contract_version,
-    )
-}
 
 /// Reconstructs the original input bytes for canonical-only or history-without-pointer recovery.
 pub(crate) fn recover_stage9_inputs(

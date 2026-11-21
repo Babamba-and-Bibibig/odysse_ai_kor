@@ -135,6 +135,14 @@ pub(crate) fn run(args: &[String]) -> CliResult<()> {
 
 /// Reject known invalid submissions before consuming their protected execution authority.
 pub(crate) fn validate_protected_input(args: &[String], input: &[u8]) -> CliResult<()> {
+    prepare_protected_input(args, input, None).map(|_| ())
+}
+
+pub(crate) fn prepare_protected_input(
+    args: &[String],
+    input: &[u8],
+    prepare_report: Option<&mut bool>,
+) -> CliResult<Option<PreparedDispatch>> {
     if args.first().is_some_and(|command| command == "early-terminate") {
         stage3_early_termination::preflight(&args[1..], input)?;
     }
@@ -147,7 +155,7 @@ pub(crate) fn validate_protected_input(args: &[String], input: &[u8]) -> CliResu
         prepare_plan_append(&args[1..], input.to_vec())?;
     } else if args.first().is_some_and(|command| command == "approve" || command == "correct") {
         if !input.is_empty() {
-            return Err("작업 주기 승인/수정에는 빈 stdin이 필요합니다".into());
+            return Err("작업싸이클 승인·정정에는 빈 stdin이 필요합니다".into());
         }
         let decision = if args[0] == "approve" { PlanDecision::Approval } else { PlanDecision::Correction };
         prepare_plan_decision(&args[1..], decision)?;
@@ -168,6 +176,12 @@ pub(crate) fn validate_protected_input(args: &[String], input: &[u8]) -> CliResu
                 options.required_non_blank("logical-agent-id")?,
                 &records[..order],
             )?;
+            if let Some(started) = prepare_report
+                && state.attempt().is_some_and(|a| a.stage() == CanonicalStage::ReportClose)
+            {
+                *started = true;
+                return Ok(Some(prepare_dispatch(&options, &records, || Ok(input.to_vec()))?));
+            }
             if state.attempt().is_some_and(|a| a.stage() == CanonicalStage::Verification) {
                 let text = std::str::from_utf8(input)?;
                 let authority = ControlBoundaryService::recovery_authority_from_snapshot(&records[..order])?;
@@ -180,7 +194,7 @@ pub(crate) fn validate_protected_input(args: &[String], input: &[u8]) -> CliResu
             }
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 pub(crate) fn run_protected(
@@ -300,7 +314,7 @@ fn status(args: &[String]) -> CliResult<()> {
         let head=ody_evidence_db::CanonicalEvidenceStoreFactory.open_read_only(database)?.read_head(cycle_id)?.ok_or("상태에 최신 기록이 없습니다")?;
         let version=format!("{:?}:{}",head,crate::read_reuse::external_version(Path::new(root),cycle_id)?);
         Ok(Some(crate::read_reuse::Delivery::prepare(Path::new(root),session,boundary,
-            serde_json::json!({"kind":"cycle-status","cycle":cycle_id,"actionable":actionable,"known_work_input":known_work_input}),version)?))
+            serde_json::json!({"kind":"cycle-status","cycle":cycle_id,"actionable":actionable,"known_work_input":known_work_input,"spawn_settings_version":1}),version)?))
     })().unwrap_or_else(|error|{eprintln!("Ody 조회 재사용 생략: {error}");None});
     if let Some(cache)=&reuse {
         match cache.replay(&mut io::stdout().lock()) {Ok(true)=>return Ok(()),Ok(false)=>{},Err(error)=>eprintln!("Ody 조회 재사용 생략: {error}")}
@@ -308,7 +322,7 @@ fn status(args: &[String]) -> CliResult<()> {
     let snapshot = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(database, cycle_id)?;
     if let Some(known_hash) = known_work_input {
         let mut output = Vec::new();
-        write_snapshot_status(&snapshot, cycle_id, context, actionable, reuse.as_ref(), &mut output)?;
+        let reusable = write_snapshot_status(&snapshot, cycle_id, context, actionable, reuse.as_ref(), &mut output)?;
         let mut value: serde_json::Value = serde_json::from_slice(&output)?;
         let prepared = &mut value["next_operation"]["prepared_instruction"];
         if prepared.is_object() {
@@ -325,11 +339,12 @@ fn status(args: &[String]) -> CliResult<()> {
             }
         }
         let output=format!("{value}\n");
-        crate::read_reuse::deliver(reuse.as_ref(), output.as_bytes(), &mut io::stdout().lock())?;
+        crate::read_reuse::deliver(reuse.as_ref().filter(|_| reusable), output.as_bytes(), &mut io::stdout().lock())?;
         Ok(())
     } else {
-        let mut output=Vec::new();write_snapshot_status(&snapshot,cycle_id,context,actionable,reuse.as_ref(),&mut output)?;
-        crate::read_reuse::deliver(reuse.as_ref(), &output, &mut io::stdout().lock())?;
+        let mut output=Vec::new();
+        let reusable = write_snapshot_status(&snapshot, cycle_id, context, actionable, reuse.as_ref(), &mut output)?;
+        crate::read_reuse::deliver(reuse.as_ref().filter(|_| reusable), &output, &mut io::stdout().lock())?;
         Ok(())
     }
 }
@@ -410,7 +425,7 @@ fn write_snapshot_status(
     actionable: bool,
     delivery: Option<&crate::read_reuse::Delivery>,
     writer: &mut impl Write,
-) -> CliResult<()> {
+) -> CliResult<bool> {
     let contract = NextOperationService::project_snapshot(cycle_id, snapshot)?;
     let contract = if let Some(bootstrap_root) = context.repository_root {
         crate::codex_hook_entrypoint::constrain_next_operation_from_snapshot(
@@ -429,14 +444,14 @@ fn write_snapshot_status(
         if let Some(preparation) = contract.preparation() {
             value["prepared_instruction"]["fields"] = prompt_fields(preparation.exact_prompt())?;
             value["prepared_instruction"]["review_instruction"] = serde_json::json!(
-                "dispatch-review 전에 이 정식 필드를 검토하세요. 이 필드는 현재 \
-                 스냅샷에서 가져왔으며, 이 내용을 사용할 수 있으면 프롬프트를 별도로 조회할 필요가 없습니다. \
-                 위임받은 담당은 여전히 자신의 프롬프트 파일 전체를 읽어야 합니다."
+                "dispatch-review 전에 이 정식 필드를 검토하세요. 이 필드는 이 \
+                 스냅샷에서 가져왔으므로 이 내용을 사용할 수 있으면 별도로 프롬프트를 조회할 필요가 없습니다. \
+                 위임받은 작업자는 여전히 자신의 프롬프트 파일 전체를 읽어야 합니다."
             );
             if let Some(reference) = value["prepared_instruction"]["material"]["prompt_file"].as_object_mut() {
                 reference["read_instruction"] = serde_json::json!(
-                    "root 검토에는 이 응답의 prepared_instruction.fields를 사용하세요. \
-                     위임받은 담당을 위해 이 정확한 파일 참조를 유지하세요."
+                    "루트 검토에는 이 응답의 prepared_instruction.fields를 사용하세요. \
+                     위임받은 작업자를 위해 이 정확한 파일 참조를 유지하세요."
                 );
             }
         }
@@ -452,7 +467,8 @@ fn write_snapshot_status(
         json_string(&format!("{:?}", contract.current_state())),
         next_operation,
     )?;
-    Ok(())
+    // A user can edit the model selection without changing the canonical cycle head.
+    Ok(contract.launch().is_none())
 }
 
 
@@ -491,6 +507,11 @@ fn write_snapshot_prompt(
             "logical_agent_id": launch.logical_agent_id(),
             "purpose": launch.purpose(),
         });
+        if contract.launch().is_some() && let Some(stage) = contract.current_stage() {
+            let (key, selection) = crate::next_operation_renderer::spawn_selection(
+                bootstrap_root, stage.number());
+            output[key] = selection;
+        }
         if include_fields {
             output["prompt_sha256"] = launch.prompt_hash().to_string().into();
             output["prompt_byte_length"] = launch.prompt_byte_length().into();
@@ -1035,6 +1056,121 @@ fn reserve_dispatch_with(
     read_work_input: impl FnOnce() -> CliResult<Vec<u8>>,
 ) -> CliResult<ProtectedMutationOutcome> {
     let options = CliOptions::parse(args)?;
+    let records = open_read_only_evidence(options.required_non_blank("db")?)?
+        .read_cycle(options.required_non_blank("cycle-id")?)?;
+    prepare_dispatch(&options, &records, read_work_input)?.commit()
+}
+
+pub(crate) struct PreparedDispatch {
+    database: String,
+    root: Option<std::path::PathBuf>,
+    state: CycleState,
+    order: u64,
+    source: CanonicalSourceEnvelope,
+    injection: CompleteDelegatedInjection,
+    reporter: Option<(crate::project_report_entrypoint::ReporterDispatchInput, CanonicalAnchorV1)>,
+}
+
+impl PreparedDispatch {
+    pub(crate) fn validate_before_effect(&self) -> CliResult<()> {
+        let (report, expected) = self.reporter.as_ref().ok_or("준비된 보고서가 없습니다")?;
+        if expected.cycle_order() != self.order
+            || expected.after_state_hash() != ody_domain::canonical_evidence::CycleStateFingerprint::of(self.state).digest()
+        {
+            return Err("준비된 보고서가 정식 기준점과 다릅니다".into());
+        }
+        validate_report_head(Path::new(&self.database), self.source.cycle_id(), expected)?;
+        report.check_history(self.root.as_deref().ok_or("보고서 루트가 없습니다")?, false)?;
+        Ok(())
+    }
+
+    pub(crate) fn commit(self) -> CliResult<ProtectedMutationOutcome> {
+        let result = self.reserve()?;
+        result.emit(&mut io::stdout().lock())?;
+        Ok(result.outcome())
+    }
+
+    pub(crate) fn reserve(self) -> CliResult<CommittedDispatch> {
+        if let Some((report, _)) = &self.reporter {
+            if report.needs_reconciliation() {
+                stage_transition::reconcile_before_operation(&[
+                    "--db".into(),
+                    self.database.clone(),
+                    "--cycle-id".into(),
+                    self.source.cycle_id().into(),
+                ])?;
+                report.check_history(self.root.as_deref().ok_or("보고서 루트가 없습니다")?, true)?;
+            }
+            report.file.publish()?;
+        }
+        let appended = open_delegated(&self.database)?.reserve_dispatch(
+            self.state,
+            self.order,
+            self.source,
+            self.injection,
+        )?;
+        Ok(CommittedDispatch { appended, root: self.root })
+    }
+}
+
+fn validate_report_head(database: &Path, cycle: &str, expected: &CanonicalAnchorV1) -> CliResult<()> {
+    let (records, digests) =
+        ody_evidence_db::CanonicalEvidenceStoreFactory.load_report_cycle(database, cycle)?;
+    let head = records.last().ok_or("보고서 위임 헤드가 없습니다")?;
+    if head.order().get() != expected.cycle_order()
+        || head.source().record_id() != expected.record_id()
+        || head.after_state().digest() != expected.after_state_hash()
+        || head.source().envelope_hash() != expected.envelope_hash()
+    {
+        return Err("준비 후 보고서 위임 헤드가 변경되었습니다".into());
+    }
+    if digests.last() != Some(&expected.prefix_digest()) {
+        return Err("보고서 위임의 정식 기록 접두 구간이 변경되었습니다".into());
+    }
+    Ok(())
+}
+
+/// The canonical receipt exists even if the caller disconnects before receiving its prompt.
+pub(crate) struct CommittedDispatch {
+    appended: ody_application::services::delegated_lifecycle_service::DispatchReservationAppend,
+    root: Option<std::path::PathBuf>,
+}
+
+impl CommittedDispatch {
+    pub(crate) fn outcome(&self) -> ProtectedMutationOutcome {
+        ProtectedMutationOutcome::from_receipt(self.appended.receipt())
+    }
+
+    pub(crate) fn emit(&self, writer: &mut impl Write) -> CliResult<()> {
+        let injection = self.appended.reservation().injection();
+        write_dispatch_reservation(injection.cycle_id(), injection, &self.appended.receipt(), self.root.as_deref(), writer)?;
+        writer.flush()?;
+        Ok(())
+    }
+}
+
+fn report_contract_version(
+    basis: &StoredCanonicalSource,
+    prefix: &[StoredCanonicalSource],
+) -> Stage9ReporterContractVersion {
+    if ody_application::services::partial_report::is_record(basis) {
+        Stage9ReporterContractVersion::V11
+    } else if matches!(basis.action(), Some(PersistedCycleAction::Judgment(action))
+            if action.kind() == JudgmentKind::AcceptedIncompleteForReport)
+    {
+        Stage9ReporterContractVersion::V10
+    } else if prefix.iter().any(ody_application::services::stage_transition::is_record) {
+        Stage9ReporterContractVersion::V9
+    } else {
+        Stage9ReporterContractVersion::V8
+    }
+}
+
+fn prepare_dispatch(
+    options: &CliOptions,
+    records: &[StoredCanonicalSource],
+    read_work_input: impl FnOnce() -> CliResult<Vec<u8>>,
+) -> CliResult<PreparedDispatch> {
     options.ensure_only(&[
         "db",
         "cycle-id",
@@ -1052,35 +1188,29 @@ fn reserve_dispatch_with(
     let logical_agent_id = options.required_non_blank("logical-agent-id")?;
     if !is_codex_agent_name(logical_agent_id) {
         return Err(
-            "--logical-agent-id에는 소문자, 숫자, 밑줄만 사용할 수 있습니다".into()
+            "--logical-agent-id에는 영문 소문자, 숫자, 밑줄만 사용해야 합니다".into()
         );
     }
-    let evidence = open_evidence(database)?;
-    let records = evidence.read_cycle(cycle_id)?;
-    let (state, order, captured_at) = mutation_state(&records, record_id)?;
+    let (state, order, captured_at) = mutation_state(records, record_id)?;
     let prefix = &records[..order];
     let attempt = DelegatedAttempt::from_active(state)?;
     if let Some(stored) = records.get(order) {
         let injection = stored_dispatch_injection(stored.source())?;
         if options.value("purpose").is_some_and(|purpose| purpose != injection.purpose()) {
-            return Err("--purpose가 저장된 작업 배정 목적과 다릅니다".into());
+            return Err("--purpose가 저장된 위임 목적과 다릅니다".into());
         }
-        let appended = open_delegated(database)?.reserve_dispatch(
+        return Ok(PreparedDispatch {
+            database: database.into(),
+            root: bootstrap_root,
             state,
-            order as u64,
-            stored.source().clone(),
+            order: order as u64,
+            source: stored.source().clone(),
             injection,
-        )?;
-        let outcome = print_dispatch_reservation(
-            cycle_id,
-            appended.reservation().injection(),
-            &appended.receipt(),
-            bootstrap_root.as_deref(),
-        )?;
-        return Ok(outcome);
+            reporter: None,
+        });
     }
     let purpose = options.required_non_blank("purpose")?;
-    let authority = open_control(database)?.recovery_authority(cycle_id)?;
+    let authority = ControlBoundaryService::recovery_authority_from_snapshot(prefix)?;
     let turn_id = durable_root_turn(prefix, &authority)?;
     let partial_basis = if attempt.stage() == CanonicalStage::ReportClose {
         let basis = ody_application::services::stage_transition::report_verification_basis(prefix)?;
@@ -1095,10 +1225,10 @@ fn reserve_dispatch_with(
         }
     } else {
         let plan_record = prefix.iter().rev().find(|r| r.source().kind() == CanonicalSourceKind::OrchestraPlan)
-            .ok_or("작업 주기 작업 배정에는 영속 저장된 오케스트라 계획이 필요합니다")?;
+            .ok_or("작업싸이클 위임에는 영구 저장된 오케스트라 계획이 필요합니다")?;
         let plan = DelegatedPlanAuthority::decode(plan_record.source().payload())?;
         let approval_record = prefix.iter().rev().find(|r| r.source().kind() == CanonicalSourceKind::UserApproval)
-            .ok_or("작업 주기 작업 배정에는 영속 저장된 사용자 승인이 필요합니다")?;
+            .ok_or("작업싸이클 위임에는 영구 저장된 사용자 승인이 필요합니다")?;
         let approval = approval_authority(approval_record)?;
         ody_domain::canonical_delegation::DelegatedInjectionAuthority::Approved(
             ody_domain::canonical_delegation::ApprovedDelegationAuthority {
@@ -1111,23 +1241,16 @@ fn reserve_dispatch_with(
         .iter()
         .rev()
         .find(|record| matches!(record.action(), Some(PersistedCycleAction::Judgment(_))))
-        .ok_or("작업 주기 작업 배정에는 이전 판정이 필요합니다")?;
+        .ok_or("작업싸이클 위임에는 이전 판단이 필요합니다")?;
     let Some(PersistedCycleAction::Judgment(previous_action)) = previous.action() else {
-        return Err("작업 주기 작업 배정에는 영속 저장된 이전 판정이 필요합니다".into());
+        return Err("작업싸이클 위임에는 영구 저장된 이전 판단이 필요합니다".into());
     };
     let reporter_basis = (attempt.stage() == CanonicalStage::ReportClose)
         .then(|| ody_application::services::stage_transition::report_verification_basis(prefix))
         .transpose()?;
-    let reporter_contract_version = reporter_basis.map(|basis| {
-        if partial_basis.is_some() { Stage9ReporterContractVersion::V11 }
-        else if matches!(basis.action(), Some(PersistedCycleAction::Judgment(action))
-            if action.kind() == JudgmentKind::AcceptedIncompleteForReport) {
-            Stage9ReporterContractVersion::V10
-        } else if prefix.iter().any(ody_application::services::stage_transition::is_record) {
-            Stage9ReporterContractVersion::V9
-        } else { Stage9ReporterContractVersion::V8 }
-    });
-    let mut reporter_handoff = None;
+    let reporter_contract_version =
+        reporter_basis.map(|basis| report_contract_version(basis, prefix));
+    let mut reporter = None;
     let caller_stage_work_input = if attempt.stage() == CanonicalStage::ReportClose {
         let project_roots = crate::project_context::resolve_project_roots(
             options.required_non_blank("repo-root")?,
@@ -1137,13 +1260,13 @@ fn reserve_dispatch_with(
         require_exact_cycle_database(bootstrap_root, cycle_id, Path::new(database))?;
         let project_text = project_root.to_str().ok_or("보고서 프로젝트 루트가 유효한 UTF-8이 아닙니다")?;
         if authority.repository_root() != project_text {
-            return Err("report 저장소 루트 differs from durable cycle authority".into());
+            return Err("보고서 저장소 루트가 영구 저장된 작업싸이클 권한 근거와 다릅니다".into());
         }
-        let stage8_cutoff_record = reporter_basis.ok_or("9단계 보고자 작업 배정에 선택된 보고 근거가 없습니다")?;
+        let stage8_cutoff_record = reporter_basis.ok_or("9단계 보고 담당 위임에 선택된 보고 근거가 없습니다")?;
         let stage8_cutoff = stored_anchor(database, cycle_id, stage8_cutoff_record)?;
         let selected_version = reporter_contract_version
-            .ok_or("9단계 보고자 작업 배정에 선택된 계약 버전이 없습니다")?;
-        let handoff = crate::project_report_entrypoint::prepare_stage9_reporter_handoff(
+            .ok_or("9단계 보고 담당 위임에 선택된 계약 버전이 없습니다")?;
+        let report = crate::project_report_entrypoint::plan_reporter_dispatch(
             bootstrap_root,
             project_root,
             cycle_id,
@@ -1151,22 +1274,29 @@ fn reserve_dispatch_with(
             &stage8_cutoff,
             selected_version,
         )?;
+        let handoff = &report.file.handoff;
         let expected_format = stage9_reporter_declaration(selected_version).0;
         if handoff.reporter_contract_version() != selected_version
             || handoff.format_identifier() != expected_format
         {
             return Err(
-                "9단계 보고자 인계 내용이 선택된 계약 버전과 다릅니다".into()
+                "9단계 보고 담당 인계가 선택된 계약 버전과 다릅니다".into()
             );
         }
         let stage_work_input = handoff.stage_work_input().to_owned();
-        reporter_handoff = Some(handoff);
+        let head = prefix.last().ok_or("보고서 위임 헤드가 없습니다")?;
+        let anchor = if head.order() == stage8_cutoff_record.order() {
+            stage8_cutoff
+        } else {
+            stored_anchor(database, cycle_id, head)?
+        };
+        reporter = Some((report, anchor));
         stage_work_input
     } else {
         let stage_work_input = String::from_utf8(read_work_input()?)
-            .map_err(|_| "작업 주기 작업 배정의 stdin은 정확한 UTF-8 작업 입력이어야 합니다")?;
+            .map_err(|_| "작업싸이클 위임의 stdin은 정확한 UTF-8 작업 입력이어야 합니다")?;
         if stage_work_input.trim().is_empty() {
-            return Err("작업 주기 작업 배정의 stdin은 공백뿐이거나 비어 있으면 안 됩니다".into());
+            return Err("작업싸이클 위임의 stdin은 공백뿐이어서는 안 됩니다".into());
         }
         stage_work_input
     };
@@ -1214,9 +1344,10 @@ fn reserve_dispatch_with(
         ReportInjectionContract::NotApplicable
     };
     let work_information = if attempt.stage() == CanonicalStage::ReportClose {
-        reporter_handoff
+        reporter
             .as_ref()
-            .ok_or("9단계 보고자 작업 배정에 고정된 인계 내용이 없습니다")?
+            .map(|(report, _)| &report.file.handoff)
+            .ok_or("9단계 보고 담당 위임에 고정된 인계 자료가 없습니다")?
             .format_identifier()
             .to_owned()
     } else if attempt.stage() == CanonicalStage::Correction {
@@ -1230,7 +1361,7 @@ fn reserve_dispatch_with(
         && serde_json::from_str::<serde_json::Value>(&stage_work_input).ok()
         .is_some_and(|v| v["managed"]["definition"]["version"] == 3);
     let stop_criteria = if independent_checks {
-        "실제 FAIL을 각각 보존하세요. 전체 입력과 검사별 입력이 바뀌지 않았고 실행 종료가 확인된 뒤에만 선택된 독립 검사를 계속하세요. 선언된 requires_success, 준비 불가, 제외 사항 또는 판정되지 않은 선행 조건은 종속 검사만 차단합니다. 영향이 미확정이거나 공통 입력이 변경되었거나 실제 철회 또는 검토된 입력 변경이 있으면 신규 실행을 중단하세요. 선택된 독립 검사 중 실행 가능한 검사가 남아 있는 동안에는 예약을 반복하거나 봉인하지 마세요."
+        "실제 FAIL을 각각 보존하세요. 전체 입력과 검사별 입력이 변경되지 않았고 실행 종료가 확인된 뒤에만 독립적인 선택 검사를 계속하세요. 선언된 requires_success, 준비 불가, 제외 사항 또는 미확정 선행 조건은 이에 의존하는 검사만 차단합니다. 효과 미확정, 공통 입력 변경, 실제 철회 또는 검토된 입력 변경이 있으면 새 실행을 중지하세요. 독립적인 선택 검사 중 실행 가능한 검사가 남아 있는 동안에는 예약을 반복하거나 봉인하지 마세요."
     } else { stop_criteria };
     let expected_output = if attempt.stage() == CanonicalStage::Verification
         && selective_verification::is_declared(&stage_work_input) {
@@ -1247,14 +1378,14 @@ fn reserve_dispatch_with(
     } else { expected_output };
     let shared_starter = bootstrap_root.as_deref()
         .or_else(|| Path::new(authority.repository_root()).parent())
-        .ok_or("위임 대상 ProjectRoot에 BootstrapRoot가 없습니다")?.join("starter.md");
+        .ok_or("위임받은 작업자의 ProjectRoot에 BootstrapRoot가 없습니다")?.join("starter.md");
     let cautions = format!(
-        "{cautions}; {}#shared-agent-guidance와 전체 role_starter_path/현재 작업을 읽으세요. \
+        "{cautions}; {}#shared-agent-guidance와 role_starter_path/현재 작업 전체를 읽으세요. \
          루트 전용 starter/00-05 시작 절차를 읽는 것이 아닙니다. 명령 대기, 출력 \
-         처리 및 요청된 문서 범위는 해당 문서가 규정합니다. 제품 셸 명령은 cd를 사용해 \
-         ProjectRoot로 이동하는 명령으로 시작해야 합니다. 호스트 Bash 훅이 workdir를 생략할 수 있기 때문입니다. Ody 문서는 절대 경로로 읽고, \
-         제공된 공식 Ody argv는 단독으로 호출하세요. Ody DB, 지침/반환, 보고서 \
-         및 검증 기록은 승인된 작업을 통해 BootstrapRoot에 보관하세요.",
+         처리 및 요청된 문서 범위는 해당 문서가 규정합니다. 제품 셸 명령은 cd로 \
+         ProjectRoot로 이동하며 시작해야 합니다. 호스트 Bash 훅은 workdir을 생략할 수 있습니다. Ody 문서는 절대 경로로 읽으세요. \
+         제공된 공식 Ody argv는 단독으로 호출하세요. Ody DB, 지시/반환, 보고서 \
+         및 검증 기록은 허가된 작업을 사용하여 BootstrapRoot에 보관하세요.",
         shared_starter.display(),
     );
     let cautions = if ody_application::services::stage_transition::is_record(previous) {
@@ -1263,42 +1394,42 @@ fn reserve_dispatch_with(
     } else { cautions };
     let cautions = if matches!(attempt.stage(), CanonicalStage::Implementation | CanonicalStage::Correction) {
         let root = bootstrap_root.as_deref().or_else(|| Path::new(authority.repository_root()).parent())
-            .ok_or("코드 근거의 ProjectRoot에 상위 BootstrapRoot가 없습니다")?;
+            .ok_or("코드 근거용 ProjectRoot에 상위 BootstrapRoot가 없습니다")?;
         let executable = crate::project_context::current_executable()?;
         let capture = serde_json::json!([executable, "code-evidence", "capture", "--repo-root", root,
-            "--injection-record-id", record_id, "--input-json", "<JSON array of {path:ProjectRoot-relative,intent:modify|create|delete}>"]);
+            "--injection-record-id", record_id, "--input-json", "<JSON 배열: {path:ProjectRoot-relative,intent:modify|create|delete}>"]);
         let seal = serde_json::json!([executable, "code-evidence", "seal", "--repo-root", root,
-            "--injection-record-id", record_id, "--input-json", "<JSON array of {path,reason,language} for all changed captured files>"]);
-        format!("{cautions}; 수정 전 capture_argv={capture}를 사용하고 수정 후 seal_argv={seal}를 사용하세요; \
-            cd·리디렉션·환경 변수 래퍼 없이 이 정확한 Ody 명령을 직접 사용하세요; \
-            범위 훅은 이 공식 동작을 프로젝트 명령과 별도로 검증합니다; \
-            seal 성공 후에는 뒤따르는 줄바꿈이나 설명문 없이 정확히 그 짧은 참조만 반환하세요; \
-            경로는 BootstrapRoot/project 기준 상대 경로입니다(project/ 접두부를 추가하지 마세요); \
-            modify/delete에는 기존 파일이 필요하고 create는 최초 capture 시 경로가 존재하지 않아야 합니다; \
-            수정 전에 반환된 resolved_path, exists와 최초 before의 sha256을 확인하세요; \
-            후속 진행에서도 최초 before를 보존하고 누락된 근거를 다시 작성하지 마세요; {}",
+            "--injection-record-id", record_id, "--input-json", "<JSON 배열: {path,reason,language}, 변경된 모든 캡처 파일에 대해>"]);
+        format!("{cautions}; 편집 전에는 capture_argv={capture}를, 편집 후에는 seal_argv={seal}를 사용하세요. \
+            이 정확한 Ody 명령을 cd/리다이렉션/환경 래퍼 없이 직접 사용하세요. \
+            범위 훅은 이 공식 작업을 프로젝트 명령과 별도로 검증합니다. \
+            seal 성공 후에는 뒤에 줄바꿈이나 설명을 붙이지 말고 정확한 짧은 참조만 반환하세요. \
+            경로는 BootstrapRoot/project 기준 상대 경로입니다(다른 project/ 접두사를 추가하지 마세요). \
+            modify/delete에는 기존 파일이 필요하며 create에는 최초 capture 시 파일이 없어야 합니다. \
+            편집 전에 반환된 resolved_path, exists 및 최초 변경 전 sha256을 확인하세요. \
+            후속 작업에서도 최초 변경 전 상태를 보존하고 누락된 근거를 다시 만들어 쓰지 마세요. {}",
             crate::code_evidence_entrypoint::FILE_EVIDENCE_GUIDANCE)
     } else { cautions };
     let cautions = if matches!(attempt.stage(), CanonicalStage::Review | CanonicalStage::Correction) {
         let root = bootstrap_root.as_deref().or_else(|| Path::new(authority.repository_root()).parent())
-            .ok_or("검토 대상 ProjectRoot에 BootstrapRoot 부모가 없습니다")?;
+            .ok_or("검토용 ProjectRoot에 상위 BootstrapRoot가 없습니다")?;
         let executable = crate::project_context::current_executable()?;
         let read = serde_json::json!([executable, "code-evidence", "read", "--repo-root", root,
-            "--record-id", "<evidence_record_id from the supplied implementation/correction return>"]);
-        format!("{cautions}; code_evidence_read_argv={read}; 제공된 절대 실행파일을 \
-            cd·환경 대입·redirect 래퍼나 명령 이름 탐색 없이 직접 사용한다. \
-            저장된 구현 반환에서 근거 기록 binding만 바꾸고 실제 hunk를 검토할 때는 \
-            --path <exact changed path>를 추가한다")
+            "--record-id", "<evidence_record_id: 제공된 구현/수정 반환에 있는 값>"]);
+        format!("{cautions}; code_evidence_read_argv={read}; 제공된 이 절대 경로 실행파일을 \
+            cd/환경/리다이렉션 래퍼나 명령 이름 탐색 없이 직접 사용하세요. \
+            저장된 구현 반환의 근거 레코드 바인딩만 교체하고, 실제 변경 덩어리를 검사할 때는 \
+            --path <정확한 변경 경로>를 추가하세요")
     } else { cautions };
     let cautions = if attempt.stage() == CanonicalStage::Correction {
         let work = ody_application::services::stage_report_evidence_decoder::decode_stage7_work_input(&stage_work_input)?;
         let id = work.correction_source().return_record_id();
         let record = prefix.iter().find(|record| record.source().record_id() == id)
-            .ok_or("검증된 이전 기록에 선택된 정정 반환이 없습니다")?;
+            .ok_or("확정된 수정 반환이 검증된 기록 접두 구간에 없습니다")?;
         let evidence = serde_json::json!({"source":{"record_id":id,
             "source_ref":record.source().source_ref(),"sha256":record.source().payload_hash().to_string()},
             "text":std::str::from_utf8(record.source().payload())?});
-        format!("{cautions}; correction_evidence={evidence}; 정정 전에 이 정확한 지적 사항 또는 실패 검사와 그 원문을 읽으세요; 현재 정형 correction_source가 권위를 유지합니다")
+        format!("{cautions}; correction_evidence={evidence}; 수정 전에 이 정확한 지적 사항 또는 실패한 검사와 그 원문 근거를 읽으세요. 현재 타입 지정 correction_source가 계속 권한 근거입니다")
     } else { cautions };
     let cautions = if attempt.stage() == CanonicalStage::Verification {
         use ody_application::services::control_boundary_service::{
@@ -1308,7 +1439,7 @@ fn reserve_dispatch_with(
         let work = serde_json::from_str::<serde_json::Value>(&stage_work_input).ok();
         let runtime_bootstrap = bootstrap_root.as_deref()
             .or_else(|| Path::new(authority.repository_root()).parent())
-            .ok_or("검증 대상 ProjectRoot에 상위 BootstrapRoot가 없습니다")?;
+            .ok_or("검증용 ProjectRoot에 상위 BootstrapRoot가 없습니다")?;
         let temporary = runtime_bootstrap
             .join(".xavi/validation").join(cycle_id)
             .join(format!("stage8-attempt{}/tmp", attempt.sequence()));
@@ -1322,7 +1453,7 @@ fn reserve_dispatch_with(
         }
         let runtime_directories = serde_json::to_string(&verification_runtime_directories(
             &stage_work_input,
-            runtime_bootstrap.to_str().ok_or("BootstrapRoot가 올바른 UTF-8이 아닙니다")?,
+            runtime_bootstrap.to_str().ok_or("BootstrapRoot가 유효한 UTF-8이 아닙니다")?,
             cycle_id,
             attempt.sequence().get(),
         ))?;
@@ -1331,28 +1462,28 @@ fn reserve_dispatch_with(
             .map(|path| path.strip_prefix(&evidence_prefix).unwrap_or(path)).collect::<Vec<_>>())?;
         let managed = selective_verification::managed::is_managed(&stage_work_input);
         let evidence_contract = if managed {
-            "관리형 V2의 증거 선언은 정확한 파일 읽기만 허용하며 실행 출력은 공식 runner만 작성합니다. 선언은 담당의 runner 밖 mkdir, redirect, Add File 또는 제품 준비를 허용하지 않습니다."
+            "MANAGED V2 근거 선언은 정확히 지정된 파일의 읽기를 허가합니다. 실행 출력을 쓰는 주체는 공식 실행기뿐입니다. 이 선언은 위임받은 작업자가 실행기 밖에서 mkdir, 리다이렉션, Add File 또는 제품 준비를 수행하도록 허가하지 않습니다."
         } else { VERIFICATION_EVIDENCE_PATH_CONTRACT };
         let preparation_contract = if managed {
-            "실행기는 선언된 런타임 디렉터리를 만들고 출력을 캡처합니다. 실행 전에 작업 입력의 선행 산출물, 담당 역할/단계, 완료 증거 및 호스트 요구 사항을 읽으세요. 제품 준비는 권한 있는 구현/수정 역할이 이미 완료했거나, 등록된 전체 검사의 일부로 명시적으로 검토된 것이어야 합니다. 준비만 수행한 것을 품질 PASS로 등록하지 마세요. 선행 조건이 누락되면 루트 검토와 보고를 위해 UNRUN 및 구체적인 미충족 조건을 보존하세요. 8단계는 이전 단계의 제품 작업을 수행해서는 안 됩니다. 수정 권한을 얻으려고 검사 실패를 만들어 내지 마세요."
+            "실행기는 선언된 런타임 디렉터리를 만들고 출력을 캡처합니다. 실행 전에 작업 입력의 선행 산출물, 담당 역할/단계, 완료 근거 및 호스트 요구 사항을 읽으세요. 제품 준비는 권한이 있는 Implementation/Correction 역할이 이미 완료했거나, 등록된 전체 검사의 일부로 명시적으로 검토되어 있어야 합니다. 준비 작업만을 품질 PASS로 등록하지 마세요. 선행 조건이 누락되면 루트 검토와 보고를 위해 UNRUN 및 구체적인 누락 조건을 보존하세요. 8단계는 앞 단계의 제품 작업을 수행해서는 안 됩니다. 수정 권한을 얻으려고 실패한 검사를 만들어 내지 마세요."
         } else {
-            "첫 명령 전에 선언된 TMPDIR을 만들고 caller가 명시한 runtime_paths 환경을 보존하세요. 현재 검증 담당은 현재 시도에 정확히 선언된 tmp/runtime 디렉터리와 선언된 증거 파일의 상위 디렉터리를 준비할 수 있습니다. verification_evidence_files에 있는 새 파일만 만들고 직접 캡처로 원문 바이트를 보존하며 기존 증거를 덮어쓰지 마세요."
+            "첫 명령 전에 선언된 TMPDIR을 만들고 호출자가 명시한 runtime_paths 환경을 보존하세요. 현재 검증 작업자는 정확히 현재 시도에 선언된 임시/런타임 디렉터리와 선언된 근거 파일의 상위 디렉터리를 준비할 수 있습니다. 새 파일은 verification_evidence_files에만 만드세요. 직접 캡처하여 원시 바이트를 보존하고 기존 근거를 절대 덮어쓰지 마세요."
         };
         format!(
             "{cautions}; {key_information}; 구체적인 execution_environment: {environment}; \
-             환경 표시만으로는 경로 접근 권한이 부여되지 않습니다; {evidence_contract} \
-             현재 증거 디렉터리 기준으로 실제 적용되는 verification_evidence_files: {evidence_names}; \
-             빈 목록은 설명에 출력 파일명이 있더라도 Ody 증거 파일이 선언되지 않았음을 의미합니다; \
+             환경 표시만으로 경로 접근 권한이 부여되지는 않습니다. {evidence_contract} \
+             현재 근거 디렉터리 기준 상대 경로로 표시한 유효 verification_evidence_files: {evidence_names}; \
+             설명에 출력 파일명이 있어도 목록이 비어 있으면 선언된 Ody 근거 파일은 없습니다. \
              {VERIFICATION_RUNTIME_PATH_CONTRACT} \
-             실제 적용되는 Ody 런타임 디렉터리(BootstrapRoot 기준): {runtime_directories}; \
-             {preparation_contract} 제품 산출물은 승인된 작업 입력의 경로를 사용합니다; \
-             현재 검증 증거 디렉터리(BootstrapRoot 기준): \
-             .xavi/validation/{cycle_id}/stage8-attempt{}/; JSON 데이터 인수는 파일시스템 경로가 아니라 데이터입니다; 첫 \
-             필수 명령을 실행하기 전에 사용자가 명시적으로 제외한 사항을 현재 작업 입력 및 실제 명령 분기와 대조하십시오; \
-             제외된 동작을 요청하거나 수행하지 마십시오. OS 동의, 호스트 샌드박스 권한, 그리고 \
-             알려진 TCP 리스너/네트워크 의존성을 구분하십시오. 포함된 검사는 기존 승인이 현재의 정확한 호출을 포함하지 않는 경우에만 \
-             최초 시작 전에 필요한 호스트 권한을 확보하십시오; \
-             이전 지시 주입의 성공과 Ody 단계 승인은 호스트 권한을 부여하지 않습니다",
+             유효한 Ody 런타임 디렉터리의 BootstrapRoot 기준 상대 경로: {runtime_directories}; \
+             {preparation_contract} 제품 출력에는 승인된 작업 입력의 경로를 사용합니다. \
+             현재 검증 근거 디렉터리의 BootstrapRoot 기준 상대 경로: \
+             .xavi/validation/{cycle_id}/stage8-attempt{}/; JSON 데이터 인수는 데이터이지 파일시스템 경로가 아닙니다. \
+             첫 필수 명령 전에 사용자가 명시한 제외 사항을 현재 작업 입력 및 실제 명령 분기와 대조하세요. \
+             제외된 효과를 요청하거나 수행하지 마세요. OS 동의, 호스트 샌드박스 권한 및 \
+             알려진 TCP 리스너/네트워크 의존성을 구분하세요. 포함된 검사에 필요한 호스트 권한은 \
+             기존 허가가 정확한 현재 호출을 포함하지 않는 경우에만 최초 시작 전에 받으세요. \
+             이전 주입의 성공과 Ody 단계 승인은 호스트 권한을 부여하지 않습니다",
             attempt.sequence(),
         )
     } else {
@@ -1362,63 +1493,63 @@ fn reserve_dispatch_with(
         && selective_verification::managed::is_managed(&stage_work_input) {
         let executable = crate::project_context::current_executable()?;
         let root = bootstrap_root.as_deref().or_else(|| Path::new(authority.repository_root()).parent())
-            .ok_or("검증에 BootstrapRoot가 없습니다")?;
+            .ok_or("검증에 필요한 BootstrapRoot가 없습니다")?;
         let run = serde_json::json!([executable,"verification","run","--repo-root",root,
-            "--injection-record-id",record_id,"--check-id","<selected check ID>"]);
+            "--injection-record-id",record_id,"--check-id","<선택된 검사 ID>"]);
         let result = serde_json::json!([executable,"verification","result","--repo-root",root,
-            "--injection-record-id",record_id,"--scope","<observed coverage>","--limitations","<actual limitations>"]);
-        let status = serde_json::json!([executable,"verification","status","--repo-root",root,"--run-id","<returned run_id>"]);
+            "--injection-record-id",record_id,"--scope","<관측된 검사 범위>","--limitations","<실제 한계>"]);
+        let status = serde_json::json!([executable,"verification","status","--repo-root",root,"--run-id","<반환된 run_id>"]);
         let read_evidence = serde_json::json!([executable,"verification","read-evidence","--repo-root",root,
-            "--run-id","<returned run_id>","--path","<exact declared file or check output file>"]);
+            "--run-id","<반환된 run_id>","--path","<정확히 선언된 파일 또는 검사 출력 파일>"]);
         let read_result = serde_json::json!([executable,"verification","read-result","--repo-root",root,"--cycle-id",cycle_id,
             "--injection-record-id",record_id,"--offset","0","--max-bytes","4096"]);
         let review = serde_json::json!([executable,"verification","review-inputs","--repo-root",root,"--injection-record-id",record_id]);
         let failure_policy = if independent_checks {
-            "definition.version=3: requires_success는 성공해야 하는 선행 검사를 지정하며, execution_order는 선택된 실행의 순서만 정합니다; 입력이 바뀌지 않은 상태에서 FAIL이 확정되면 독립 검사를 계속하세요; 차단되었거나 판정되지 않았거나 수행 불가능한 각 검사는 이유와 함께 다음 상태로 설명하세요: UNRUN; 과거 결과의 채택은 그 선행 조건들이 성공한 뒤에만 현재 PASS 로 인정됩니다; 실제로 기록된 철회 또는 검토된 입력 변경으로 실행을 중단하는 경우가 아니면 최종 봉인 전에 선택된 검사 중 실행 가능한 검사를 모두 실행하세요"
-        } else { "레거시 definition.version=1/2: 첫 FAIL에서 중단하세요; 나머지 선택된 검사는 UNRUN" };
+            "definition.version=3: requires_success는 성공해야 하는 선행 검사를 지정하며 execution_order는 선택된 실행의 순서만 정합니다. 입력이 변경되지 않은 상태에서 FAIL이 확인되면 독립 검사를 계속하세요. 차단됨/미확정/사용 불가인 검사마다 UNRUN인 이유를 설명하세요. 과거 결과의 채택은 선행 검사가 성공한 뒤에만 현재 PASS가 됩니다. 실제로 기록된 철회나 검토된 입력 변경으로 실행을 중지하는 경우가 아니면 최종 봉인 전에 실행 가능한 모든 선택 검사를 실행하세요"
+        } else { "레거시 definition.version=1/2: 첫 FAIL에서 중지합니다. 나머지 선택 검사는 UNRUN입니다" };
         format!("{cautions}; MANAGED V2/V3: run_argv={run}; result_argv={result}; status_argv={status}; review_inputs_argv={review}; read_evidence_argv={read_evidence}; read_result_argv={read_result}; \
-            read_evidence_argv는 기존 완료 실행의 로그를 읽으며, 일반 tar 멤버 하나를 --member로 읽는 것도 포함하고, FAIL 또는 봉인 이후에도 읽을 수 있음; \
-            status의 artifact_read_argv로 정확한 stdout/stderr를 읽고, 반환된 next_argv를 따라 제한된 크기의 페이지를 읽을 것; 읽기 오류는 실행 결과나 권한을 바꾸지 않음; \
-            status_argv는 기존 run_id를 읽음; review_inputs_argv는 input-json 없이 호출하면 input-review 및 assignment_sealed/assignment_returned 상태를 읽음; \
-            진행 상황이나 차단된 대기를 확인할 때는 이 조회 명령들을 사용하고, result_argv는 절대 사용하지 말 것; \
-            awaiting-input-review는 FAIL도, 봉인 요청도, 최종 반환도 아님; 현재 배정의 원래 작업자가 아직 봉인·반환하지 않은 경우에만 폴링 없이 해당 검토를 기다릴 것; \
-            검토가 이미 완료되어 훅이 대기를 생략하면 즉시 review_inputs_argv를 읽을 것; \
-            followup_task 검토 알림은 깨우기 위한 힌트일 뿐, 대체 지시가 아님; 알림 본문을 권한 근거로 삼지 말고 저장된 검토를 읽을 것; send_message는 절대 사용하지 말 것; \
-            검토 결과 변경이 없고 assignment_sealed=false 및 assignment_returned=false인 동안에만 기존 실행 보호 조건 아래에서 원래 검사 중 아직 예약되지 않은 검사만 계속할 것; \
-            선택된 검사는 run_argv만 사용하여 execution_order 순서대로 실행할 것; 이 프로그램이 출력의 상위 디렉터리를 생성하고 원시 출력을 캡처함; \
-            내장된 명령을 별도로 실행하거나 프로그램 출력 파일을 미리 준비하거나 덮어쓰지 말 것; 실행 요청을 반복하면 원래 상태가 반환됨; \
-            예약/시작(start) 상태가 미해결이면 동일한 실행을 관찰해야 하며, 절대 새 프로세스를 시작하지 말 것; {failure_policy}; \
-            result_argv는 원래 scope/limitations를 저장하고, 이번 시도를 봉인하며, 변경 불가능한 전체 증거를 게시하고, 상관관계가 정확히 일치하는 짧은 참조만 반환함; read_result_argv는 실행 없이 저장된 바이트를 페이지 단위로 읽음; coverage/limitations에 관한 설명문만 제공할 것; \
-            이 명령의 awaiting-input-review 응답은 봉인을 유예하지만 명령을 조회로 바꾸지는 않음; 실제 PASS/FAIL/UNRUN과 그 사유를 최종 확정할 때만 호출할 것; \
-            봉인 후에는 더 새로운 입력이 검토를 기다리더라도 원래 result_argv로 변경 불가능한 결과를 가져오고, 실제 최종 반환을 제출할 것; \
-            봉인 후에는 알림을 기다리거나 남은 검사를 실행하지 말 것; 루트는 반환을 판정하기 전에 새 입력을 검토해야 함; \
-            environment_sensitive는 PASS 재사용을 제어하며 호스트 권한을 제어하지 않음; 작업 입력의 호스트 조건과 사용자 제외 사항을 \
-            이 주입/검사 및 제공된 정확한 run_argv에 최초 시작(start) 전에 적용할 것; \
-            완료되었거나 상태가 불확실한 예약은 호스트 권한을 변경하여 재시작(restarted)하지 말 것; \
-            definition version 2의 argument_bindings는 러너가 정규 작업싸이클/시도로부터 해석하며, 내장된 argv를 편집하여 해석하지 말 것; v3의 definition_revision 및 coverage는 저장된 전환에 의해 고정됨; 제외된 요구사항을 UNRUN으로 보존하고 정확한 하위 검사 제한사항을 보존할 것; 생성된 결과는 절대 편집하지 말 것")
+            read_evidence_argv는 기존의 완료된 실행 로그를 읽으며, tar의 일반 멤버 하나를 --member로 읽는 것도 포함하고, FAIL 또는 봉인 이후에도 사용할 수 있다; \
+            status의 artifact_read_argv를 사용하여 정확한 stdout/stderr를 읽고, 크기가 제한된 페이지를 읽으려면 반환된 next_argv를 따라라; 읽기 오류는 실행 결과나 권한을 바꾸지 않는다; \
+            status_argv는 기존 run_id를 읽는다; review_inputs_argv는 input-json 없이 호출하면 input-review 및 assignment_sealed/assignment_returned 상태를 읽는다; \
+            진행 상황이나 차단된 대기를 확인할 때는 이 조회들을 사용하고, result_argv는 절대 사용하지 마라; \
+            awaiting-input-review는 FAIL도, 봉인 요청도, 최종 반환도 아니다; 봉인되지도 반환되지도 않은 원래의 현재 작업자만 폴링 없이 해당 검토를 기다린다; \
+            검토가 이미 완료되어 훅이 대기를 건너뛰면 즉시 review_inputs_argv를 읽어라; \
+            followup_task 검토 알림은 깨우기 힌트일 뿐, 대체 지시가 절대 아니다; 알림 본문을 권한 근거로 삼지 말고 저장된 검토를 읽어라; send_message는 절대 사용하지 마라; \
+            검토 결과 변경이 없고 assignment_sealed=false 및 assignment_returned=false인 동안에만 기존 실행 보호 조건에 따라 원래의 아직 예약되지 않은 검사를 계속하라; \
+            선택된 검사는 run_argv를 통해서만 execution_order 순서로 실행하라; 이 프로그램이 출력의 상위 디렉터리를 만들고 원시 출력을 캡처한다; \
+            내장된 명령을 별도로 실행하거나 프로그램 출력 파일을 준비하거나 덮어쓰지 마라; 반복된 실행 요청은 원래 상태를 반환한다; \
+            예약/시작(start) 상태가 미해결이면 같은 실행을 관찰해야 하며 새 프로세스를 시작해서는 안 된다; {failure_policy}; \
+            result_argv는 원래 범위/제한 사항을 저장하고, 이 시도를 봉인하며, 변경 불가능한 전체 증거를 게시하고, 정확히 상관관계가 연결된 짧은 참조만 반환한다; read_result_argv는 실행 없이 저장된 바이트를 페이지 단위로 읽는다; 검사 범위(coverage)/제한 사항에 관한 설명문만 제공하라; \
+            이 명령의 awaiting-input-review 응답은 봉인을 미루지만 명령을 조회로 바꾸지는 않는다; 실제 PASS/FAIL/UNRUN과 그 사유를 확정할 때만 호출하라; \
+            봉인 후에는 더 새로운 입력이 검토를 기다리더라도 원래 result_argv로 변경 불가능한 결과를 가져와 실제 최종 반환을 제출하라; \
+            봉인 후에는 알림을 기다리거나 남은 검사를 실행하지 마라; 루트는 반환을 판정하기 전에 새 입력을 검토해야 한다; \
+            environment_sensitive는 PASS 재사용을 제어하며 호스트 권한을 제어하지 않는다; 작업 입력의 호스트 조건과 사용자 제외 사항을 \
+            최초 시작(start) 전에 이 주입/검사 및 정확히 제공된 run_argv에 적용하라; \
+            완료되었거나 상태가 불확실한 예약은 호스트 권한을 변경하여 다시 시작(restarted)해서는 절대 안 된다; \
+            definition version 2 argument_bindings는 실행기가 정본 작업 주기/시도에서 해석하며 내장된 argv를 편집하여 해석하지 않는다; v3 definition_revision 및 coverage는 저장된 전이로 고정된다; 제외된 요구 사항은 UNRUN으로 보존하고 하위 검사 제한 사항도 정확히 보존하라; 생성된 결과는 절대 편집하지 마라")
     } else if attempt.stage() == CanonicalStage::Verification {
         let executable = crate::project_context::current_executable()?;
         let root = bootstrap_root.as_deref().or_else(|| Path::new(authority.repository_root()).parent())
-            .ok_or("검증에 BootstrapRoot가 없습니다")?;
+            .ok_or("검증에 필요한 BootstrapRoot가 없습니다")?;
         let result = serde_json::json!([executable,"verification","result","--repo-root",root,
             "--injection-record-id",record_id,"--input-json","<ody.stage8-result-input.v1 JSON>"]);
         format!("{cautions}; result_argv={result}; 검사를 다시 실행하지 말고 이 읽기 전용 명령으로 최종 반환을 구성하세요. \
-            입력 schema=ody.stage8-result-input.v1, scope/limitations=공백뿐이거나 비어 있지 않은 문자열, \
-            checks=[{{id,state:PASS|FAIL|UNRUN,name,method,actual_result}}], artifacts=[exact declared evidence names or bootstrap-relative paths]; \
-            선택적 v1에는 실제 관찰에서 얻은 verification={{frozen_before,frozen_after,executed}}도 필요합니다. \
-            관찰하지 않은 입력에 계획된 해시를 대신 사용하지 마세요. 프로그램은 상관관계와 직접 채택 출처를 복사하고, \
+            입력 schema=ody.stage8-result-input.v1, scope/limitations=공백뿐이지 않은 문자열, \
+            checks=[{{id,state:PASS|FAIL|UNRUN,name,method,actual_result}}], artifacts=[정확히 선언된 근거 이름 또는 부트스트랩 루트 기준 상대 경로]; \
+            선택형 v1에는 실제 관측에 따른 verification={{frozen_before,frozen_after,executed}}도 필요합니다. \
+            관측하지 않은 입력에 계획된 해시를 대신 사용하지 마세요. 프로그램이 상관 정보와 직접 채택 원본을 복사하고 \
             파일 해시를 계산하며 기존 반환 계약을 검증합니다. 출력을 그대로 제출하세요. \
-            형식 오류는 입력 수정만 허용하며, 새 실행이나 FAIL/UNRUN 대체는 절대 허용하지 않습니다")
+            형식 오류는 입력 정정만 허용하며 새 실행이나 FAIL/UNRUN 대체는 절대 허용하지 않습니다")
     } else { cautions };
     let restriction_root = bootstrap_root.as_deref().or_else(|| Path::new(authority.repository_root()).parent())
-        .ok_or("철회 조회에 BootstrapRoot가 없습니다")?;
+        .ok_or("철회 조회에 필요한 BootstrapRoot가 없습니다")?;
     let restriction_argv = serde_json::json!([crate::project_context::current_executable()?, "delegation", "restriction",
         "--repo-root", restriction_root, "--injection-record-id", record_id]);
-    let cautions = format!("{cautions}; user_withdrawal_query_argv={restriction_argv}; 저장된 철회 알림이나 효과 거부가 도착하면, \
-        이 원래 배정의 제한 상태를 읽으세요. 알림 텍스트를 새 작업 권한으로 삼지 마세요. \
-        Stop은 철회된 새 효과에만 적용하고, 이미 시작된 호출과 실제 결과를 보존하며, 허용된 독립 작업은 계속하세요. \
+    let cautions = format!("{cautions}; user_withdrawal_query_argv={restriction_argv}; 저장된 철회 알림이나 효과 거부가 도착하면 \
+        이 원래 할당의 제한 상태를 읽으세요. 알림 텍스트를 새 작업의 권한 근거로 삼지 마세요. \
+        철회된 새 효과만 중지하고, 이미 시작된 호출과 실제 결과는 보존하며, 허용된 독립 작업은 계속하세요. \
         중단 요청, 턴 중단, 프로세스 취소 및 최종 반환은 서로 별개의 사실입니다. \
-        반환된 배정을 다시 시작하거나 취소 사실을 만들어 내지 마세요. 사용자 철회의 의미는 루트만 기록합니다.");
+        반환한 할당을 다시 시작하거나 취소 사실을 만들어 내지 마세요. 사용자 철회의 의미는 루트만 기록합니다.");
     let injection_input = ody_domain::canonical_delegation::DelegatedInjectionData {
         cycle_id: cycle_id.to_owned(),
         dispatch_id: dispatch_id.to_owned(),
@@ -1428,13 +1559,13 @@ fn reserve_dispatch_with(
         expected_runtime_session_id: authority.runtime_session_id().to_owned(),
         expected_runtime_turn_id: turn_id.to_owned(),
         purpose: purpose.to_owned(),
-        relevant_context: "현재 영속 저장된 증거와 명시적으로 선택된 지침 권한".to_owned(),
+        relevant_context: "현재 영구 저장된 근거와 명시적으로 선택된 지시 권한 근거".to_owned(),
         work_information,
         expected_output: expected_output.to_owned(),
         authority: injection_authority,
         stage_work_input,
-        architecture_constraints: "의존성은 안쪽을 향해야 함".to_owned(),
-        existing_structure_constraints: "정본 SQLite v1 저장소를 재사용".to_owned(),
+        architecture_constraints: "의존성은 안쪽을 향합니다".to_owned(),
+        existing_structure_constraints: "정식 SQLite v1 저장소를 재사용하세요".to_owned(),
         cautions,
         key_information: key_information.to_owned(),
         previous_judgment_record_id: previous.source().record_id().to_owned(),
@@ -1442,27 +1573,28 @@ fn reserve_dispatch_with(
         report_contract,
         success_criteria: success_criteria.to_owned(),
         stop_criteria: format!(
-            "{stop_criteria}; 필수 입력이 계속 제공되지 않아 작업을 이어갈 수 없다면, \
-             정확한 위임 상관관계 첫 줄과 함께 차단 요인, 필수 입력 및 \
-             이미 수행한 작업을 사실대로 설명하여 마무리하세요. 해당 결과를 사실대로 표현할 수 있다면 일반 \
+            "{stop_criteria}; 필수 입력을 계속 사용할 수 없어 작업을 진행할 수 없다면 \
+             정확한 위임 반환 상관 행을 첫 줄에 쓰고, 차단 요인, 필요한 입력 및 \
+             이미 수행한 작업에 관한 사실 설명으로 마무리하세요. 그 결과를 사실대로 표현할 수 있으면 일반 \
              expected_output 계약을 사용하세요. 그렇지 않으면 성공한 구조화 결과를 꾸며 내지 말고 \
-             검토를 위한 사실 설명을 반환하세요. 8단계는 \
-             실제 FAIL 및 실행하지 않은 UNRUN 항목을 보존해야 합니다. 후속 작업으로 \
-             동일 시도에서 실패했거나 실행하지 않은 검사를 PASS로 바꿀 수 없습니다. 루트는 실제 최종 \
-             반환을 검토한 뒤에 후속 실행을 등록합니다"
+             검토를 위해 사실 설명을 반환하세요. 8단계는 \
+             실제 FAIL과 미실행 UNRUN 항목을 보존해야 합니다. 후속 작업은 같은 시도에서 \
+             실패했거나 실행하지 않은 검사를 PASS로 바꿀 수 없습니다. 루트는 후속 실행을 등록하기 전에 실제 최종 \
+             반환을 검토합니다"
         ),
     };
     let injection =
         CompleteDelegatedInjection::new_with_authority(state, injection_input)?;
     if let Some(selected_version) = reporter_contract_version {
-        let handoff = reporter_handoff
+        let handoff = reporter
             .as_ref()
-            .ok_or("9단계 보고자 주입에 고정된 인계 내용이 없습니다")?;
+            .map(|(report, _)| &report.file.handoff)
+            .ok_or("9단계 보고 담당 주입에 고정된 인계 자료가 없습니다")?;
         if injection.stage9_reporter_contract_version() != Some(selected_version)
             || injection.work_information() != handoff.format_identifier()
             || injection.stage_work_input() != handoff.stage_work_input()
         {
-            return Err("9단계 보고자 주입이 고정된 버전 바인딩과 다릅니다".into());
+            return Err("9단계 보고 담당 주입이 고정된 버전 바인딩과 다릅니다".into());
         }
     }
     let mut related =
@@ -1471,7 +1603,7 @@ fn reserve_dispatch_with(
         DelegatedLifecycleService::project_snapshot(prefix, state)?
     {
         let review = ody_application::services::delegated_lifecycle_service::initial_review::revision_review(prefix, previous.injection_record_id())?
-            .ok_or("수정된 작업 배정에는 현재 준비에 대한 Revise 검토가 필요합니다")?;
+            .ok_or("수정된 위임에는 현재 준비 지시에 대한 Revise 검토가 필요합니다")?;
         related.extend([previous.injection_record_id().to_owned(), review.record_id().to_owned()]);
     }
     let source = source(
@@ -1485,14 +1617,15 @@ fn reserve_dispatch_with(
         related,
         injection.encode(),
     )?;
-    let appended =
-        open_delegated(database)?.reserve_dispatch(state, order as u64, source, injection)?;
-    print_dispatch_reservation(
-        cycle_id,
-        appended.reservation().injection(),
-        &appended.receipt(),
-        bootstrap_root.as_deref(),
-    )
+    Ok(PreparedDispatch {
+        database: database.into(),
+        root: bootstrap_root,
+        state,
+        order: order as u64,
+        source,
+        injection,
+        reporter,
+    })
 }
 
 fn stored_dispatch_injection(
@@ -1651,22 +1784,6 @@ fn report_evidence_reference(record: &StoredCanonicalSource) -> CliResult<Report
     )?)
 }
 
-fn print_dispatch_reservation(
-    cycle_id: &str,
-    injection: &CompleteDelegatedInjection,
-    receipt: &CanonicalCommitReceipt,
-    bootstrap_root: Option<&Path>,
-) -> CliResult<ProtectedMutationOutcome> {
-    write_dispatch_reservation(
-        cycle_id,
-        injection,
-        receipt,
-        bootstrap_root,
-        &mut io::stdout().lock(),
-    )?;
-    Ok(ProtectedMutationOutcome::from_receipt(*receipt))
-}
-
 fn write_dispatch_reservation(
     cycle_id: &str,
     injection: &CompleteDelegatedInjection,
@@ -1682,6 +1799,9 @@ fn write_dispatch_reservation(
         "logical_agent_id": injection.logical_agent_id(),
         "purpose": injection.purpose(),
     });
+    let (key, selection) = crate::next_operation_renderer::spawn_selection(
+        bootstrap_root, injection.attempt().stage().number());
+    output[key] = selection;
     if let Some(bootstrap_root) = bootstrap_root {
         crate::delegated_prompt_file::materialize(
             bootstrap_root,

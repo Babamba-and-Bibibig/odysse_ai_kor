@@ -74,14 +74,14 @@ impl ActivityTrace {
     }
 
     /// The control lane produces the only collection request. It performs no host IO.
-    pub(in crate::codex_hook_entrypoint) fn request_collection(&self,args:&[String],input:&CodexHookInput)->EntryResult<Option<bool>> {
-        let Some((thread,unconfirmed))=self.collection_target(input)? else{return Ok(None)};
-        let turn=input.runtime_turn_id().ok_or("수집에 turn이 없습니다")?;
+    pub(in crate::codex_hook_entrypoint) fn request_collection(&self,args:&[String],input:&CodexHookInput)->EntryResult<()> {
+        let Some((thread,unconfirmed))=self.collection_target(input)? else{return Ok(())};
+        let turn=input.runtime_turn_id().ok_or("수집에 턴 정보가 없습니다")?;
         let options=CliOptions::parse(args)?;
         let root=Path::new(options.required_non_blank("repo-root")?);
         let installation=options.required_non_blank("installation-id")?;
         let target=ProjectCodexHookManager::new(root)?.resolve_dispatch_target()?;
-        if target.installation_id()!=installation{return Err("수집의 설치 정보가 다릅니다".into());}
+        if target.installation_id()!=installation{return Err("수집 설치 식별 정보가 다릅니다".into());}
         let request=ObservationRequest::new(ObservationIdentity{
             origin_id:Sha256Digest::of_payload(input.raw()).to_string(),installation_id:installation.into(),cycle_id:self.cycle.clone(),
             execution_scope:format!("activity:{thread}:{turn}"),
@@ -89,7 +89,7 @@ impl ActivityTrace {
                 parent_id:Some(input.runtime_session_id().into())}},input.runtime_session_id().into(),
             json!({"scope_source_id":self.actor.record_id(),"scope_source_hash":self.actor.envelope_hash().to_string()}),
             Some(serde_json::to_value(self.collection_scope(unconfirmed))?))?;
-        host_observation::register_collection(root,&request).map(Some)
+        host_observation::register_collection(root,&request)
     }
 }
 
@@ -117,6 +117,7 @@ fn collect_selected_items(path:&Path,cycle:&str,session:&str,thread:&str,turn:&s
     let save=(||->EntryResult<()>{
         // Validate admission uniqueness across every page, even for an empty read.
         let selected=items_after_admission(items,scope.admission_prompt.as_deref())?;
+        let mut writer = None;
         for item in selected {
             let kind = match item["type"].as_str() {
                 Some("agentMessage") => "CodexAgentMessage",
@@ -137,7 +138,7 @@ fn collect_selected_items(path:&Path,cycle:&str,session:&str,thread:&str,turn:&s
                     .as_bytes(),
             );
             let event_id=format!("codex-item-{identity}");
-            let receipt = record_activity(path,RawEvidenceInput {
+            let event = RawEvidenceInput {
                 event_id: event_id.clone(),
                 cycle_id: cycle.to_owned(),
                 user_turn_id: Some(turn.to_owned()),
@@ -156,7 +157,8 @@ fn collect_selected_items(path:&Path,cycle:&str,session:&str,thread:&str,turn:&s
                 })
                 .to_string(),
                 received_at: captured_at(),
-            })?;
+            };
+            let receipt = record_activity_reusing(path,&mut writer,event)?;
             match receipt{RawEvidenceAppend::Appended(_)=>result.new_items+=1,RawEvidenceAppend::Replayed(_)=>result.replayed_items+=1}
             result.item_refs.push(event_id);
         }

@@ -62,6 +62,18 @@ impl CanonicalEvidenceStoreFactory {
         SqliteCanonicalEvidenceStore::open_read_only(path)
     }
 
+    /// Loads one report database, validating its sole cycle and computing each prefix from stored action bytes.
+    pub fn load_report_cycle(
+        self,
+        path: impl AsRef<Path>,
+        cycle: &str,
+    ) -> CanonicalStoreResult<(
+        Vec<ody_application::ports::canonical_evidence_store::StoredCanonicalSource>,
+        Vec<ody_domain::canonical_evidence::Sha256Digest>,
+    )> {
+        SqliteCanonicalEvidenceStore::load_report_cycle(path.as_ref(), cycle)
+    }
+
     /// Reads one immutable cycle while validating all cycles from the same read transaction.
     /// A later invocation always checks current bytes, including changes with an unchanged head.
     ///

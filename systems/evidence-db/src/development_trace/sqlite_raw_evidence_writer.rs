@@ -1,5 +1,6 @@
 //! Short rollback-journal transactions using the existing development-trace row contract.
 
+use super::access;
 use super::sqlite_raw_evidence_reader::{
     SHOW_CYCLE_EVENT_SQL, row_to_record, validate_no_sidecars, validate_schema,
     validate_storage_preflight,
@@ -26,14 +27,114 @@ const SCHEMA: &str = "CREATE TABLE development_trace_entries (
     content_hash TEXT, created_at TEXT NOT NULL
 );";
 
-const QUERY_INDEXES: &str = "
-    CREATE INDEX IF NOT EXISTS development_trace_cycle_order
-        ON development_trace_entries(cycle_id, id);
-    CREATE INDEX IF NOT EXISTS development_trace_cycle_kind_order
-        ON development_trace_entries(cycle_id, kind, id);
-    CREATE INDEX IF NOT EXISTS development_trace_kind_order
-        ON development_trace_entries(kind, id);
-";
+const QUERY_INDEXES: [(&str, &str); 3] = [
+    (
+        "development_trace_cycle_order",
+        "CREATE INDEX development_trace_cycle_order ON development_trace_entries(cycle_id, id)",
+    ),
+    (
+        "development_trace_cycle_kind_order",
+        "CREATE INDEX development_trace_cycle_kind_order ON development_trace_entries(cycle_id, kind, id)",
+    ),
+    (
+        "development_trace_kind_order",
+        "CREATE INDEX development_trace_kind_order ON development_trace_entries(kind, id)",
+    ),
+];
+
+fn indexes_ready(connection: &Connection, install: bool) -> RawEvidenceWriteResult<bool> {
+    let mut statement=connection.prepare(
+        "SELECT name,sql FROM sqlite_schema WHERE type='index' AND tbl_name='development_trace_entries' AND name IN (?1,?2,?3)")?;
+    let mut present = [false; 3];
+    let mut rows = statement.query([QUERY_INDEXES[0].0, QUERY_INDEXES[1].0, QUERY_INDEXES[2].0])?;
+    while let Some(row) = rows.next()? {
+        let name: String = row.get(0)?;
+        let sql: String = row.get(1)?;
+        let i =
+            QUERY_INDEXES.iter().position(|def| def.0 == name).ok_or("unexpected index name")?;
+        if sql != QUERY_INDEXES[i].1 {
+            // A legacy adapter may quote names or use equivalent spacing. Reject
+            // partial, unique, descending, expression or collated lookalikes.
+            let expected_columns: &[&str] = match i {
+                0 => &["cycle_id", "id"],
+                1 => &["cycle_id", "kind", "id"],
+                _ => &["kind", "id"],
+            };
+            let plain: bool = connection.query_row(
+                "SELECT [unique]=0 AND partial=0 AND origin='c' FROM pragma_index_list('development_trace_entries') WHERE name=?1",
+                [&name], |row|row.get(0))?;
+            let mut info = connection.prepare(
+                "SELECT name, desc, coll FROM pragma_index_xinfo(?1) WHERE key ORDER BY seqno",
+            )?;
+            let mut columns = info.query([&name])?;
+            let mut matches = plain;
+            for expected in expected_columns {
+                matches &= match columns.next()? {
+                    Some(column) => {
+                        column
+                            .get::<_, Option<String>>(0)?
+                            .as_deref()
+                            .is_some_and(|n| n.eq_ignore_ascii_case(expected))
+                            && !column.get::<_, bool>(1)?
+                            && column.get::<_, String>(2)?.eq_ignore_ascii_case("BINARY")
+                    }
+                    None => false,
+                };
+            }
+            if !matches || columns.next()?.is_some() {
+                return Err(format!("trace index definition differs: {name}").into());
+            }
+        }
+        present[i] = true;
+    }
+    drop(rows);
+    drop(statement);
+    let complete = present.into_iter().all(|p| p);
+    if install && !complete {
+        let transaction = connection.unchecked_transaction()?;
+        for ((_, sql), exists) in QUERY_INDEXES.iter().zip(present) {
+            if !exists {
+                transaction.execute(sql, [])?;
+            }
+        }
+        transaction.commit()?;
+    }
+    Ok(complete)
+}
+
+fn initialize_database(path: &Path) -> RawEvidenceWriteResult<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let temporary = loop {
+        let temporary = path.with_file_name(format!(
+            ".ody-trace-init-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        match options.open(&temporary) {
+            Ok(_) => break temporary,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.into()),
+        }
+    };
+    let result = (|| -> RawEvidenceWriteResult<()> {
+        let db = SqliteRawEvidenceWriter::connect(&temporary)?.connection;
+        db.execute_batch(SCHEMA)?;
+        for (_, sql) in QUERY_INDEXES {
+            db.execute(sql, [])?;
+        }
+        db.close().map_err(|(_, e)| e)?;
+        std::fs::hard_link(&temporary, path)?;
+        Ok(())
+    })();
+    let cleanup = std::fs::remove_file(temporary);
+    result?;
+    Ok(cleanup?)
+}
 
 struct ValidatedConnection {
     connection: Connection,
@@ -60,44 +161,44 @@ impl SqliteRawEvidenceWriter {
         if std::fs::canonicalize(parent)? != parent || !parent.is_dir() {
             return Err("trace parent must be an existing canonical directory".into());
         }
-        let mut created_connection = None;
-        match std::fs::symlink_metadata(path) {
-            Ok(_) => validate_storage_preflight(path)?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                validate_no_sidecars(path)?;
-                let mut options = OpenOptions::new();
-                options.write(true).create_new(true);
-                #[cfg(unix)]
-                options.mode(0o600);
-                match options.open(path) {
-                    Ok(file) => {
-                        drop(file);
-                        let connection = Self::connect(path)?;
-                        connection.connection.execute_batch(SCHEMA)?;
-                        created_connection = Some(connection);
-                    }
-                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                        validate_storage_preflight(path)?;
-                    }
-                    Err(error) => return Err(error.into()),
-                }
+        let shared = access::acquire(path, false)?;
+        let mut journal = path.as_os_str().to_owned();
+        journal.push("-journal");
+        if path.try_exists()? && !Path::new(&journal).try_exists()? {
+            let current = Self::existing(path)?;
+            if indexes_ready(&current.connection, false)? {
+                return Ok(Self { path: path.into(), connection: Mutex::new(current) });
             }
-            Err(error) => return Err(error.into()),
         }
-        let mut current = match created_connection {
-            Some(connection) => connection,
-            None => Self::connect(path)?,
-        };
+        drop(shared);
+        let _exclusive = access::acquire(path, true)?;
+        match std::fs::symlink_metadata(path) {
+            Ok(_) => (),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                validate_no_sidecars(path)?;
+                initialize_database(path)?;
+            }
+            Err(e) => return Err(e.into()),
+        }
+        let mut current = Self::existing(path)?;
+        if !indexes_ready(&current.connection, true)? {
+            current.schema_version =
+                current.connection.pragma_query_value(None, "schema_version", |row| row.get(0))?;
+        }
+        Ok(Self { path: path.into(), connection: Mutex::new(current) })
+    }
+
+    fn existing(path: &Path) -> RawEvidenceWriteResult<ValidatedConnection> {
         validate_storage_preflight(path)?;
+        let mut current = Self::connect(path)?;
         validate_schema(&current.connection)?;
-        current.connection.execute_batch(QUERY_INDEXES)?;
         current.schema_version =
             current.connection.pragma_query_value(None, "schema_version", |row| row.get(0))?;
         #[cfg(unix)]
         if file_identity(path)? != current.file_identity {
             return Err("raw evidence database was replaced during writer open".into());
         }
-        Ok(Self { path: path.to_path_buf(), connection: Mutex::new(current) })
+        Ok(current)
     }
 
     fn connect(path: &Path) -> RawEvidenceWriteResult<ValidatedConnection> {
@@ -107,7 +208,10 @@ impl SqliteRawEvidenceWriter {
             path,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
-        connection.busy_timeout(Duration::from_secs(1))?;
+        // Internal readers and writers are already ordered. A native lock at this
+        // point belongs to a nonparticipating connection. Do not hold up all
+        // later hook responses for a full SQLite timeout per waiting writer.
+        connection.busy_timeout(Duration::ZERO)?;
         #[cfg(unix)]
         if file_identity(path)? != identity {
             return Err("raw evidence database was replaced while connecting".into());
@@ -120,7 +224,7 @@ impl SqliteRawEvidenceWriter {
         })
     }
 
-    fn connection(&self) -> RawEvidenceWriteResult<MutexGuard<'_, ValidatedConnection>> {
+    fn connection(&self, install_missing_indexes: bool) -> RawEvidenceWriteResult<MutexGuard<'_, ValidatedConnection>> {
         let mut current = self
             .connection
             .lock()
@@ -139,7 +243,13 @@ impl SqliteRawEvidenceWriter {
             current.connection.pragma_query_value(None, "schema_version", |row| row.get(0))?;
         if version != current.schema_version {
             validate_schema(&current.connection)?;
-            current.schema_version = version;
+            if indexes_ready(&current.connection, install_missing_indexes)? {
+                current.schema_version = version;
+            } else if install_missing_indexes {
+                current.schema_version =
+                    current.connection.pragma_query_value(None, "schema_version", |row| row.get(0))?;
+            }
+            // A read leaves missing indexes for the next writer under its exclusive lock.
         }
         Ok(current)
     }
@@ -154,8 +264,12 @@ impl SqliteRawEvidenceWriter {
         cycle_id: &str,
         event_id: &str,
     ) -> RawEvidenceWriteResult<Option<RawEvidenceRecord>> {
+        if cycle_id.trim().is_empty() || event_id.trim().is_empty() {
+            return Err("cycle_id and event_id must not be empty".into());
+        }
+        let _access = access::acquire(&self.path, false)?;
         Ok(self
-            .connection()?
+            .connection(false)?
             .connection
             .query_row(SHOW_CYCLE_EVENT_SQL, params![cycle_id, event_id], row_to_record)
             .optional()?)
@@ -175,7 +289,8 @@ impl RawEvidenceWriter for SqliteRawEvidenceWriter {
         first: &RawEvidenceInput,
         accompanying: &[RawEvidenceInput],
     ) -> RawEvidenceWriteResult<RawEvidenceAppend> {
-        let mut current = self.connection()?;
+        let _access = access::acquire(&self.path, true)?;
+        let mut current = self.connection(true)?;
         let transaction =
             current.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let first_receipt = append_in_transaction(&transaction, first)?;

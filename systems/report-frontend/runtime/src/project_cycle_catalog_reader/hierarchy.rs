@@ -8,7 +8,6 @@ use std::path::{Path, PathBuf};
 use ody_application::ports::canonical_evidence_store::StoredCanonicalSource;
 use ody_application::ports::cycle_catalog_reader::{CycleCatalogReadResult, Stage9ReportReader};
 use ody_application::ports::project_history_store::ProjectHistoryReader;
-use ody_application::services::canonical_evidence_service::CanonicalPrefixReadService;
 use ody_domain::canonical_cycle::{CanonicalStage, JudgmentKind, NextDecision};
 use ody_domain::canonical_delegation::Stage9ReporterContractVersion;
 use ody_domain::canonical_evidence::{CanonicalSourceKind, PersistedCycleAction, Sha256Digest};
@@ -31,6 +30,7 @@ use super::{
 
 pub(super) mod assembly;
 mod projection;
+pub(super) use projection::ProjectionIndex;
 pub(super) use projection::reviewed_untyped_return;
 mod token_interval_codec;
 
@@ -404,7 +404,9 @@ impl ProjectDevelopmentReportReader {
         canonical_cutoff: CanonicalAnchorV1,
     ) -> CycleCatalogReadResult<AdoptionSnapshot> {
         let triggering_cycle_id = triggering_cycle_id.into();
-        let (_, lifecycle) = self.read_history(&triggering_cycle_id)?;
+        let draft = self.cycles.read_exact_draft(&triggering_cycle_id)?;
+        self.cycles.require_draft_project_root_authority(&draft, &self.project_root)?;
+        let (_, lifecycle) = self.read_project_history()?;
         let history_cutoff = history_cutoff(&lifecycle)?;
         require_triggering_cycle_membership(&lifecycle, &triggering_cycle_id)?;
         let boundary = Stage9ReportBoundary::new(
@@ -413,7 +415,6 @@ impl ProjectDevelopmentReportReader {
             history_cutoff,
         )
         .map_err(super::report_model_error)?;
-        let draft = self.cycles.read_exact_draft(&triggering_cycle_id)?;
         adoption_snapshot(boundary, std::slice::from_ref(&draft))
     }
 
@@ -432,16 +433,91 @@ impl ProjectDevelopmentReportReader {
         canonical_cutoff: &CanonicalAnchorV1,
         reporter_contract_version: Stage9ReporterContractVersion,
     ) -> CycleCatalogReadResult<FrozenStage9ReporterInput> {
-        let (_, lifecycle) = self.read_history(triggering_cycle_id)?;
+        self.freeze_report_input(
+            triggering_cycle_id,
+            canonical_cutoff,
+            reporter_contract_version,
+            None,
+        )
+        .map(|(input, _, _)| input)
+    }
+
+    /// Freeze a new dispatch and its exact project history boundary using one verified draft.
+    pub fn freeze_dispatch_input(
+        &self,
+        cycle: &str,
+        cutoff: &CanonicalAnchorV1,
+        version: Stage9ReporterContractVersion,
+        attempt: NonZeroU64,
+    ) -> CycleCatalogReadResult<(
+        FrozenStage9ReporterInput,
+        ProjectHistoryReportCutoff,
+        ProjectHistoryReportCutoff,
+    )> {
+        self.freeze_report_input(cycle, cutoff, version, Some(attempt))
+    }
+
+    fn freeze_report_input(
+        &self,
+        triggering_cycle_id: &str,
+        canonical_cutoff: &CanonicalAnchorV1,
+        version: Stage9ReporterContractVersion,
+        attempt: Option<NonZeroU64>,
+    ) -> CycleCatalogReadResult<(
+        FrozenStage9ReporterInput,
+        ProjectHistoryReportCutoff,
+        ProjectHistoryReportCutoff,
+    )> {
+        let reentry =
+            attempt.filter(|_| version.evidence_version() == Stage9ReporterContractVersion::V5);
+        let reporter_contract_version = if reentry.is_some() {
+            if version.uses_structured_presentation() {
+                Stage9ReporterContractVersion::V8
+            } else {
+                Stage9ReporterContractVersion::V4
+            }
+        } else {
+            version
+        };
+        let draft = self.cycles.read_exact_draft(triggering_cycle_id)?;
+        self.cycles.require_draft_project_root_authority(&draft, &self.project_root)?;
+        let (_, mut lifecycle) = self.read_project_history()?;
+        let observed_history = history_cutoff(&lifecycle)?;
+        if attempt.is_some() {
+            use ody_application::services::{
+                project_history_publication_service::ProjectHistoryPublicationService,
+                stage_transition as transition,
+            };
+            let rows = draft.snapshot.records();
+            if let Some(row) = rows.iter().rev().find(|row| transition::is_record(row))
+                && !transition::decode(row.source()).map_err(integrity)?.superseded_close.is_empty()
+                && lifecycle.stage9_snapshots().last().is_some_and(|snapshot| {
+                    snapshot.triggering_cycle_id() == triggering_cycle_id
+                        && snapshot.report_close_anchor().cycle_order() < row.order().get()
+                })
+                && let Some(event) = ProjectHistoryPublicationService::prepare_report_revision(
+                    &lifecycle,
+                    rows,
+                    row.source().record_id(),
+                    exact_anchor(&draft, row.order())?,
+                )
+                .map_err(|e| integrity(e.to_string()))?
+            {
+                lifecycle =
+                    lifecycle.apply(&event).map_err(|e| integrity(e.to_string()))?.into_lifecycle();
+            }
+        }
         let project_history_cutoff = history_cutoff(&lifecycle)?;
         require_triggering_cycle_membership(&lifecycle, triggering_cycle_id)?;
-        let draft = self.cycles.read_exact_draft(triggering_cycle_id)?;
         validate_stage9_reporter_boundary(&draft, canonical_cutoff, reporter_contract_version)?;
         let partial = if reporter_contract_version.evidence_version() == Stage9ReporterContractVersion::V7 {
             let entry = draft.snapshot.records().iter().find(|r|r.source().record_id() == canonical_cutoff.record_id())
                 .ok_or_else(|| integrity("partial-report cutoff absent"))?;
             Some(partial_report_binding(entry)?)
         } else { None };
+        let reentry_binding=reentry.map(|attempt|
+            ody_application::services::stage_transition::report_reentry_binding(draft.snapshot.records(),attempt.get()))
+            .transpose().map_err(integrity)?;
         let drafts = BTreeMap::from([(draft.cycle_id.clone(), draft)]);
         let attempts = assembly::first_class_reporter_attempts(
             &drafts,
@@ -455,20 +531,34 @@ impl ProjectDevelopmentReportReader {
                 "Stage 9 reporter input contains no Stage 1 through Stage 8 attempts",
             ));
         }
-        encode_stage9_reporter_input_inner(
+        let mut input = encode_stage9_reporter_input_inner(
             triggering_cycle_id,
             canonical_cutoff,
             project_history_cutoff,
             reporter_contract_version,
             &attempts,
             partial,
-        )
+        )?;
+        if let Some(binding) = reentry_binding {
+            let mut packet: serde_json::Value = serde_json::from_str(input.serialized_handoff())
+                .map_err(|e| integrity(e.to_string()))?;
+            let format = reporter_input_format_identifier(version);
+            packet["format_identifier"] = serde_json::json!(format);
+            packet["report_reentry"] = binding;
+            input = FrozenStage9ReporterInput::new(version, format, packet.to_string())?;
+        }
+        Ok((input, observed_history, project_history_cutoff))
     }
 
     fn read_history(
         &self,
         triggering_cycle_id: &str,
     ) -> CycleCatalogReadResult<(String, ProjectHistoryLifecycleV1)> {
+        self.cycles.require_project_root_authority(triggering_cycle_id, &self.project_root)?;
+        self.read_project_history()
+    }
+
+    fn read_project_history(&self) -> CycleCatalogReadResult<(String, ProjectHistoryLifecycleV1)> {
         let ody_root = require_plain_directory(
             &self.bootstrap_root.join(".xavi"),
             "BootstrapRoot .xavi directory",
@@ -496,7 +586,6 @@ impl ProjectDevelopmentReportReader {
         let lifecycle = reader
             .read_lifecycle(project_id)
             .map_err(|error| integrity(format!("project history cannot replay: {error}")))?;
-        self.cycles.require_project_root_authority(triggering_cycle_id, &self.project_root)?;
         Ok((project_id.clone(), lifecycle))
     }
 }
@@ -1425,27 +1514,24 @@ pub(super) fn exact_anchor(
     draft: &CycleProjectionDraft,
     order: NonZeroU64,
 ) -> CycleCatalogReadResult<CanonicalAnchorV1> {
-    let record = draft
-        .snapshot
-        .records()
-        .iter()
-        .find(|record| record.order() == order)
-        .ok_or_else(|| {
-            integrity(format!("cycle {:?} has no canonical row at order {}", draft.cycle_id, order))
+    let index = usize::try_from(order.get() - 1)
+        .map_err(|_| integrity("canonical order exceeds platform range"))?;
+    let record =
+        draft.snapshot.records().get(index).filter(|r| r.order() == order).ok_or_else(|| {
+            integrity(format!("cycle {:?} has no canonical row at order {order}", draft.cycle_id))
         })?;
-    let store = ody_evidence_db::CanonicalEvidenceStoreFactory::new()
-        .open_read_only(&draft.database_path)
-        .map_err(|error| integrity(format!("canonical prefix source cannot open: {error}")))?;
-    let prefix = CanonicalPrefixReadService::new(store)
-        .read_prefix(&draft.cycle_id, order, record.source().record_id())
-        .map_err(|error| integrity(format!("canonical prefix cannot be read: {error}")))?;
+    let digest = draft
+        .prefix_digests
+        .get(index)
+        .copied()
+        .ok_or_else(|| integrity("missing report snapshot digest"))?;
     CanonicalAnchorV1::new(
         record.source().record_id(),
         order.get(),
         record.source().envelope_hash(),
         record.after_state().digest(),
         1,
-        prefix.digest(),
+        digest,
     )
     .map_err(|error| integrity(format!("canonical anchor is invalid: {error}")))
 }

@@ -10,6 +10,7 @@ use ody_evidence_db::development_trace::sqlite_raw_evidence_writer::SqliteRawEvi
 mod app_server;
 pub(super) use app_server::collect_request;
 mod progress_report;
+pub(super) mod pending;
 mod raw_body;
 use app_server::root_collection_admission;
 
@@ -121,14 +122,15 @@ pub(super) fn observe_unconfirmed_decision_in_phase(
         metadata_json: metadata.to_string(),
         received_at: captured_at(),
     };
-    RawEvidenceWriteService::new(SqliteRawEvidenceWriter::open(
-        roots.bootstrap_root().as_path().join(".xavi/development_trace.sqlite3"),
-    )?)
-    .record(&event)
+    record_activity(
+        &roots.bootstrap_root().as_path().join(".xavi/development_trace.sqlite3"),
+        event,
+    )
     .map(Some)
 }
 
 pub(super) struct ActivityTrace {
+    writer: std::cell::RefCell<Option<SqliteRawEvidenceWriter>>,
     path: PathBuf,
     database: PathBuf,
     cycle: String,
@@ -514,12 +516,48 @@ fn record_unlinked_conversation(path: &Path, mut event: RawEvidenceInput) -> Ent
     RawEvidenceWriteService::new(writer).record(&event)
 }
 
-fn record_activity(path: &Path, mut event: RawEvidenceInput) -> EntryResult<RawEvidenceAppend> {
-    let writer = SqliteRawEvidenceWriter::open(path)?;
+fn record_activity(path: &Path, event: RawEvidenceInput) -> EntryResult<RawEvidenceAppend> {
+    record_activity_reusing(path, &mut None, event)
+}
+
+fn record_activity_reusing(
+    path: &Path,
+    writer: &mut Option<SqliteRawEvidenceWriter>,
+    mut event: RawEvidenceInput,
+) -> EntryResult<RawEvidenceAppend> {
+    let result = (|| {
+        let writer = match writer {
+            Some(existing) => existing,
+            None => writer.insert(SqliteRawEvidenceWriter::open(path)?),
+        };
+        record_with_writer(writer, &mut event)
+    })();
+    pending::on_storage_error(path, result, || {
+        filter_activity(&mut event)?;
+        Ok(pending::Pending::Activity(event))
+    })
+}
+
+fn filter_activity(stored: &mut RawEvidenceInput) -> EntryResult<()> {
+    let mut metadata: Value = serde_json::from_str(&stored.metadata_json)?;
+    let bytes = raw_body::decode(&stored.body, &metadata)?;
+    let filtered = ody_project_system::codex_return_source::filtered_evidence_payload(&bytes)?;
+    if filtered != bytes {
+        stored.body = raw_body::encode_as(&filtered, metadata["body_encoding"].as_str())?;
+        metadata["stored_payload_hash"] = json!(Sha256Digest::of_payload(&filtered).to_string());
+        stored.metadata_json = metadata.to_string();
+    }
+    Ok(())
+}
+
+fn record_with_writer(
+    writer: &SqliteRawEvidenceWriter,
+    event: &mut RawEvidenceInput,
+) -> EntryResult<RawEvidenceAppend> {
     let old = writer.observed_event(&event.cycle_id, &event.event_id)?;
     let writer = RawEvidenceWriteService::new(writer);
     if let Some(old) = &old {
-        raw_body::preserve_replay_encoding(&mut event, old)?;
+        raw_body::preserve_replay_encoding(event, old)?;
     }
     // Legacy replay must retain the exact body and metadata. The writer still validates
     // every identity/content field; recognizing an old body does not bypass integrity.
@@ -528,18 +566,10 @@ fn record_activity(path: &Path, mut event: RawEvidenceInput) -> EntryResult<RawE
     }) {
         return writer.record(&event);
     }
-    let mut stored = event;
-    let mut metadata: Value = serde_json::from_str(&stored.metadata_json)?;
-    let bytes = raw_body::decode(&stored.body, &metadata)?;
-    let filtered = ody_project_system::codex_return_source::filtered_evidence_payload(&bytes)?;
-    if filtered != bytes {
-        stored.body = raw_body::encode_as(&filtered, metadata["body_encoding"].as_str())?;
-        metadata["stored_payload_hash"] =
-            json!(Sha256Digest::of_payload(&filtered).to_string());
-        stored.metadata_json = metadata.to_string();
-    }
+    let stored = event;
+    filter_activity(stored)?;
     if let Some(old) = &old {
-        raw_body::preserve_replay_encoding(&mut stored, old)?;
+        raw_body::preserve_replay_encoding(stored, old)?;
     }
     // Tool/item identities include their consumed payload. Later canonical attachment
     // must not rewrite the observation's then-known actor or duplicate its stored version.
@@ -596,6 +626,7 @@ impl ActivityTrace {
                 if archived.is_some() { return Err("늦게 도착한 활동이 둘 이상의 연결 해제된 작업싸이클과 일치합니다".into()); }
                 let authority = ControlBoundaryService::recovery_authority_from_snapshot(snapshot.records())?;
                 archived = Some(Self {
+                    writer: Default::default(),
                     path: bootstrap_root.as_path().join(".xavi/development_trace.sqlite3"),
                     database, cycle: exit.cycle_id().to_owned(), actor: actor.clone(), role,
                     scope_only: true, operationally_ended: true,
@@ -656,6 +687,7 @@ impl ActivityTrace {
             return Ok(None);
         };
         Ok(Some(Self {
+            writer: Default::default(),
             path: roots.bootstrap_root().as_path().join(".xavi/development_trace.sqlite3"),
             database: context.database_path().to_owned(),
             cycle: context.cycle_id().to_owned(),
@@ -672,7 +704,7 @@ impl ActivityTrace {
     }
 
     fn record(&self, event: RawEvidenceInput) -> EntryResult<RawEvidenceAppend> {
-        record_activity(&self.path, event)
+        record_activity_reusing(&self.path, &mut self.writer.borrow_mut(), event)
     }
 
     fn end_interrupt_trace(
@@ -724,7 +756,7 @@ impl ActivityTrace {
             (row.source().runtime().runtime_session_ref().value() == Some(request.session_id.as_str())
                 && stored_source_is_root_control_turn(snapshot.records(), index)).then_some(row.source()))
             .ok_or("원래 End의 루트 원본 근거를 사용할 수 없습니다")?.clone();
-        Ok(Some(Self { path, database, cycle: cycle.to_owned(), actor,
+        Ok(Some(Self { writer:Default::default(), path, database, cycle: cycle.to_owned(), actor,
             role: CanonicalRole::Orchestra, scope_only: true, operationally_ended: true,
             root_logical_id: authority.root_logical_agent_id().to_owned(),
             admission_prompt: None, report_started_at: None }))
@@ -1131,6 +1163,7 @@ pub(super) fn record_command_sources(
         return Ok((true, None));
     };
     let trace = ActivityTrace {
+        writer: Default::default(),
         path: bootstrap_root.join(".xavi/development_trace.sqlite3"),
         database: context.database_path().to_owned(),
         cycle: context.cycle_id().to_owned(),

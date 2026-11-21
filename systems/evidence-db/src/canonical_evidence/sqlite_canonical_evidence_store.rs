@@ -215,6 +215,65 @@ pub struct SqliteCanonicalEvidenceStore {
 }
 
 impl SqliteCanonicalEvidenceStore {
+    /// Reads one verified cycle and computes report anchors from its original SQLite action bytes.
+    pub fn load_report_cycle(
+        path: &Path,
+        cycle: &str,
+    ) -> CanonicalStoreResult<(Vec<StoredCanonicalSource>, Vec<Sha256Digest>)> {
+        use ody_domain::project_history_hash::{CanonicalPrefixRecordV1, CanonicalPrefixV1};
+        let (raw, app, version) = {
+            let (mut connection, _, _diagnostic) = Self::read_only_connection(path, Some(cycle))?;
+            let transaction =
+                connection
+                    .transaction_with_behavior(TransactionBehavior::Deferred)
+                    .map_err(|e| sqlite_storage_error("report snapshot cannot begin", e))?;
+            validate_schema(&transaction)?;
+            let ids = read_cycle_ids_from(&transaction)?;
+            match ids.as_slice() {
+                [] => return Ok((Vec::new(), Vec::new())),
+                [id] if id == cycle => (),
+                [id] => {
+                    return Err(integrity_error(format!(
+                        "cycle directory identity {cycle:?} does not match stored identity {id:?}"
+                    )));
+                }
+                _ => {
+                    return Err(integrity_error(format!(
+                        "canonical database must contain exactly one cycle identity; observed {}",
+                        ids.len()
+                    )));
+                }
+            }
+            let (app, version) = read_store_identity(&transaction)?;
+            let raw = capture_cycle_from(&transaction, cycle)?;
+            transaction
+                .commit()
+                .map_err(|e| sqlite_storage_error("report snapshot cannot commit", e))?;
+            (raw, app, version)
+        };
+        let mut prefix = CanonicalPrefixV1::genesis(app, version, cycle)
+            .map_err(|e| integrity_error(e.to_string()))?;
+        let mut digests = Vec::with_capacity(raw.rows.len());
+        let mut records = Vec::with_capacity(raw.rows.len());
+        for row in raw.rows {
+            let CanonicalPrefixRecord { source, action_bytes } = decode_prefix_record(row)?;
+            let entry = CanonicalPrefixRecordV1::new(
+                source.order().get(),
+                source.source().record_id(),
+                source.source().envelope_hash(),
+                source.before_state().digest(),
+                source.after_state().digest(),
+                action_bytes.as_deref(),
+            )
+            .map_err(|e| integrity_error(e.to_string()))?;
+            prefix = prefix.advance(&entry).map_err(|e| integrity_error(e.to_string()))?;
+            digests.push(prefix.digest());
+            records.push(source);
+        }
+        validate_ordered_cycle(cycle, &records, raw.head)?;
+        Ok((records, digests))
+    }
+
     /// Creates a new disposable file and initializes exactly the v1 schema.
     ///
     /// The path must not already exist. Parent directories are not created and no fallback or
@@ -336,6 +395,13 @@ impl SqliteCanonicalEvidenceStore {
         path: &Path,
         selected: Option<&str>,
     ) -> CanonicalStoreResult<(Self, Option<CanonicalCycleSnapshot>)> {
+        let (mut connection, diagnostics, _diagnostic) = Self::read_only_connection(path, None)?;
+        validate_schema(&connection)?;
+        let snapshot = validate_all_cycles_retaining(&mut connection, selected)?;
+        Ok((Self { connection: Mutex::new(connection), diagnostics }, snapshot))
+    }
+
+    fn read_only_connection(path: &Path, report_cycle: Option<&str>) -> CanonicalStoreResult<(Connection, LockDiagnostics, lock_diagnostics::OperationGuard)> {
         let metadata = std::fs::symlink_metadata(path).map_err(|error| {
             storage_error(format!(
                 "read-only canonical evidence file is unavailable at {}: {error}",
@@ -350,9 +416,10 @@ impl SqliteCanonicalEvidenceStore {
         }
 
         let diagnostics = LockDiagnostics::new(path, "read_only");
-        let _diagnostic = diagnostics.enter("open_read_only", None, None);
+        let operation = if report_cycle.is_some() { "load_report_cycle" } else { "open_read_only" };
+        let guard = diagnostics.enter(operation, report_cycle, None);
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let mut connection = Connection::open_with_flags(path, flags).map_err(|error| {
+        let connection = Connection::open_with_flags(path, flags).map_err(|error| {
             lock_diagnostics::record_error("open_connection", &error);
             storage_error(format!(
                 "canonical evidence file cannot be opened read-only at {}: {error}",
@@ -361,9 +428,7 @@ impl SqliteCanonicalEvidenceStore {
         })?;
         configure_connection(&connection)?;
         configure_query_only(&connection)?;
-        validate_schema(&connection)?;
-        let snapshot = validate_all_cycles_retaining(&mut connection, selected)?;
-        Ok((Self { connection: Mutex::new(connection), diagnostics }, snapshot))
+        Ok((connection, diagnostics, guard))
     }
 
     /// Reads every exact cycle identity stored in this database in lexical order.
@@ -1644,8 +1709,12 @@ fn raw_source_from_row(row: &Row<'_>) -> rusqlite::Result<RawStoredSource> {
 }
 
 fn stored_source_from_raw(raw: RawStoredSource) -> CanonicalStoreResult<StoredCanonicalSource> {
-    let action = raw
-        .action
+    Ok(decode_prefix_record(raw)?.source)
+}
+
+fn decode_prefix_record(raw: RawStoredSource) -> CanonicalStoreResult<CanonicalPrefixRecord> {
+    let action_bytes = raw.action;
+    let action = action_bytes
         .as_deref()
         .map(|bytes| {
             PersistedCycleAction::decode(bytes)
@@ -1684,13 +1753,13 @@ fn stored_source_from_raw(raw: RawStoredSource) -> CanonicalStoreResult<StoredCa
         .map_err(|error| integrity_error(format!("invalid before-state hash: {error}")))?;
     let after_state = CycleStateFingerprint::try_from_slice(&raw.after_state)
         .map_err(|error| integrity_error(format!("invalid after-state hash: {error}")))?;
-    Ok(StoredCanonicalSource::new(
+    Ok(CanonicalPrefixRecord {source:StoredCanonicalSource::new(
         nonzero_order(raw.order)?,
         source,
         before_state,
         after_state,
         action,
-    ))
+    ),action_bytes})
 }
 
 fn provenance_parts(reference: &ProvenanceRef) -> (i64, Option<&str>) {

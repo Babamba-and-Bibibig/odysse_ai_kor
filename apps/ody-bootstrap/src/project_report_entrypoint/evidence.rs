@@ -23,7 +23,9 @@ pub(super) fn load(
     let Some(publication) = trust::load_for_serving(root, selection)? else { return Ok(None) };
     let Some(bytes) = publication.report_json()? else { return Ok(None) };
     let report: Value = serde_json::from_slice(bytes)?;
-    let Some((reference, attempt, stage)) = select_reference(&report, cycle_id, order)? else {
+    let Some(PublishedReference { reference, attempt, stage, cutoff, consistent_exchange }) =
+        select_reference(&report, cycle_id, order)?
+    else {
         return Ok(None);
     };
     // Membership comes from the immutable report, not a request-supplied source ID or file path.
@@ -44,10 +46,11 @@ pub(super) fn load(
     let prompt = CompleteDelegatedInjection::decode(payload)
         .ok()
         .and_then(|injection| String::from_utf8(injection.exact_prompt().to_vec()).ok());
-    let artifacts = if stage == 8
+    let artifacts = if consistent_exchange
+        && stage == 8
         && attempt.pointer("/orchestration_exchange/agent_return/reference") == Some(reference)
     {
-        verification_artifacts(root, &store, cycle_id, attempt, payload)
+        verification_artifacts(root, &store, cycle_id, attempt, &record, cutoff)
     } else {
         Vec::new()
     };
@@ -60,12 +63,20 @@ pub(super) fn load(
     }))?))
 }
 
+struct PublishedReference<'a> {
+    reference: &'a Value,
+    attempt: &'a Value,
+    stage: u64,
+    cutoff: u64,
+    consistent_exchange: bool,
+}
+
 fn select_reference<'a>(
     report: &'a Value,
     cycle: &str,
     order: u64,
-) -> CliResult<Option<(&'a Value, &'a Value, u64)>> {
-    let mut selected = None;
+) -> CliResult<Option<PublishedReference<'a>>> {
+    let mut selected: Option<PublishedReference<'_>> = None;
     for group in ["sessions", "unsequenced_legacy"] {
         for segment in report[group]
             .as_array()
@@ -73,11 +84,9 @@ fn select_reference<'a>(
             .flatten()
             .flat_map(|session| session["segments"].as_array().into_iter().flatten())
         {
+            let Some(cutoff)=segment.pointer("/canonical_cutoff/cycle_order").and_then(Value::as_u64) else {continue};
             if segment["logical_cycle_id"].as_str() != Some(cycle)
-                || segment
-                    .pointer("/canonical_cutoff/cycle_order")
-                    .and_then(Value::as_u64)
-                    .is_none_or(|cutoff| order > cutoff)
+                || order > cutoff
             {
                 continue;
             }
@@ -88,16 +97,42 @@ fn select_reference<'a>(
                         if reference["record_order"].as_u64() != Some(order) {
                             continue;
                         }
-                        if selected.is_some_and(|(prior, _, _)| prior != reference) {
-                            return Err(
-                                "게시물에 서로 충돌하는 근거 참조가 포함돼 있습니다".into()
-                            );
+                        let stage = stage["stage"].as_u64().ok_or("단계가 없습니다")?;
+                        if let Some(prior) = &mut selected {
+                            if prior.reference != reference {
+                                return Err(
+                                    "게시물에 서로 충돌하는 근거 참조가 있습니다".into()
+                                );
+                            }
+                            if prior.stage != stage
+                                || prior.attempt["sequence"] != attempt["sequence"]
+                            {
+                                return Err(
+                                    "게시물에 서로 충돌하는 시도 소유 관계가 있습니다".into()
+                                );
+                            }
+                            // No URL component distinguishes two appearances of the same source.
+                            // Attachments need an unambiguous published exchange and judgment.
+                            prior.consistent_exchange &= [
+                                "orchestration_exchange",
+                                "orchestra_decisions",
+                                "orchestra_decision",
+                            ]
+                            .iter()
+                            .all(|key| prior.attempt[*key] == attempt[*key]);
+                            if cutoff < prior.cutoff {
+                                prior.cutoff = cutoff;
+                                prior.attempt = attempt;
+                            }
+                        } else {
+                            selected = Some(PublishedReference {
+                                reference,
+                                attempt,
+                                stage,
+                                cutoff,
+                                consistent_exchange: true,
+                            });
                         }
-                        selected = Some((
-                            reference,
-                            attempt,
-                            stage["stage"].as_u64().ok_or("단계가 없습니다")?,
-                        ));
                     }
                 }
             }
@@ -114,7 +149,8 @@ fn read_reference(
     let id = reference["record_id"].as_str().ok_or("원본 식별자가 없습니다")?;
     let record = store.read_source(cycle, id)?.ok_or("참조된 원본을 사용할 수 없습니다")?;
     let payload_hash = record.source().payload_hash().to_string();
-    if reference["record_order"].as_u64() != Some(record.order().get())
+    if record.source().cycle_id() != cycle
+        || reference["record_order"].as_u64() != Some(record.order().get())
         || reference["source_ref"].as_str() != Some(record.source().source_ref())
         || reference["payload_sha256"].as_str() != Some(payload_hash.as_str())
     {
@@ -128,7 +164,8 @@ fn verification_artifacts(
     store: &dyn CanonicalEvidenceStore,
     cycle: &str,
     attempt: &Value,
-    returned: &[u8],
+    returned: &StoredCanonicalSource,
+    cutoff: u64,
 ) -> Vec<Value> {
     let declared = (|| -> CliResult<(Vec<String>, Option<Value>)> {
         let reference = attempt
@@ -147,15 +184,40 @@ fn verification_artifacts(
             injection.attempt().sequence().get(),
         )?;
         let records = store.read_cycle(cycle)?;
+        if record.order() >= returned.order() || record.source().cycle_id() != cycle {
+            return Err("invalid published verification order".into());
+        }
+        let mut end = returned.order().get();
+        // A published judgment must name this return. Older reports with no such
+        // binding can only establish artifacts from the return's own prefix.
+        for decision in attempt["orchestra_decisions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .chain(std::iter::once(&attempt["orchestra_decision"]))
+        {
+            let Some(reference) = decision.get("source_reference") else { continue };
+            let Some(order) = reference["record_order"].as_u64() else { continue };
+            if order <= end || order > cutoff {
+                continue;
+            }
+            let row = read_reference(store, cycle, reference)?;
+            if row.source().related_source_record_ids() == [returned.source().record_id()] {
+                end = order;
+            }
+        }
+        let published=&records[..records.partition_point(|r|r.order().get()<=end)];
+        let basis=ody_application::services::selective_verification::report_return_basis(
+            published,returned,injection.attempt().sequence())?;
         let matrix = ody_application::services::selective_verification::validate_return_with_records(
-            &injection, returned, &records)?;
+            &injection, returned.source().payload(), basis)?;
         let details = serde_json::from_slice::<Value>(matrix.detailed_raw_evidence()).ok();
         Ok((paths, details))
     })();
     let Ok((paths, details)) = declared else { return Vec::new() };
     paths
         .into_iter()
-        .map(|path| match read_artifact(root, &path, returned, details.as_ref()) {
+        .map(|path| match read_artifact(root, &path, returned.source().payload(), details.as_ref()) {
             Ok((text, digest)) => {
                 json!({"path":path, "availability":"available", "text":text, "sha256":digest})
             }

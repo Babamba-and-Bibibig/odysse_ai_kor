@@ -95,7 +95,6 @@ mod activity_trace;
 mod stage_notice;
 mod read_phase;
 mod host_observation;
-mod local_tool_notice;
 mod document_sources;
 use read_phase::HookReadPhase;
 pub(crate) mod clarification;
@@ -1451,7 +1450,37 @@ fn run_protected_cycle_with_preparer(args:&[String],stdin:&mut impl Read,
     actual_argv.extend_from_slice(args);
     let admission = store.authenticate_pending(admission_id, raw_token)?;
 
-    let prepared = (|| -> EntryResult<(Vec<String>, Vec<u8>,Option<PreparedRecoveryObservation>)> {
+    let reject_before_execution = |error: &dyn std::fmt::Display,
+                                   report: bool|
+     -> Box<dyn std::error::Error + Send + Sync> {
+        let rejected = store.reject_pending(admission_id, raw_token);
+        if report {
+            use ody_application::services::operational_failure_service::{
+                FailureEffect, FailurePoint,
+            };
+            let effect =
+                if rejected.is_ok() { FailureEffect::NotStarted } else { FailureEffect::Unknown };
+            eprintln!(
+                "{}",
+                crate::operational_failure_entrypoint::diagnostic(
+                    bootstrap_root,
+                    admission.canonical_database_path(),
+                    cycle_id,
+                    FailurePoint::ProtectedOperation,
+                    admission.operation(),
+                    admission_id,
+                    &error.to_string().replace(raw_token, "[redacted]"),
+                    effect
+                )
+            );
+        }
+        match rejected {
+            Ok(_) => format!("Ody 보호 변경 작업의 실행 전 거부 PreEffectRejected: {error}").into(),
+            Err(reason) => format!("Ody 보호 변경 작업이 효과 발생 전에 실패했습니다({error}). 최종 거부 처리도 실패했습니다: {reason}").into(),
+        }
+    };
+    let mut preparing_report = false;
+    let prepared = (|| -> EntryResult<(Vec<String>, Vec<u8>,Option<PreparedRecoveryObservation>,Option<crate::canonical_cycle_entrypoint::PreparedDispatch>)> {
         admission.verify_materialized_protected_argv(admission_id, raw_token, &actual_argv)?;
         if admission.installation_id() != installation_id
             || admission.cycle_id() != cycle_id
@@ -1459,7 +1488,7 @@ fn run_protected_cycle_with_preparer(args:&[String],stdin:&mut impl Read,
             || admission.runtime_turn_id() != options.required_non_blank("runtime-turn-id")?
             || admission.tool_use_id() != options.required_non_blank("tool-use-id")?
         {
-            return Err("보호 호출의 식별 정보가 실행 허가와 다릅니다".into());
+            return Err("보호 호출 식별 정보가 실행 허가와 다릅니다".into());
         }
         validate_case4_protected_live(
             &manager,
@@ -1479,7 +1508,7 @@ fn run_protected_cycle_with_preparer(args:&[String],stdin:&mut impl Read,
             admission
                 .original_argv()
                 .get(1..)
-                .ok_or("보호된 원래 argv에 실행 파일이 없습니다")?,
+                .ok_or("보호된 원래 argv에 실행파일이 없습니다")?,
         )?;
         let original = parse_single_shell_command(admission.command())?;
         let (normalized, inline) = inline_input_arguments(&original)?;
@@ -1489,29 +1518,20 @@ fn run_protected_cycle_with_preparer(args:&[String],stdin:&mut impl Read,
             }
             let mut extra = [0_u8];
             if stdin.read(&mut extra)? != 0 {
-                return Err("인라인 입력을 사용하려면 프로세스 stdin이 비어 있고 EOF에 도달해야 합니다".into());
+                return Err("인라인 입력을 사용하려면 프로세스 stdin이 비어 있고 EOF 상태여야 합니다".into());
             }
             read_case4_stdin(&mut io::Cursor::new(payload.into_bytes()), admission.stdin())?
         } else {
             read_case4_stdin(stdin, admission.stdin())?
         };
-        crate::canonical_cycle_entrypoint::validate_protected_input(&mutation_args, &exact_input)?;
+        let dispatch=crate::canonical_cycle_entrypoint::prepare_protected_input(&mutation_args,&exact_input,Some(&mut preparing_report))?;
         let recovery=prepare_observation(&mutation_args,&exact_input,
             admission_id,admission.runtime_session_id())?;
-        Ok((mutation_args, exact_input,recovery))
+        Ok((mutation_args, exact_input,recovery,dispatch))
     })();
-    let (mutation_args, exact_input,prepared_recovery) = match prepared {
+    let (mutation_args, exact_input, prepared_recovery, prepared_dispatch) = match prepared {
         Ok(prepared) => prepared,
-        Err(error) => {
-            let rejection = store.reject_pending(admission_id, raw_token);
-            return Err(match rejection {
-                Ok(_) => format!("Ody 보호 변경 작업 PreEffectRejected: {error}").into(),
-                Err(rejection_error) => format!(
-                    "Ody 보호 변경 작업이 효과 발생 전에 실패했습니다 ({error}); 최종 거부 처리도 실패했습니다: {rejection_error}"
-                )
-                .into(),
-            });
-        }
+        Err(error) => return Err(reject_before_execution(&error, preparing_report)),
     };
 
     let _control_lock = match store.try_cycle_control_lock() {
@@ -1541,6 +1561,13 @@ fn run_protected_cycle_with_preparer(args:&[String],stdin:&mut impl Read,
             return Err(format!("Ody 보호 복구 작업 PreEffectRejected: {error}").into());
         }
     }
+    if let Some(dispatch) = &prepared_dispatch {
+        if let Err(error) = dispatch.validate_before_effect().and_then(|()| {
+            termination::require_no_stop_request(&manager, installation_id, cycle_id)
+        }) {
+            return Err(reject_before_execution(&error, true));
+        }
+    }
     if let Err(error) = store.begin_execution(admission_id, raw_token) {
         return Err(match store.reject_pending(admission_id, raw_token) {
             Ok(_) => format!(
@@ -1553,10 +1580,18 @@ fn run_protected_cycle_with_preparer(args:&[String],stdin:&mut impl Read,
             .into(),
         });
     }
+    let report_started = prepared_dispatch.is_some();
+    let mut dispatch_output = None;
     let mut recovery_output=None;
     let result = if let Some(prepared)=&prepared_recovery {
         crate::canonical_cycle_entrypoint::run_prepared_recovery(&mutation_args,exact_input,prepared).map(|output|{
             let outcome=output.outcome;recovery_output=Some(output);outcome
+        })
+    } else if let Some(dispatch) = prepared_dispatch {
+        dispatch.reserve().map(|output| {
+            let outcome = output.outcome();
+            dispatch_output = Some(output);
+            outcome
         })
     }else if admission.operation() == "RecordDelegationOmission" {
         crate::canonical_cycle_entrypoint::omission_report::record(&admission, exact_input)
@@ -1583,7 +1618,7 @@ fn run_protected_cycle_with_preparer(args:&[String],stdin:&mut impl Read,
                 ody_application::services::operational_failure_service::FailurePoint::ProtectedOperation,
                 admission.operation(), admission_id, &error.to_string().replace(raw_token, "[redacted]"),
                 if confirmed_no_commit { ody_application::services::operational_failure_service::FailureEffect::ConfirmedNoCommit }
-                else if crate::operational_failure_entrypoint::required_operation_failure(error.as_ref()) {
+                else if report_started || crate::operational_failure_entrypoint::required_operation_failure(error.as_ref()) {
                     ody_application::services::operational_failure_service::FailureEffect::Unknown
                 } else { ody_application::services::operational_failure_service::FailureEffect::NotStarted });
             eprintln!("{message}");
@@ -1639,6 +1674,11 @@ fn run_protected_cycle_with_preparer(args:&[String],stdin:&mut impl Read,
     };
     completion?;
     drop(_control_lock);
+    if let Some(output) = dispatch_output {
+        output.emit(&mut io::stdout().lock()).map_err(|error| format!(
+            "보고서 예약은 커밋되고 분류되었지만 프롬프트 전달에 실패했습니다: {error}"
+        ))?;
+    }
     if let Some(output)=recovery_output {
         let notice=host_observation::prepare_notice(bootstrap_root,installation_id,
             admission.runtime_session_id(),&Sha256Digest::of_payload(admission_id.as_bytes()).to_string())
@@ -1983,6 +2023,15 @@ fn handle_project(
         }
         return Ok(());
     }
+    // A stopped trace owner cannot consume the native control-hook deadline. The formal
+    // End path above never enters the supplementary database.
+    let _observation_budget = ody_evidence_db::development_trace::TraceAccessBudget::new(
+        std::time::Duration::from_millis(if input.event_name() == "Interrupt" {
+            250
+        } else {
+            1500
+        }),
+    );
     let mut trace_errors = Vec::new();
     let mut reads = HookReadPhase::for_hook(args);
     let queue_only = input.is_pre_tool_use()
@@ -2227,9 +2276,6 @@ fn handle_project(
             }
         }
     } else { (encoded,None) };
-    let encoded = if progress.is_some() || observation_notice.is_some() || stage_notice::event_action(&response).is_some() {
-        local_tool_notice::decorate(args, &input, encoded)
-    } else { encoded };
     let encoded = if encoded.len() < 8192 { encoded } else { (|| -> EntryResult<Vec<u8>> {
         let options = CliOptions::parse(args)?;
         let root = Path::new(options.required_non_blank("repo-root")?);

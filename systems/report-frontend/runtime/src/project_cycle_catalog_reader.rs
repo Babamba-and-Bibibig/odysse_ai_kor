@@ -17,7 +17,7 @@ use ody_application::ports::cycle_catalog_reader::{
     CycleCatalogReadError, CycleCatalogReadErrorKind, CycleCatalogReadResult, CycleCatalogReader,
 };
 use ody_application::services::canonical_evidence_service::{
-    CanonicalCycleSnapshot, CanonicalEvidenceService,
+    CanonicalCycleSnapshot,
 };
 use ody_application::services::control_boundary_service::ControlBoundaryService;
 use ody_application::services::delegated_lifecycle_service::followup as delegated_followup;
@@ -242,47 +242,20 @@ impl ProjectCycleCatalogReader {
         &self,
         discovered: &DiscoveredDatabase,
     ) -> CycleCatalogReadResult<Option<CycleProjectionDraft>> {
-        let store = ody_evidence_db::CanonicalEvidenceStoreFactory
-            .open_read_only(&discovered.database_path)
+        let cycle_id = &discovered.directory_id;
+        let (records, prefix_digests) = ody_evidence_db::CanonicalEvidenceStoreFactory
+            .load_report_cycle(&discovered.database_path, cycle_id)
             .map_err(|error| {
                 store_error(
-                    format!(
-                        "정본 데이터베이스 {}을(를) 읽기 전용으로 열 수 없습니다",
-                        discovered.database_path.display()
-                    ),
+                    format!("보고서 데이터베이스를 읽을 수 없습니다: {}", discovered.database_path.display()),
                     error,
                 )
             })?;
-        let cycle_ids = store.read_cycle_ids().map_err(|error| {
-            store_error(
-                format!(
-                    "정본 데이터베이스 {}의 작업싸이클 식별자를 읽을 수 없습니다",
-                    discovered.database_path.display()
-                ),
-                error,
-            )
-        })?;
-        let cycle_id = match cycle_ids.as_slice() {
-            [] => return Ok(None),
-            [cycle_id] => cycle_id,
-            _ => {
-                return Err(integrity(format!(
-                    "정본 데이터베이스 {}에는 작업싸이클 식별자가 정확히 하나 있어야 합니다; 관측된 수 {}",
-                    discovered.database_path.display(),
-                    cycle_ids.len()
-                )));
-            }
-        };
-        if cycle_id != &discovered.directory_id {
-            return Err(integrity(format!(
-                "작업싸이클 디렉터리 식별자 {:?}이(가) 저장된 식별자 {:?}와 일치하지 않습니다",
-                discovered.directory_id, cycle_id
-            )));
+        if records.is_empty() {
+            return Ok(None);
         }
-
-        let service = CanonicalEvidenceService::new(store);
-        let snapshot = service.read_cycle_snapshot(cycle_id).map_err(|error| {
-            integrity(format!("작업싸이클 {cycle_id:?}을(를) 읽고 재생할 수 없습니다: {error}"))
+        let snapshot = CanonicalCycleSnapshot::replay(records).map_err(|error| {
+            integrity(format!("작업싸이클 {cycle_id:?}을 읽고 재생할 수 없습니다: {error}"))
         })?;
         let first_captured_at = snapshot
             .records()
@@ -292,6 +265,8 @@ impl ProjectCycleCatalogReader {
                 integrity(format!("작업싸이클 {cycle_id:?}에 식별자는 있지만 정본 기록이 없습니다"))
             })?;
         Ok(Some(CycleProjectionDraft {
+            projection: Default::default(),
+            prefix_digests,
             database_path: discovered.database_path.clone(),
             first_captured_at,
             cycle_id: cycle_id.to_owned(),
@@ -370,6 +345,8 @@ struct DiscoveredDatabase {
 
 #[derive(Debug)]
 struct CycleProjectionDraft {
+    projection: std::cell::OnceCell<hierarchy::ProjectionIndex>,
+    prefix_digests: Vec<ody_domain::canonical_evidence::Sha256Digest>,
     database_path: PathBuf,
     first_captured_at: String,
     cycle_id: String,
@@ -685,28 +662,31 @@ fn factual_attempt_sequence(
         })
 }
 
-fn stage8_check_matrix(
+
+fn stage8_check_matrix_at(
     attempt_sequence: NonZeroU64,
     visible_records: &[&StoredCanonicalSource],
     attempt_lineage: &[&StoredCanonicalSource],
+    canonical: &[StoredCanonicalSource],
+    visible_cutoff: u64,
 ) -> CycleCatalogReadResult<Option<Stage8CheckMatrix>> {
     let lineage_returns = delegated_followup::select_result(attempt_lineage)
-        .map_err(|_| integrity("하나의 Stage 8 시도 계보에 하위 에이전트 반환이 여러 개 있습니다"))?
+        .map_err(|_| integrity("하나의 8단계 시도 계보에 여러 하위 작업자 반환이 있습니다"))?
         .into_iter()
         .collect::<Vec<_>>();
     let visible_returns = delegated_followup::select_result(visible_records)
-        .map_err(|_| integrity("표시되는 하나의 Stage 8 시도에 하위 에이전트 반환이 여러 개 있습니다"))?
+        .map_err(|_| integrity("표시된 하나의 8단계 시도에 여러 하위 작업자 반환이 있습니다"))?
         .into_iter()
         .collect::<Vec<_>>();
     let selected_injection = ody_application::services::delegated_lifecycle_service::initial_review::select_injection(attempt_lineage)
-        .map_err(|error| integrity(format!("하나의 Stage 8 시도 계보에 여러 주입 묶음 또는 유효하지 않은 개정이 있습니다: {error}")))?;
+        .map_err(|error| integrity(format!("하나의 8단계 시도 계보에 여러 주입 번들이 있거나 유효하지 않은 개정이 있습니다: {error}")))?;
     if lineage_returns.len() > 1 {
-        return Err(integrity("하나의 Stage 8 시도 계보에 하위 에이전트 반환이 여러 개 있습니다"));
+        return Err(integrity("하나의 8단계 시도 계보에 여러 하위 작업자 반환이 있습니다"));
     }
     let injection = selected_injection
         .map(|record| {
             CompleteDelegatedInjection::decode(record.source().payload())
-                .map_err(|error| integrity(format!("Stage 8 주입을 디코딩할 수 없습니다: {error}")))
+                .map_err(|error| integrity(format!("8단계 주입을 디코딩할 수 없습니다: {error}")))
         })
         .transpose()?;
     if let Some(injection) = &injection {
@@ -715,14 +695,14 @@ fn stage8_check_matrix(
             || injection_attempt.sequence() != attempt_sequence
         {
             return Err(integrity(
-                "Stage 8 시도 계보에 다른 단계 또는 시도의 주입이 포함되어 있습니다",
+                "8단계 시도 계보에 다른 단계 또는 시도의 주입이 있습니다",
             ));
         }
     }
     if lineage_returns.is_empty() {
         if !visible_returns.is_empty() {
             return Err(integrity(
-                "표시되는 Stage 8 반환이 해당 시도의 전체 계보에 없습니다",
+                "표시된 8단계 반환이 해당 시도의 전체 계보에 없습니다",
             ));
         }
         return Ok(None);
@@ -730,18 +710,36 @@ fn stage8_check_matrix(
     let return_record = lineage_returns[0];
     let Some(injection) = injection else {
         return Err(integrity(
-            "Stage 8 시도 반환의 전체 계보에 주입 묶음이 없습니다",
+            "8단계 시도 반환의 전체 계보에 주입 번들이 없습니다",
         ));
     };
     let matrix = if injection.declares_stage8_check_matrix_contract() {
+        use ody_application::services::selective_verification::{
+            managed::stored_result, report_return_basis,
+        };
+        let basis =
+            report_return_basis(canonical, return_record, attempt_sequence).map_err(integrity)?;
+        // A covered fragment must still reject an invalid full-lineage return. A visible return
+        // can only use the evidence available at that segment's immutable cutoff.
+        let basis = if !visible_returns.is_empty()
+            && basis.last().is_some_and(|r| r.order().get() > visible_cutoff)
+        {
+            let end = canonical.partition_point(|r| r.order().get() <= visible_cutoff);
+            report_return_basis(&canonical[..end], return_record, attempt_sequence)
+                .map_err(integrity)?
+        } else {
+            basis
+        };
         match ody_application::services::selective_verification::validate_return_with_records(
-            &injection, return_record.source().payload(),
-            &attempt_lineage.iter().map(|r| (*r).clone()).collect::<Vec<_>>(),
+            &injection,
+            return_record.source().payload(),
+            basis,
         ) {
             Ok(matrix) => Some(matrix),
-            Err(_) if injection.decode_stage8_check_matrix_return(return_record.source().payload()).is_err()
+            Err(_) if !stored_result::is_reference(return_record.source().payload())
+                && injection.decode_stage8_check_matrix_return(return_record.source().payload()).is_err()
                 && reviewed_stage8_retry(&injection, selected_injection.unwrap(), return_record, attempt_lineage) => None,
-            Err(error) => return Err(integrity(format!("8단계의 타입 지정 검사 매트릭스를 해독할 수 없습니다: {error}"))),
+            Err(error) => return Err(integrity(format!("8단계 타입 지정 검사 행렬을 디코딩할 수 없습니다: {error}"))),
         }
     } else {
         None
@@ -751,11 +749,11 @@ fn stage8_check_matrix(
         [visible_return] if std::ptr::eq(*visible_return, return_record) => {}
         [_] => {
             return Err(integrity(
-                "표시되는 Stage 8 반환이 시도 전체 계보의 반환과 다릅니다",
+                "표시된 8단계 반환이 해당 시도의 전체 계보에 있는 반환과 다릅니다",
             ));
         }
         _ => {
-            return Err(integrity("표시되는 하나의 Stage 8 시도에 하위 에이전트 반환이 여러 개 있습니다"));
+            return Err(integrity("표시된 하나의 8단계 시도에 여러 하위 작업자 반환이 있습니다"));
         }
     }
     Ok(matrix)
@@ -1052,7 +1050,7 @@ fn project_stages(
         }
         if record_stage == CanonicalStage::Verification
             && let Some(matrix) =
-                stage8_check_matrix(attempt_sequence, &attempt_records, &attempt_records)?
+                stage8_check_matrix_at(attempt_sequence, &attempt_records, &attempt_records, records, u64::MAX)?
         {
             attempt = attempt.with_stage8_check_matrix(matrix);
         }

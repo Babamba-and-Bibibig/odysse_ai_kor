@@ -1,5 +1,6 @@
 use crate::json_string;
 use std::fmt::Debug;
+use std::path::Path;
 use ody_application::services::next_operation_service::{
     DecisionAlternative, DelegationLaunchContract, NextOperation, NextOperationContract,
     RequiredInput, RequiredInputOrigin,
@@ -7,6 +8,7 @@ use ody_application::services::next_operation_service::{
 use ody_domain::canonical_evidence::Sha256Digest;
 
 mod recovery;
+mod spawn_settings;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct RenderContext<'a> {
@@ -137,7 +139,7 @@ fn render_base(contract: &NextOperationContract, context: RenderContext<'_>, act
         "{{\"schema\":\"xavi.next_operation.v1\",\
          \"snapshot\":{{\"cycle_id\":{},\"head_order\":{},\"head_hash\":{}}},\
          \"state\":{},\"stage\":{},\"attempt\":{},{},\"stdin_delivery_instructions\":{},\
-         \"project_shell_command_usage\":\"프로젝트 프로그램 명령에는 project_shell_command_prefix를 적용하세요. 공통 Ody 문서와 프롬프트 파일은 절대 경로로 읽고, BootstrapRoot-relative 문서 읽기에는 프로젝트 접두사를 붙이지 마세요. Git 문서 조회는 -C로 각 파일을 추적하는 저장소를 명시적으로 선택해야 합니다. Ody 문서는 BootstrapRoot를 사용하고, 아홉 프로젝트 문서는 BootstrapRoot에서 project/doc/<file>을 사용하거나 ProjectRoot에서 doc/<file>을 사용하세요. ls-files --error-unmatch -- <exact files>로 추적 여부를 확인한 뒤 diff --check를 실행하세요. 빈 diff만으로 문서 검사를 통과한 것은 아닙니다. 두 저장소가 모두 문서를 추적하면 두 기준선을 모두 보고하세요. 공식 Ody executable/argv는 단독 명령으로 제출하고 cd, 환경 래퍼 또는 리디렉션을 붙이지 마세요. actionable에서는 해당 argv/argv_bindings를 직접 사용하세요. full 뷰에만 별도의 inline_input 객체가 있습니다.\",\
+         \"project_shell_command_usage\":\"제공된 project_shell_command_prefix를 프로젝트 프로그램 명령에 적용하세요. 공통 Ody 문서와 프롬프트 파일은 절대 경로로 읽으세요. BootstrapRoot-relative 문서 읽기에는 프로젝트 접두사를 붙이지 마세요. Git 문서 조회에서는 각 파일을 추적하는 저장소를 -C로 명시적으로 선택해야 합니다. BootstrapRoot는 Ody 문서용입니다. 기본 프로젝트 문서 아홉 개는 BootstrapRoot에서 project/doc/<file>로, 또는 ProjectRoot에서 doc/<file>로 조회하세요. ls-files --error-unmatch -- <exact files>로 추적 여부를 확인한 다음 diff --check를 수행하세요. 차이가 비어 있다는 사실만으로 문서 검사를 통과한 것은 아닙니다. 두 저장소가 모두 문서를 추적하면 두 기준선을 모두 보고하세요. 공식 Ody executable/argv는 cd, 환경 래퍼 또는 리다이렉션 없이 단독 명령으로 제출하세요. actionable에서는 제공된 argv/argv_bindings를 직접 사용하세요. full 뷰에만 별도의 inline_input 객체가 있습니다.\",\
          \"refresh_argv\":{},\"refresh_argv_bindings\":{},\"launch\":{},\"delegation_recovery\":{},\"initial_review\":{},\"followup_review\":{},\"followup_launch\":{},\"prepared_instruction\":{},\"omission_report\":{},\"delegated_review_argv\":{},\"runtime_recovery\":{},\"runtime_recovery_context\":{},\"stage_transition\":{},\"partial_report\":{},\"observed_timing\":{},\"verification_view\":{}}}",
         json_string(contract.cycle_id()),
         contract.snapshot_head_order(),
@@ -153,7 +155,7 @@ fn render_base(contract: &NextOperationContract, context: RenderContext<'_>, act
         json_array(refresh.bindings.iter().map(render_binding)),
         contract
             .launch()
-            .map_or_else(|| "null".to_owned(), |launch| render_launch(launch, context)),
+            .map_or_else(|| "null".to_owned(), |launch| render_launch(launch, context, contract.current_stage().map(|stage| stage.number()))),
         recovery::render_recovery(contract),
         initial_review.as_ref().map_or_else(|| "null".to_owned(), review),
         followup_review.as_ref().map_or_else(|| "null".to_owned(), review),
@@ -172,7 +174,7 @@ fn render_base(contract: &NextOperationContract, context: RenderContext<'_>, act
             |material| {
                 format!(
                     "{{\"material\":{},\"read_argv\":{}}}",
-                    render_launch(material, context),
+                    render_launch(material, context, None),
                     slot_array(&launch_command(contract, context).argv)
                 )
             }
@@ -962,7 +964,8 @@ fn render_alternative(alternative: &DecisionAlternative) -> String {
     )
 }
 
-fn render_launch(launch: &DelegationLaunchContract, context: RenderContext<'_>) -> String {
+fn render_launch(launch: &DelegationLaunchContract, context: RenderContext<'_>, stage: Option<u8>) -> String {
+    let settings = stage.map(|number| spawn_selection(context.repository_root.map(Path::new), number));
     let prompt_file = context.repository_root.map_or(serde_json::Value::Null, |root| {
         crate::delegated_prompt_file::reference(
             std::path::Path::new(root),
@@ -975,7 +978,7 @@ fn render_launch(launch: &DelegationLaunchContract, context: RenderContext<'_>) 
          \"logical_agent_id\":{},\"expected_logical_parent_id\":{},\
          \"expected_runtime_session_id\":{},\"expected_runtime_turn_id\":{},\
          \"target_role\":{},\"purpose\":{},\"prompt_sha256\":{},\"prompt_byte_length\":{},\"prompt_file\":{},\
-         \"expected_boundary\":{}}}",
+         \"expected_boundary\":{}{}}}",
         json_string(launch.dispatch_id()),
         json_string(launch.injection_record_id()),
         json_string(&launch.injection_hash().to_string()),
@@ -989,7 +992,18 @@ fn render_launch(launch: &DelegationLaunchContract, context: RenderContext<'_>) 
         launch.prompt_byte_length(),
         prompt_file,
         debug_value(launch.expected_boundary()),
+        settings.map_or_else(String::new, |(key, value)| format!(",\"{key}\":{value}")),
     )
+}
+
+pub(crate) fn spawn_selection(root: Option<&Path>, stage: u8) -> (&'static str, serde_json::Value) {
+    let Some(root) = root else {
+        return ("spawn_settings_error", "위임 모델 선택에 필요한 BootstrapRoot가 없습니다".into());
+    };
+    match spawn_settings::resolve(root, stage) {
+        Ok(selection) => ("spawn_settings", serde_json::json!(selection)),
+        Err(error) => ("spawn_settings_error", error.to_string().into()),
+    }
 }
 
 fn debug_value(value: impl Debug) -> String {

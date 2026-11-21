@@ -60,9 +60,16 @@ impl ProgressReport {
 
     /// This proves stdout delivery of reporting context, never a model/user report.
     pub(in crate::codex_hook_entrypoint) fn acknowledge(&self) -> EntryResult<()> {
-        let writer = RawEvidenceWriteService::new(SqliteRawEvidenceWriter::open(&self.path)?);
-        writer.record_together(&self.receipt, &self.accompanying)?;
-        Ok(())
+        let result = SqliteRawEvidenceWriter::open(&self.path).and_then(|w| {
+            RawEvidenceWriteService::new(w).record_together(&self.receipt, &self.accompanying)
+        });
+        pending::on_storage_error(&self.path, result, || {
+            Ok(pending::Pending::Delivery {
+                receipt: self.receipt.clone(),
+                accompanying: self.accompanying.clone(),
+            })
+        })
+        .map(|_| ())
     }
 }
 

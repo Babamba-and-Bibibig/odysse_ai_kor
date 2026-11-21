@@ -34,7 +34,7 @@ use super::super::{
     CycleProjectionDraft, advanced_record_evidence, factual_attempt_sequence, integrity,
     is_delegated_stage, not_observed_evidence, observed_for_record, observed_payload,
     project_attempt_disclosures, project_exchange_with_lineage, project_orchestra_decisions,
-    report_model_error, source_kind_name, stage8_check_matrix,
+    report_model_error, source_kind_name, stage8_check_matrix_at,
 };
 use ody_application::ports::cycle_catalog_reader::CycleCatalogReadResult;
 
@@ -43,6 +43,61 @@ struct ReplayedSegmentRecord<'a> {
     records: &'a [StoredCanonicalSource],
     before: CycleState,
     after: CycleState,
+}
+
+/// Positions and replay states belong only to this immutable report draft.
+#[derive(Debug)]
+pub(in crate::project_cycle_catalog_reader) struct ProjectionIndex {
+    states: Vec<(CycleState, CycleState, Option<u64>)>,
+    verification: BTreeMap<u64, Vec<usize>>,
+}
+
+impl ProjectionIndex {
+    fn of(draft: &CycleProjectionDraft) -> CycleCatalogReadResult<&Self> {
+        if let Some(index) = draft.projection.get() {
+            return Ok(index);
+        }
+        let records = draft.snapshot.records();
+        let mut states = Vec::with_capacity(records.len());
+        let mut verification = BTreeMap::<u64, Vec<usize>>::new();
+        let mut before = CycleState::start();
+        for (i, row) in records.iter().enumerate() {
+            let after = row.validate_replay(before).map_err(|e| integrity(e.to_string()))?;
+            let sequence = factual_attempt_sequence(before, after, row, records);
+            if row.source().stage() == CanonicalStage::Verification {
+                verification
+                    .entry(sequence.ok_or_else(|| integrity("검증 시도가 없습니다"))?)
+                    .or_default()
+                    .push(i);
+            }
+            states.push((before, after, sequence));
+            before = after;
+        }
+        if before != draft.snapshot.state() {
+            return Err(integrity("보고서 재생 결과가 검증된 작업싸이클 헤드와 다릅니다"));
+        }
+        Ok(draft.projection.get_or_init(|| Self { states, verification }))
+    }
+
+    fn range<'a>(
+        &self,
+        records: &'a [StoredCanonicalSource],
+        start: u64,
+        end: u64,
+    ) -> Vec<ReplayedSegmentRecord<'a>> {
+        let from = records.partition_point(|r| r.order().get() < start);
+        let to = records.partition_point(|r| r.order().get() <= end);
+        records[from..to]
+            .iter()
+            .zip(&self.states[from..to])
+            .map(|(record, (before, after, _))| ReplayedSegmentRecord {
+                record,
+                records,
+                before: *before,
+                after: *after,
+            })
+            .collect()
+    }
 }
 
 enum LocalStage8Acceptance {
@@ -64,58 +119,33 @@ pub(super) fn segment_result(
     if start_order > end_order {
         return Err(integrity("segment result starts after its cutoff"));
     }
-    let replayed = replay_segment_records(draft)?;
-    let entry_record = replayed
-        .iter()
-        .find(|item| item.record.order() == start_order)
-        .ok_or_else(|| integrity("segment result entry row is absent from canonical replay"))?;
-    let cutoff_record = replayed
-        .iter()
-        .find(|item| item.record.order() == end_order)
-        .ok_or_else(|| integrity("segment result cutoff row is absent from canonical replay"))?;
-    let local = replayed
-        .iter()
-        .filter(|item| item.record.order() >= start_order && item.record.order() <= end_order)
-        .collect::<Vec<_>>();
-    if local.is_empty() {
-        return Err(integrity("segment result has no cutoff-local canonical rows"));
-    }
-
-    let entry = project_segment_entry(&replayed, entry_record, incoming)?;
+    let index = ProjectionIndex::of(draft)?;
+    let records = draft.snapshot.records();
+    let rows = index.range(records, start_order.get(), end_order.get());
+    let local: Vec<_> = rows.iter().collect();
+    let entry_record = local
+        .first()
+        .copied()
+        .filter(|r| r.record.order() == start_order)
+        .ok_or_else(|| integrity("구간 진입 행이 없습니다"))?;
+    let cutoff_record = local
+        .last()
+        .copied()
+        .filter(|r| r.record.order() == end_order)
+        .ok_or_else(|| integrity("구간 기준 시점 행이 없습니다"))?;
+    let window = |continuation: &CycleContinuationProjectionV1| {
+        let order = continuation.destination_entry_anchor().cycle_order();
+        index.range(records, order, order.saturating_add(1))
+    };
+    let incoming_rows = incoming.map(window).unwrap_or_default();
+    let entry = project_segment_entry(&incoming_rows, entry_record, incoming)?;
     let stage8 = project_local_stage8_acceptance(&local)?;
     let completed = project_segment_completions(&local, &stage8)?;
-    let (successor, exact_recovery_restart) = project_segment_successor(&replayed, outgoing)?;
+    let (successor, exact_recovery_restart) =
+        project_segment_successor(&outgoing.map(|(c, _)| window(c)).unwrap_or_default(), outgoing)?;
     let boundary =
         project_segment_boundary(cutoff_record, &local, outgoing, exact_recovery_restart, &stage8)?;
     Ok(SegmentResultV1::new(entry, completed, boundary, successor))
-}
-
-fn replay_segment_records(
-    draft: &CycleProjectionDraft,
-) -> CycleCatalogReadResult<Vec<ReplayedSegmentRecord<'_>>> {
-    let mut before = CycleState::start();
-    let mut replayed = Vec::with_capacity(draft.snapshot.records().len());
-    for record in draft.snapshot.records() {
-        let after = record.validate_replay(before).map_err(|error| {
-            integrity(format!(
-                "record {:?} cannot replay for the segment result: {error}",
-                record.source().record_id()
-            ))
-        })?;
-        replayed.push(ReplayedSegmentRecord {
-            record,
-            records: draft.snapshot.records(),
-            before,
-            after,
-        });
-        before = after;
-    }
-    if before != draft.snapshot.state() {
-        return Err(integrity(
-            "segment-result replay did not match the validated canonical snapshot",
-        ));
-    }
-    Ok(replayed)
 }
 
 fn project_segment_entry(
@@ -187,7 +217,7 @@ fn project_local_stage8_acceptance(
     for item in local
         .iter()
         .copied()
-        .filter(|item| item.record.source().stage() == CanonicalStage::Verification)
+        .filter(|item| item.record.order() <= accepted.record.order() && item.record.source().stage() == CanonicalStage::Verification)
     {
         if attempt_sequence_from_replay(item)? == attempt_sequence.get() {
             attempt_records.push(item.record);
@@ -205,7 +235,13 @@ fn project_local_stage8_acceptance(
             judgment_order: accepted.record.order(),
         });
     }
-    let matrix = stage8_check_matrix(attempt_sequence, &attempt_records, &attempt_records)?;
+    let matrix = stage8_check_matrix_at(
+        attempt_sequence,
+        &attempt_records,
+        &attempt_records,
+        accepted.records,
+        accepted.record.order().get(),
+    )?;
     let Some(matrix) = matrix else {
         return Ok(LocalStage8Acceptance::Unavailable {
             reason: "채택된 Stage 8 시도에 구간 기준점까지의 로컬 범위 내 정형 검사 매트릭스가 없습니다".to_owned(),
@@ -463,7 +499,13 @@ fn project_cutoff_stage8_correction_failure(
             .is_some(),
     );
     if injection_count > 1 || return_count > 1 {
-        let _ = stage8_check_matrix(attempt_sequence, &attempt_records, &attempt_records)?;
+        let _ = stage8_check_matrix_at(
+            attempt_sequence,
+            &attempt_records,
+            &attempt_records,
+            cutoff.records,
+            cutoff.record.order().get(),
+        )?;
         return Err(integrity(
             "Stage 8 correction evidence did not retain one exact injection/return pair",
         ));
@@ -476,10 +518,16 @@ fn project_cutoff_stage8_correction_failure(
         .map_err(report_model_error);
     }
 
-    let Some(matrix) = stage8_check_matrix(attempt_sequence, &attempt_records, &attempt_records)?
+    let Some(matrix) = stage8_check_matrix_at(
+        attempt_sequence,
+        &attempt_records,
+        &attempt_records,
+        cutoff.records,
+        cutoff.record.order().get(),
+    )?
     else {
         return SegmentBoundaryResultV1::unavailable(
-            "Stage 8 수정 판정에 구간 기준점까지의 로컬 범위 내 정형 매트릭스가 없습니다",
+            "8단계 수정 판단에 기준 시점까지의 구간 내 타입 지정 행렬이 없습니다",
         )
         .map(Some)
         .map_err(report_model_error);
@@ -830,18 +878,12 @@ impl<'a> AttemptAuthorityIndex<'a> {
         if ranges.is_empty() {
             return Err(integrity("attempt authority index requires one or more segment ranges"));
         }
-        let mut replay_state = CycleState::start();
+        let index = ProjectionIndex::of(draft)?;
         let mut grouped = BTreeMap::<
             (u8, u64),
             (Vec<&StoredCanonicalSource>, Vec<String>, BTreeMap<String, Vec<String>>),
         >::new();
-        for record in draft.snapshot.records() {
-            let next_state = record.validate_replay(replay_state).map_err(|error| {
-                integrity(format!(
-                    "record {:?} cannot replay for the attempt authority index: {error}",
-                    record.source().record_id()
-                ))
-            })?;
+        for (record, (_, _, sequence)) in draft.snapshot.records().iter().zip(&index.states) {
             if record.source().stage().number() <= CanonicalStage::Verification.number() {
                 let memberships = ranges
                     .iter()
@@ -849,12 +891,8 @@ impl<'a> AttemptAuthorityIndex<'a> {
                     .map(|range| range.report_input_key.clone())
                     .collect::<Vec<_>>();
                 if !memberships.is_empty() {
-                    let sequence = attempt_sequence(
-                        replay_state,
-                        next_state,
-                        record,
-                        draft.snapshot.records(),
-                    )?;
+                    let sequence =
+                        sequence.ok_or_else(|| integrity("보고 가능한 시도가 없습니다"))?;
                     let key = (record.source().stage().number(), sequence);
                     let entry = grouped.entry(key).or_default();
                     entry.0.push(record);
@@ -866,12 +904,6 @@ impl<'a> AttemptAuthorityIndex<'a> {
                     entry.2.insert(record.source().record_id().to_owned(), memberships);
                 }
             }
-            replay_state = next_state;
-        }
-        if replay_state != draft.snapshot.state() {
-            return Err(integrity(
-                "attempt authority index replay did not match the canonical snapshot",
-            ));
         }
 
         let mut entries = BTreeMap::new();
@@ -1188,7 +1220,7 @@ pub(super) fn project_range_versioned(
             if canonical_stage == CanonicalStage::Verification
                 && (reporter_contract_version == Stage9ReporterContractVersion::V1 || is_owner)
                 && let Some(matrix) =
-                    stage8_check_matrix(attempt_sequence, projection_records, attempt_lineage)?
+                    stage8_check_matrix_at(attempt_sequence, projection_records, attempt_lineage, draft.snapshot.records(), end_order.get())?
             {
                 attempt = attempt.with_stage8_check_matrix(matrix);
             }
@@ -1283,7 +1315,13 @@ pub(super) fn stage9_reporter_attempts(
             let stage8_check_matrix = if reporter_contract_version.uses_authority_owner()
                 && canonical_stage == CanonicalStage::Verification
             {
-                stage8_check_matrix(attempt_sequence, records, attempt_lineage)?
+                stage8_check_matrix_at(
+                    attempt_sequence,
+                    records,
+                    attempt_lineage,
+                    draft.snapshot.records(),
+                    end_order.get(),
+                )?
             } else {
                 None
             };
@@ -1335,51 +1373,31 @@ fn group_range(
     if start_order > end_order {
         return Err(integrity("report segment starts after its cutoff"));
     }
-    let mut replay_state = CycleState::start();
+    let index = ProjectionIndex::of(draft)?;
+    let records = draft.snapshot.records();
+    let from = records.partition_point(|r| r.order() < start_order);
+    let to = records.partition_point(|r| r.order() <= end_order);
     let mut grouped: BTreeMap<u8, BTreeMap<u64, Vec<&StoredCanonicalSource>>> = BTreeMap::new();
-    let mut stage8_lineage = BTreeMap::<u64, Vec<&StoredCanonicalSource>>::new();
+    let mut stage8_lineage = BTreeMap::new();
     let mut selected = Vec::new();
-    let mut has_start = false;
-    let mut has_end = false;
+    let has_start = records.get(from).is_some_and(|r| r.order() == start_order);
+    let has_end = to > 0 && records[to - 1].order() == end_order;
     let mut report_only = true;
-    for record in draft.snapshot.records() {
-        let next_state = record.validate_replay(replay_state).map_err(|error| {
-            integrity(format!(
-                "record {:?} cannot replay for the Stage 9 hierarchy: {error}",
-                record.source().record_id()
-            ))
-        })?;
-        let needs_attempt = record.source().stage() == CanonicalStage::Verification
-            || (record.order() >= start_order && record.order() <= end_order);
-        let attempt = needs_attempt
-            .then(|| attempt_sequence(replay_state, next_state, record, draft.snapshot.records()))
-            .transpose()?;
-        if record.source().stage() == CanonicalStage::Verification {
-            let attempt = attempt.expect("Stage 8 records always request an attempt sequence");
-            stage8_lineage.entry(attempt).or_default().push(record);
+    for (record, (before, _, sequence)) in records[from..to].iter().zip(&index.states[from..to]) {
+        let stage = record.source().stage();
+        report_only &= stage == CanonicalStage::ReportClose
+            && before.attempt().is_some_and(|a| a.stage() == stage);
+        if stage.number() > CanonicalStage::Verification.number() {
+            continue;
         }
-        if record.order() >= start_order && record.order() <= end_order {
-            has_start |= record.order() == start_order;
-            has_end |= record.order() == end_order;
-            report_only &= record.source().stage() == CanonicalStage::ReportClose
-                && replay_state
-                    .attempt()
-                    .is_some_and(|attempt| attempt.stage() == CanonicalStage::ReportClose);
+        let attempt = sequence.ok_or_else(|| integrity("선택된 보고 시도가 없습니다"))?;
+        if stage == CanonicalStage::Verification {
+            stage8_lineage.entry(attempt).or_insert_with(|| {
+                index.verification[&attempt].iter().map(|i| &records[*i]).collect()
+            });
         }
-        if record.order() >= start_order
-            && record.order() <= end_order
-            && record.source().stage().number() <= CanonicalStage::Verification.number()
-        {
-            let stage = ReportableStageV1::try_from_code(record.source().stage().number())
-                .map_err(|_| integrity("an unknown Stage 1 through Stage 8 value appeared"))?;
-            let attempt = attempt.expect("selected records always request an attempt sequence");
-            grouped.entry(stage.code()).or_default().entry(attempt).or_default().push(record);
-            selected.push(record);
-        }
-        replay_state = next_state;
-    }
-    if replay_state != draft.snapshot.state() {
-        return Err(integrity("hierarchy replay did not match the validated canonical snapshot"));
+        grouped.entry(stage.number()).or_default().entry(attempt).or_default().push(record);
+        selected.push(record);
     }
     if selected.is_empty() && !(has_start && has_end && report_only) {
         return Err(integrity("report segment contains no Stage 1 through Stage 8 rows"));

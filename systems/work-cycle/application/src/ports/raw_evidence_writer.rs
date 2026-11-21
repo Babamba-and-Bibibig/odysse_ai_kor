@@ -28,3 +28,13 @@ pub trait RawEvidenceWriter: Send + Sync {
         accompanying: &[RawEvidenceInput],
     ) -> RawEvidenceWriteResult<RawEvidenceAppend>;
 }
+
+impl<W: RawEvidenceWriter + ?Sized> RawEvidenceWriter for &W {
+    fn append_together(
+        &self,
+        first: &RawEvidenceInput,
+        accompanying: &[RawEvidenceInput],
+    ) -> RawEvidenceWriteResult<RawEvidenceAppend> {
+        (**self).append_together(first, accompanying)
+    }
+}

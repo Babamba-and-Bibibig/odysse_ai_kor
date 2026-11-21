@@ -31,7 +31,8 @@ pub struct RawEvidenceRecord {
 
 /// An observed event or explicit submission already attributed to one formal cycle.
 /// Storage assigns the row order; the producer owns event identity and source semantics.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RawEvidenceInput {
     /// Producer identity, scoped to its session, turn, and event phase.
     pub event_id: String,

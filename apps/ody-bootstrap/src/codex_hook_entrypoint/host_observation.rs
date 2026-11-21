@@ -13,7 +13,7 @@ mod query;
 mod background;
 mod notice;
 pub(super) use notice::{prepare_hook_notice,prepare as prepare_notice};
-pub(super) use background::{register_collection,drain_collection};
+pub(super) use background::{register_collection,drain_collection,prepare_collection};
 
 const REQUEST_KIND:&str="HostObservationRequestedV1";
 const START_KIND:&str="HostObservationAttemptStartedV1";

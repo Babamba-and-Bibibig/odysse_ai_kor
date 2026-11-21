@@ -57,6 +57,20 @@ impl ProjectHistoryPublicationService {
         records: &[crate::ports::canonical_evidence_store::StoredCanonicalSource],
         transition_id: &str, anchor: CanonicalAnchorV1,
     ) -> ProjectHistoryPublicationResult<()> {
+        let lifecycle = self.store.read_lifecycle(project_id)?;
+        let Some(event) =
+            Self::prepare_report_revision(&lifecycle, records, transition_id, anchor)?
+        else {
+            return Ok(());
+        };
+        self.commit_and_verify(&event)?;
+        Ok(())
+    }
+    /// Prepare the exact revision event without writing History, so a later reporter
+    /// can freeze its input against the same projected state as reconciliation.
+    pub fn prepare_report_revision(lifecycle:&ProjectHistoryLifecycleV1,
+        records:&[crate::ports::canonical_evidence_store::StoredCanonicalSource],
+        transition_id:&str,anchor:CanonicalAnchorV1) -> ProjectHistoryPublicationResult<Option<LifecycleEventV1>> {
         let position = records.iter().position(|row| row.source().record_id() == transition_id)
             .ok_or(ProjectHistoryPublicationError::ExistingBoundaryMismatch)?;
         let row = &records[position];
@@ -81,17 +95,16 @@ impl ProjectHistoryPublicationService {
         if anchor.prefix_digest_version() != 1 || anchor.prefix_digest() != prefix.digest() {
             return Err(ProjectHistoryPublicationError::ExistingBoundaryMismatch);
         }
-        let lifecycle = self.store.read_lifecycle(project_id)?;
         if let Some(existing) = lifecycle.events().iter().find(|event|
             event.logical_cycle_id() == Some(row.source().cycle_id())
                 && event.report_revision_anchor().is_some_and(|old| old.record_id() == transition_id)) {
             if existing.report_revision_anchor() != Some(&anchor) {
                 return Err(ProjectHistoryPublicationError::ExistingBoundaryMismatch);
             }
-            return Ok(());
+            return Ok(None);
         }
         if lifecycle.phase() == ody_domain::project_history::LifecyclePhaseV1::Active {
-            return Ok(());
+            return Ok(None);
         }
         if lifecycle.stage9_snapshots().last().is_none_or(|snapshot|
             snapshot.triggering_cycle_id() != row.source().cycle_id())
@@ -100,9 +113,9 @@ impl ProjectHistoryPublicationService {
             row.source().runtime().runtime_session_ref().value().ok_or(ProjectHistoryPublicationError::ExistingBoundaryMismatch)?,
             row.source().runtime().runtime_turn_ref().value().ok_or(ProjectHistoryPublicationError::ExistingBoundaryMismatch)?,
             anchor)?;
-        self.commit_and_verify(&event)?;
-        Ok(())
+        Ok(Some(event))
     }
+
     /// Creates the publication reconciliation use case.
     #[must_use]
     pub fn new(store: impl ProjectHistoryStore + 'static) -> Self {

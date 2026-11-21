@@ -57,6 +57,11 @@ pub fn short_return(injection: &CompleteDelegatedInjection, row: &StoredCanonica
         payload_sha256:Sha256Digest::of_payload(body.as_bytes()).to_string(),byte_length:body.len()};
     Ok(format!("{}\n{HEADER}\n{}",injection.delegated_return_correlation_line(),serde_json::to_string(&reference).map_err(|e|e.to_string())?))
 }
+/// Recognize the wire format even when a declared object's hash or content is invalid.
+pub fn is_reference(bytes: &[u8]) -> bool {
+    bytes.split(|b| *b == b'\n').nth(1) == Some(HEADER.as_bytes())
+}
+
 /// Resolves a reference in the caller's verified canonical prefix. Inline legacy bytes remain unchanged.
 pub fn resolve<'a>(injection: &CompleteDelegatedInjection, bytes: &'a [u8], records: &[StoredCanonicalSource]) -> Result<Cow<'a,[u8]>> {
     let Ok(text)=std::str::from_utf8(bytes) else {return Ok(Cow::Borrowed(bytes))};

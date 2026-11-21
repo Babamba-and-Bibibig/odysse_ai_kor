@@ -276,7 +276,7 @@ V1~V3의 기존 영어 실행 안내와 V1/V2 Stage7 옛 문구도 `stored_promp
 
 **Stage8 보고 수락과 종료의 공통 근거:** domain의 `Stage8CheckMatrixOutcome::accepts_report_judgment`는 PASS/RequiredSetSatisfied에 기존 `AcceptedForReport`(tag17), 유효 FAIL/UNRUN에 `AcceptedIncompleteForReport`(tag35)를 대응시키고 목적지는 Stage9로 한정한다. application의 typed 반환·현재 입력 검토·선택 판단 검증과 결합해야 하며 `is_report_acceptance`만으로 수락하지 않는다. `validate_injection_authority`의 실제 Stage1~3 권위·Stage3 승인·동일 approved_scope, 실행/권한 대기·불명 효과·같은 시도 FAIL/UNRUN 보존은 유지한다. `close_lifecycle_service`는 `validate_accepted_stage9_reporter`의 정확한 원문/판단/버전 증명을 재사용한다. PASS 전용 종료 조건을 되살리거나 이를 이유로 원문·settled control·readback·발행/전달/종료 요구까지 제거하지 않는다.
 
-**V6 파일 인계와 재조회:** `stage9::materialize_reporter_handoff`·`hierarchy::FrozenStage9ReporterInput`·저장/과거 publication reader는 V6의 `REPORT_STAGE8_CUTOFF_PREFIX_SHA256`와 새 판단을 함께 검증한다. 기존 V1~V5는 `ACCEPTED_STAGE8_CUTOFF_PREFIX_SHA256`와 원래 bytes/해시를 유지한다. V6는 기존 attempt/decision/matrix의 정확한 Stage8 선택과 FAIL/UNRUN, cycle/attempt, 파일 경로/해시/길이·실제 cutoff에 결속한다. 생성과 재조회가 같은 버전/판단 검사에 도달해야 한다. V6도 V3 ENTRY 반환 본문을 사용하며 이름만 바꾸거나 FAIL을 tag17로 수락하지 않는다. 손상·자료 부재를 유효 UNRUN으로 합성하거나 다른 기준점·변조된 파일을 재사용하지 않는다.
+**V6 파일 인계와 재조회:** `stage9::ReporterFilePlan::publish`·`hierarchy::FrozenStage9ReporterInput`·저장/과거 publication reader는 V6의 `REPORT_STAGE8_CUTOFF_PREFIX_SHA256`와 새 판단을 함께 검증한다. 기존 V1~V5는 `ACCEPTED_STAGE8_CUTOFF_PREFIX_SHA256`와 원래 bytes/해시를 유지한다. V6는 기존 attempt/decision/matrix의 정확한 Stage8 선택과 FAIL/UNRUN, cycle/attempt, 파일 경로/해시/길이·실제 cutoff에 결속한다. 생성과 재조회가 같은 버전/판단 검사에 도달해야 한다. V6도 V3 ENTRY 반환 본문을 사용하며 이름만 바꾸거나 FAIL을 tag17로 수락하지 않는다. 손상·자료 부재를 유효 UNRUN으로 합성하거나 다른 기준점·변조된 파일을 재사용하지 않는다.
 
 **승인 전·부분 수행 보고의 별도 권위:** `services/partial_report.rs`의 전용 검토/append와 tag36 `PartialWorkForReport`만 Active Stage1~7 또는 원래 실행 사실을 검토한 Blocked Stage1~8에서 보고를 연다. Blocked라는 이름만으로 Ody 장애 종료를 선택하지 않는다. Blocked의 담당 상태는 차단 직전의 같은 Active attempt와 전체 검증된 기록에서 조회하며 새 제품 실행권을 만들지 않는다. 실제 intake·현재 root/head·cycle/attempt·선택 원문·현재 반환 검토·현재 단계부터 Stage8까지의 미수행 이유/참조를 검증한다. Waiting·권한 대기·예약/실행·미정리 followup·철회·운영 장애 검토를 우회하지 않는다. 일반 judgment/위임 append로 이 판단을 저장하지 않으며 commit/replay가 같은 근거를 대조한다. `DelegatedInjectionAuthority::ReportOnly`/XDI2는 Stage9의 구형 V7·목록형 V11 전용이고 존재하는 실제 승인/계획만 선택적으로 보존한다. 일반 Approved/XDI1의 Stage3 승인·scope/plan 비교를 약화하거나 빈 값·가짜 ID로 채우지 않는다. 승인 전 dispatch는 검증된 부분 보고가 있을 때 실제 접수/현재 root를 사용한다. 보고 소유자·시도·부모/turn·이전 판단 계보를 재검증하고 같은 보고 보완/RetryReport와 제품 단계 실행권을 구별한다.
 
@@ -345,9 +345,8 @@ FreshExecution FinalClose는 `begin_execution` 전에 실제 프로세스의 loo
 
 `selective_verification::INPUT_GUIDANCE`는 root의 준비 입력을, `current_view`는 현재 반환 검토·관리형 진행·기존 결과의 짧은 안내를 소유한다. 과거 검사 보기에 전체 준비 절차를 다시 싣지 않는다. 새 지시의 긴 공통 규칙은 실제 root starter 공통 절과 역할 starter의 필수 최초 읽기로 연결하되 현재 argv·실시간 검수·버전별 FAIL/UNRUN·새 입력 검토·봉인 뒤 재실행 금지는 가까이에 유지한다. V4 prompt는 `key_information` 독립 필드를 전달하지 않으므로 cautions의 해당 삽입을 저장 중복으로 오인해 삭제하지 않는다. 저장 지시/반환·codec·hash·과거 replay를 바꾸거나 새 수신자의 필요한 문맥을 자동 생략하지 않는다. 같은 hash의 생략도 정확한 원문 회수와 실제 반환 검토를 보존한다.
 
-사용자가 명시적으로 켠 `systems/`의 반복 조회 도구만 실제 root 활동에서 실행한다. 시간 경과만으로 모델을 호출하거나 독립 감시기를 만들지 않는다. 같은 시각의 중복·동시 활동에서 재조회하지 않고 기존 `systemMessage` 뒤에만 출력을 추가한다. 제어·Stop·기존 알림을 보존하며 외부 조회 실패나 예고 시각 경과를 완료 사실로 바꾸지 않는다. 공용 리셋과 개인 한도를 구분한다.
 
-실제 위임·반환 검토·후속 실행 전에 [ody-job-cycle의 Delegation](../skills/ody_skills/SKILL.md#delegation)을 읽고 적용한다. 그 절의 역할 대응과 현재 설치의 모델 설정을 실제 생성 인자와 대조한다. `ody::selected_models`와 `validate_models`는 설치별 선택을 우선하고, 추론 수준이 없는 기존 두 모델 설정은 양쪽 모두 high로 읽는다. 모델만 바꾸면 추론 수준을, 추론 수준만 바꾸면 모델을 보존한다. 설정 변경·초기화는 같은 잠금을 사용하고 저장은 파일 단위로 교체해 동시 편집 때 다른 그룹 설정이 사라지거나 조회가 일부만 쓰인 파일을 읽는 일을 막는다. 읽기와 초기화가 겹쳐도 완성된 이전 설정 또는 기본값을 읽어야 한다. 시작·위임 모두 같은 읽기 전용 조회를 쓴다. 로컬 파일을 열 때 부재가 확인된 경우에만 기본 파일을 읽으며, 권한 오류와 잘못된 설정은 진단한다. 모델 ID를 다른 지침에 복제하지 않는다. 기본값 상속·임의 대체로 지정된 조합을 우회하지 않고 사용할 수 없으면 알린다. 설정·스킬 등록은 실제 실행·검토·검증 품질의 증거가 아니다.
+실제 위임·반환 검토·후속 실행 전에 [ody-job-cycle의 Delegation](../skills/ody_skills/SKILL.md#delegation)을 읽고 적용한다. 새 담당을 만들 때는 그 절의 역할 대응과 배정 응답의 `spawn_settings`를 실제 생성 인자와 대조한다. `ody::selected_models`와 `validate_models`는 설치별 선택을 우선하고, 추론 수준이 없는 기존 두 모델 설정은 양쪽 모두 high로 읽는다. 모델만 바꾸면 추론 수준을, 추론 수준만 바꾸면 모델을 보존한다. 설정 변경·초기화는 같은 잠금을 사용하고 저장은 파일 단위로 교체해 동시 편집 때 다른 그룹 설정이 사라지거나 조회가 일부만 쓰인 파일을 읽는 일을 막는다. 읽기와 초기화가 겹쳐도 완성된 이전 설정 또는 기본값을 읽어야 한다. 시작 시 설정 명령을 실행하지 않는다. 새 배정 응답의 `spawn_settings`는 현재 단계의 재정의를 먼저 적용한다. 같은 코드 생성 역할인 5·7단계도 구분한다. 새 배정이 가능한 상태 응답은 다시 조회할 때 최신 선택을 읽는다. 기존 담당의 후속 지시에는 모델을 다시 지정하지 않는다. 조회와 배정은 로컬 파일이 없을 때만 기본 파일을 검사한다. 양쪽 모두 UTF-8 JSON의 중복 키, 공백이나 표시할 수 없는 문자가 든 모델 ID, 권한 오류를 보고한다. 모델 ID를 다른 지침에 복제하지 않는다. 기본값 상속·임의 대체로 지정된 조합을 우회하지 않고 사용할 수 없으면 알린다. 설정·스킬 등록은 실제 실행·검토·검증 품질의 증거가 아니다.
 
 ### 실제 대기와 대기 입력 정규화
 
@@ -365,7 +364,7 @@ FreshExecution FinalClose는 `begin_execution` 전에 실제 프로세스의 loo
 
 **실제 거절.** 화면에서는 독립적으로 차단된 각 호출에 사유와 대상을 표시한다. 같은 호출 재전달과 같은 이유로 차단된 다음 호출을 구분한다. `prepare_blockage_report`의 중복 판정은 모델에 붙일 추가 설명에 적용한다. 추가 설명 생략·잠금 경합·부가 저장 실패로 원래 차단 제어나 해당 호출의 사람용 안내를 제거하지 않는다. 보호된 피연산자는 화면에서 가리고 원래 제어와 기록을 유지한다.
 
-**사건별 보고.** 화면 표시를 결정할 때 차단 제어, 실제 도구 오류, 새 담당 생성, 종료, 정식 단계와 판단 기록을 사용한다. 승인 요청 도착·단순 대기·정상 명령 결과는 원문 기록을 유지한다. 일반 호출이나 출력 본문에 적힌 단어가 오류 알림을 만들지 않게 한다. 보조 도구의 시간별 안내는 이미 표시할 사건이 있을 때만 붙인다.
+**사건별 보고.** 화면 표시를 결정할 때 차단 제어, 실제 도구 오류, 새 담당 생성, 종료, 정식 단계와 판단 기록을 사용한다. 승인 요청 도착·단순 대기·정상 명령 결과는 원문 기록을 유지한다. 일반 호출이나 출력 본문에 적힌 단어가 오류 알림을 만들지 않게 한다.
 
 **단계 전환과 중요 판단.** 정식 검증에서 수집한 전환·판단 순번에서 마지막 전달 이후의 사건을 찾는다. 이전 단계 종료와 새 단계 시작, 같은 단계에서 결정한 재작업을 구분한다. 같은 기록을 다시 읽을 때 판단을 재보고하지 않는다. 기존 전달 기록에 순번이 없으면 원래 기록 ID로 위치를 확인한다. 제어 범위와 원래 도구 결과를 유지한다.
 
@@ -377,7 +376,7 @@ FreshExecution FinalClose는 `begin_execution` 전에 실제 프로세스의 loo
 
 `query_grants_execution:false`와 호환용 deprecated `execution_authorized:false`는 조회의 비권한성만 뜻한다. `review-inputs`의 `current_execution`은 같은 불변 prefix의 기존 입력 검토·allow_start·선행조건·철회·예약/봉인·현재 역할/담당 검사에서 조건과 이유를 파생한다. 호스트 승인과 새 입력 무결성은 미확인/실행 직전 검사로 구분한다. 일반 `input_review::view`·run/result/current-view에는 상세 조회를 매번 붙이지 않으며, 명시적인 `view_with_execution_conditions`와 실패 진단만 상세 설명을 계산한다. 같은 조회 안의 성공한 해독은 기존 `ValidationContext` 범위에서 공유하고 독립 읽기·최신 예약/spawn·Stop 검사를 생략하지 않는다. 조회 뒤 새 입력·철회·담당 변경이 우선하며 긍정 조건을 실행권 발급이나 봉인·반환의 재개로 소비하지 않는다.
 
-root Stage8 입력 안내와 실제 Test cautions는 버전에 맞는 증거 계약을 함께 전달한다. `canonical_cycle_entrypoint::reserve_dispatch_with`에서 새 정의3의 실패 영향 안내를 선택할 때 현재 단계가 Verification인지 함께 확인한다. 다른 단계의 자유 JSON에 같은 키가 있어도 검사 안내로 바꾸지 않는다. 관리형 v2는 공식 runner만 출력을 만들고 Test의 runner 밖 mkdir/redirect/Add File·제품 prep을 허용하지 않는다. 아래 파일 선언·직접 캡처 설명은 기존 자유형/v1 경로에 적용하며 자유형은 v2를 선택하지 않은 싸이클에서만 유효하다. dispatch 전에 준비·원문 출력·최종 기록에 필요한 새 파일을 최상위 `verification_evidence_files`에 모두 선언하고 실제 유효 목록과 대조한다. 빈 목록·prose·디렉터리명은 쓰기 권한이 아니다. 자유 형식 입력·과거 지시 바이트·정확 replay를 유지하고 새 JSON 게이트·임의 기본 파일을 추가하지 않는다.
+root Stage8 입력 안내와 실제 Test cautions는 버전에 맞는 증거 계약을 함께 전달한다. `canonical_cycle_entrypoint::prepare_dispatch`에서 새 정의3의 실패 영향 안내를 선택할 때 현재 단계가 Verification인지 함께 확인한다. 다른 단계의 자유 JSON에 같은 키가 있어도 검사 안내로 바꾸지 않는다. 관리형 v2는 공식 runner만 출력을 만들고 Test의 runner 밖 mkdir/redirect/Add File·제품 prep을 허용하지 않는다. 아래 파일 선언·직접 캡처 설명은 기존 자유형/v1 경로에 적용하며 자유형은 v2를 선택하지 않은 싸이클에서만 유효하다. dispatch 전에 준비·원문 출력·최종 기록에 필요한 새 파일을 최상위 `verification_evidence_files`에 모두 선언하고 실제 유효 목록과 대조한다. 빈 목록·prose·디렉터리명은 쓰기 권한이 아니다. 자유 형식 입력·과거 지시 바이트·정확 replay를 유지하고 새 JSON 게이트·임의 기본 파일을 추가하지 않는다.
 
 명시적 새 선택 검증 요청만 현재 전체 필수 검사표와 직접 출처로 새로 구성한다. 이전 입력 객체·지시 전문·채택 계약을 재귀 복사하거나 저장 원문을 사후 필터링하지 않는다. legacy의 실행 전 누락 지시 정식 Revise와 v2의 정의 고정을 구분한다. v2는 같은 승인 아래 실제 위임 Pre·검사 기록·반환으로 리터럴 경로를 포함한 전체 definition이 고정된다. 좁은 변경은 저장된 전환 개정에 결속한 v3로만 이동하고, 해당 개정 안에서 정확한 정의를 유지한다. 준비 교정·계획 개정·새 시도의 적법한 경로는 [05-10](#guard-05-10)을 따른다. 선택 검증 계약은 수정 권한이 아니다. 같은 상태의 준비/조회는 읽기이며 새 실행·재위임·진행/기억 저장을 만들지 않는다. actionable의 입력 hash와 전체 복원 argv는 이미 검토한 입력에만 활용하고 새 반환·실제 hunk는 의미 검토한다. 상태 변경 뒤 현재 head와 명령을 다시 조회하며 기존 자기 Approve 생략·wait·토큰 집계를 유지한다. [검사별 근거 계약](verification-reuse.md)을 따른다.
 
@@ -415,7 +414,7 @@ root Stage8 입력 안내와 실제 Test cautions는 버전에 맞는 증거 계
 
 `verification_inputs::tree`의 제외 목록은 읽지 않을 하위 이름의 지정이며 실제 입력 읽기와 구별한다. `exclusion_path`는 이미 검증한 tree base 아래에서만 해석하고 `.git/.xavi` 자동 제외와 명시 제외를 함께 허용한다. 보호 저장소 하위는 읽거나 symlink를 따라가지 않으며, 빈/전체 트리 제외·절대/상위 이탈·일반 symlink 별칭은 거절한다. file/section/tree·cwd의 실제 읽기 보호를 제외 규칙으로 완화하거나 runtime/생성 출력을 입력으로 합치지 않는다. `dependency`·`once`·`managed::validate_definition`은 frozen/check·의존성·필드·요청 경로, tree 순회의 확인된 실패 항목을 오류에 연결하되 env/argv 값을 덤프하지 않는다. 순수 정의 검증에 파일시스템 접근을 추가하지 않고 성공 시 관측/digest·schema·정의 고정·일관된 두 번 capture·실행 전후 확인·출력 영수증을 보존한다. definition3은 최초 검사별 국소 실패만 `unavailable_checks`에 field/target/error로 기록한다. 원래 준비 불가는 재수집해 승격하지 않고, 후속 두 번 capture는 공통 입력과 준비 완료 검사만 대조한다. scope/공통 고정 실패와 준비됐던 입력의 후속 손실을 이 필드로 숨기지 않는다. `CaptureProtectionError`는 하위 트리·제외 경로의 alias/이탈·비정상 파일과 입력/도구 관측 무결성 오류를 구별하며, 문맥을 붙이는 dependency·명령·toolchain 경로에서도 표식을 보존한다. 이 오류는 검사별 준비 불가로 흡수하지 않고 전체 거절한다. 오류 설명만을 위한 재수집은 하지 않는다.
 
-`verification prepare`의 `managed::review`는 dispatch와 같은 preflight·정의 고정을 사용하고 `dispatch_preflight.valid/error`, `definition_locked_by`, `query_grants_execution:false`와 호환용 deprecated `execution_authorized:false`를 제공한다. false는 조회가 새 실행권을 주지 않는다는 뜻이며 현재 담당의 시작 가능성을 대신 판정하지 않는다. JSON 응답 성공은 실행 허가가 아니다. `environment_sensitive`는 재사용 조건이지 호스트 권한이 아니다. root는 검사별 실제 명령·준비·호스트 조건·적용 승인 근거 또는 미확인점·명시적 사용자 제외를 기존 `current_task`와 발행 입력에 연결한다. Ody 승인·OS 접근성/화면 기록·호스트 sandbox 허용·listener/GUI 의존성을 구분하고 제외를 먼저 적용한다. 이전 injection의 성공만으로 현재 허용을 추정하지 않으며, 포함된 검사의 정확한 `run_argv`를 이미 포괄하는 유효 승인에는 재요청하지 않는다. 필요한 미승인은 첫 시작 전에 요청하되 제외된 효과의 승인은 요청하지 않는다. 좁은 하위 제외는 저장 개정과 실제 명령 선택자가 함께 바뀌어야 하며 전체 요구·FAIL/UNRUN·미검증을 보존한다. 이미 시작·완료·효과 불명인 예약을 권한 변경으로 재시작하지 않는다. 선택·전달 판단은 [운영 스킬](../skills/ody_skills/references/verification-selection.md#host-conditions-and-explicit-exclusions)을 따른다. `selective_verification::INPUT_GUIDANCE`와 `canonical_cycle_entrypoint::reserve_dispatch_with`의 생성 안내도 이 경계를 유지하며 안내 변경을 실행 권한 부여로 해석하지 않는다.
+`verification prepare`의 `managed::review`는 dispatch와 같은 preflight·정의 고정을 사용하고 `dispatch_preflight.valid/error`, `definition_locked_by`, `query_grants_execution:false`와 호환용 deprecated `execution_authorized:false`를 제공한다. false는 조회가 새 실행권을 주지 않는다는 뜻이며 현재 담당의 시작 가능성을 대신 판정하지 않는다. JSON 응답 성공은 실행 허가가 아니다. `environment_sensitive`는 재사용 조건이지 호스트 권한이 아니다. root는 검사별 실제 명령·준비·호스트 조건·적용 승인 근거 또는 미확인점·명시적 사용자 제외를 기존 `current_task`와 발행 입력에 연결한다. Ody 승인·OS 접근성/화면 기록·호스트 sandbox 허용·listener/GUI 의존성을 구분하고 제외를 먼저 적용한다. 이전 injection의 성공만으로 현재 허용을 추정하지 않으며, 포함된 검사의 정확한 `run_argv`를 이미 포괄하는 유효 승인에는 재요청하지 않는다. 필요한 미승인은 첫 시작 전에 요청하되 제외된 효과의 승인은 요청하지 않는다. 좁은 하위 제외는 저장 개정과 실제 명령 선택자가 함께 바뀌어야 하며 전체 요구·FAIL/UNRUN·미검증을 보존한다. 이미 시작·완료·효과 불명인 예약을 권한 변경으로 재시작하지 않는다. 선택·전달 판단은 [운영 스킬](../skills/ody_skills/references/verification-selection.md#host-conditions-and-explicit-exclusions)을 따른다. `selective_verification::INPUT_GUIDANCE`와 `canonical_cycle_entrypoint::prepare_dispatch`의 생성 안내도 이 경계를 유지하며 안내 변경을 실행 권한 부여로 해석하지 않는다.
 
 prepare와 dispatch의 사전/실제 준비 실패는 `verification_entrypoint::diagnostics`에서 원래 필드·경로 오류와 동일 prefix의 상태·허용 next-operation을 연결한다. `managed::diagnostics::inspect`는 선택·정의 고정·담당·영수증을 읽기만 한다. 실패 응답은 계속 오류이며 진단 실패도 최초 오류를 가리지 않는다. 진단의 `execution_authorized:false`, 기존 head 대조, 입력/승인/담당 반환 대기를 유지한다. 관리형 선택 뒤 미고정은 자유형 전환 허가가 아니며 실행 0건·NotStarted도 고정을 해제하지 않는다. 미완료 예약은 원래 실행 조회로 연결하고 자동 재시도하지 않는다. 정상 준비에 진단용 재조회·추가 capture를 넣거나 run/result의 실행 후 실패를 이 준비 전 거부로 합치지 않는다.
 
@@ -427,7 +426,9 @@ cycle/attempt/check의 새 예약 커밋 성공자만 시작한다. 재전달·�
 
 ### 결과 조회·반환·봉인
 
-`project_cycle_catalog_reader::stage8_check_matrix`는 형식을 해독할 수 없는 과거 반환만, 같은 cycle/stage/attempt의 정확한 후속 `RetryTest/RetryCurrent` 판단·반환 참조·correlation·전체 주입/실행 계보가 확인된 때 표 부재로 읽는다. 원문과 판단은 보고에 남기며 검사 결과를 합성하지 않는다. 유효한 FAIL/UNRUN 표는 그대로 보존하고, 채택/미검토 반환 오류와 해독 가능한 표의 실행 영수증 오류는 계속 거절한다. visible 범위에 반환이 없어도 전체 계보 검사를 생략하지 않는다. flat catalog·계층 보고·Stage9 입력은 이 공통 소비를 사용한다.
+`project_cycle_catalog_reader::stage8_check_matrix_at`는 형식을 해독할 수 없는 과거 반환만, 같은 cycle/stage/attempt의 정확한 후속 `RetryTest/RetryCurrent` 판단·반환 참조·correlation·전체 주입/실행 계보가 확인된 때 표 부재로 읽는다. 원문과 판단은 보고에 남기며 검사 결과를 합성하지 않는다. 유효한 FAIL/UNRUN 표는 그대로 보존하고, 채택/미검토 반환 오류와 해독 가능한 표의 실행 영수증 오류는 계속 거절한다. visible 범위에 반환이 없어도 전체 계보 검사를 생략하지 않는다. flat catalog·계층 보고·Stage9 입력은 이 공통 소비를 사용한다.
+
+**재검사 채택 시점의 근거.** `stage8_check_matrix_at`은 시도에서 주입·반환을 선택하고 `report_return_basis`로 같은 싸이클의 첫 행부터 해당 판단 직전까지 검증한다. 이전 시도의 개정과 봉인 뒤 판단 전의 영수증을 포함한다. 구간 밖 반환은 표시하지 않으며 게시된 첨부는 당시 참조와 상한을 다시 확인한다. 보고 준비는 같은 읽기 스냅샷의 원래 action 바이트로 기준 해시를 계산한다. 제어 잠금을 얻은 뒤 `validate_report_head`는 새 읽기 트랜잭션 하나로 정식 원장을 다시 검증한다. 준비 당시 마지막 행의 순번·ID·상태·봉투 해시와 원본 action 바이트를 포함한 누적 해시까지 일치해야 한다. 이어서 History의 순번과 두 해시, 종료 요청을 확인한 뒤 파일 게시와 배정을 시작한다. 파일을 만든 뒤 정식 커밋 여부가 불분명하면 효과 미확정으로 보존한다.
 
 기존·선택 v1의 `verification result --input-json`은 현재 Stage8 담당·정확한 주입과 엄격한 관측을 검증하고 correlation/basis/직접 채택 출처는 저장 지시에서, 경로/hash는 선언된 일반 파일 바이트에서 조립한다. 미선언·중복·symlink·기존 로그 변조를 거절하며 기존 validator와 최초/후속 FAIL·잔여 UNRUN을 출력 전에 확인한다. 형식 정정은 재실행·새 시도·정식 기록 추가·로그 쓰기 권한이 아니다. v2는 수동 관측으로 영수증을 우회하지 않는다. [입력 계약과 한계](verification-reuse.md#result-assembly)를 따른다.
 
@@ -543,6 +544,10 @@ native reader는 선택한 현재 turn의 `task_complete.error`를 부분 final�
 
 raw 조회 인덱스 설치는 writer 준비 경로가 소유하며 query-only reader는 기존 DB·원문을 바꾸지 않는다. 같은 사건의 writer 재사용에서도 파일 신원·schema 변경을 확인한다. 변환은 트랜잭션 밖에서, 최종 ID/내용 대조와 exact readback은 원자적 append 안에서 수행한다. 같은 Start의 typed ConflictingReplay만 검증된 readback의 원문·신원·관계와 관측 시각 차이를 대조할 수 있다. 동일 결속 확인은 spawn·append 재실행이 아니며 범용 충돌 검사를 완화하지 않는다.
 
+**활동 수집 요청의 최초 사실.** `host_observation::Store::prepare`는 같은 신원의 요청이 다시 오면 먼저 저장한 시각·스냅샷·수집 범위를 사용한다. 최초 조회 뒤 다른 본문이 먼저 저장돼 쓰기 충돌이 발생하면 그 호출의 오류를 유지한다. 조회와 쓰기 횟수를 줄일 때도 이 두 경우를 구별하고, 이미 완료된 관측은 저장된 결과로 응답한다. 활동 DB의 접근 순서를 조정할 때 읽기 전용 호출의 파일 생성과 사용자 End 선접수의 DB 대기를 만들지 않는다.
+
+활동 DB는 비공개 임시 파일에서 초기화를 마치고 기존 경로를 덮어쓰지 않는 방식으로 게시한다. 기존 DB의 읽기 전용 접근은 잠금 파일을 만들지 않는다. 열린 쓰기 연결에서도 스키마 버전이 바뀌면 인덱스 정의를 다시 확인한다. 누락 인덱스는 조회 중에 만들지 않고 배타 잠금 안에서 한 트랜잭션으로 설치한다. 연산의 잠금은 호스트 조회나 훅 출력 전에 해제한다. 외부 점유로 보존한 사건은 다음 수집 때 원래 ID·필터링된 내용으로 대조하고, 저장된 최초 요청이 있으면 나중 스냅샷으로 바꾸지 않는다. 안내 전달 영수증과 함께 써야 하는 행은 한 트랜잭션으로 복구한다.
+
 <a id="guard-05-14"></a>
 
 ## 05-14. UUID 관측과 재개를 실제 위임에 연결한다
@@ -641,7 +646,7 @@ Ody를 수정하거나 소스를 공유할 때 사용자 DB·프로젝트·설�
 
 호출 프로세스의 전역 `umask`를 변경하거나 래퍼의 `077`에만 의존하지 않는다. 기존 파일·폴더의 권한을 재귀/일괄 변경하지 않으며 배타적 생성·기존 파일/링크 거절·sync/readback/rename·충돌과 실패 정리·정상 DB/보고서 소비를 보존한다. 추가 chmod·전체 경로 순회·해독을 넣지 않는다. 비 Unix 분기는 기존 생성 동작을 유지한다. Unix 파일 모드 검증과 상위 폴더를 포함한 실제 다른 계정 열람·실제 설치·다른 OS 확인은 구분한다.
 
-기존 부모 폴더를 재사용할 때는 새 부모의 `0700`에 의존해 자식 파일까지 보호됐다고 판단하지 않는다. `project_report_entrypoint/stage9::materialize_reporter_handoff`·`code_supplement::publish`·`server_lifecycle::write_state`는 새 Unix 파일의 OpenOptions에 `0600`을 지정한다. `code_supplement::create_supplement_directory`는 기존 재귀 생성 의미를 유지하며 새 폴더에 `0700`을, 서버의 `write_state` staging과 `ensure_server_directory`는 비재귀 DirBuilder에 `0700`을 지정한다. 비 Unix에서는 mode 지정만 제외한다. 임시 파일을 hard link·rename으로 최종 배치해도 최초 생성 권한은 유지된다. Reporter의 read 플래그·원문/해시/길이·기존 inode 재사용, 보충 자료의 배타 발행/충돌 거절, 서버의 단일 상태 소유권·실패 staging 제거·신원별 정리를 보존한다. 기존 부모·파일·상태의 권한을 변경하거나 전역 umask·추가 chmod·탐색·잠금으로 교정하지 않는다.
+기존 부모 폴더를 재사용할 때는 새 부모의 `0700`에 의존해 자식 파일까지 보호됐다고 판단하지 않는다. `project_report_entrypoint/stage9::ReporterFilePlan::publish`·`code_supplement::publish`·`server_lifecycle::write_state`는 새 Unix 파일의 OpenOptions에 `0600`을 지정한다. `code_supplement::create_supplement_directory`는 기존 재귀 생성 의미를 유지하며 새 폴더에 `0700`을, 서버의 `write_state` staging과 `ensure_server_directory`는 비재귀 DirBuilder에 `0700`을 지정한다. 비 Unix에서는 mode 지정만 제외한다. 임시 파일을 hard link·rename으로 최종 배치해도 최초 생성 권한은 유지된다. Reporter의 read 플래그·원문/해시/길이·기존 inode 재사용, 보충 자료의 배타 발행/충돌 거절, 서버의 단일 상태 소유권·실패 staging 제거·신원별 정리를 보존한다. 기존 부모·파일·상태의 권한을 변경하거나 전역 umask·추가 chmod·탐색·잠금으로 교정하지 않는다.
 
 <a id="guard-05-17"></a>
 

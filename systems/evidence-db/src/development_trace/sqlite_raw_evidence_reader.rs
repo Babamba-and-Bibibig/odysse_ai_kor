@@ -1,5 +1,6 @@
 //! Read-only `SQLite` adapter for stored raw evidence.
 
+use super::access;
 use std::fs::File;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -150,7 +151,29 @@ const FIRST_MATCHING_CYCLE_KIND_SQL: &str = "
 
 /// `SQLite` reader that cannot create, migrate, or write its database.
 pub struct SqliteRawEvidenceReader {
+    path: PathBuf,
+    #[cfg(unix)]
+    identity: (u64, u64),
     connection: Mutex<Connection>,
+}
+
+struct ReadGuard<'a> {
+    connection: MutexGuard<'a, Connection>,
+    _access: access::Guard,
+}
+
+impl std::ops::Deref for ReadGuard<'_> {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        &self.connection
+    }
+}
+
+#[cfg(unix)]
+fn identity(path: &Path) -> std::io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::symlink_metadata(path)?;
+    Ok((m.dev(), m.ino()))
 }
 
 impl SqliteRawEvidenceReader {
@@ -163,22 +186,45 @@ impl SqliteRawEvidenceReader {
     /// required schema. SQLite decides whether an ordinary rollback journal needs recovery.
     pub fn open_read_only(path: impl AsRef<Path>) -> RawEvidenceReadResult<Self> {
         let path = path.as_ref();
+        let _access = access::acquire(path, false)?;
         validate_storage_preflight(path)?;
+        #[cfg(unix)]
+        let opened_identity = identity(path)?;
 
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let connection = Connection::open_with_flags(path, flags)?;
         validate_storage_preflight(path)?;
-        connection.busy_timeout(Duration::from_secs(1))?;
+        connection.busy_timeout(if access::hook_budget_active() {
+            Duration::ZERO
+        } else {
+            Duration::from_secs(1)
+        })?;
         connection.pragma_update(None, "query_only", true)?;
         validate_schema(&connection)?;
 
-        Ok(Self { connection: Mutex::new(connection) })
+        #[cfg(unix)]
+        if opened_identity != identity(path)? {
+            return Err("raw evidence database was replaced during reader open".into());
+        }
+        Ok(Self {
+            path: path.to_path_buf(),
+            #[cfg(unix)]
+            identity: opened_identity,
+            connection: Mutex::new(connection),
+        })
     }
 
-    fn connection(&self) -> RawEvidenceReadResult<MutexGuard<'_, Connection>> {
-        self.connection
+    fn connection(&self) -> RawEvidenceReadResult<ReadGuard<'_>> {
+        let access = access::acquire(&self.path, false)?;
+        #[cfg(unix)]
+        if identity(&self.path)? != self.identity {
+            return Err("raw evidence database was replaced after reader open".into());
+        }
+        let connection = self
+            .connection
             .lock()
-            .map_err(|error| format!("SQLite raw evidence reader lock poisoned: {error}").into())
+            .map_err(|error| format!("SQLite raw evidence reader lock poisoned: {error}"))?;
+        Ok(ReadGuard { connection, _access: access })
     }
 }
 

@@ -467,7 +467,9 @@ fn safe_absolute_environment_root(root: &Path) -> Result<PathBuf, TokenLedgerRea
     Ok(root.to_path_buf())
 }
 
-fn read_single_project_lifecycle(bootstrap_root: &Path) -> TrustResult<ProjectHistoryLifecycleV1> {
+pub(super) fn read_single_project_lifecycle(
+    bootstrap_root: &Path,
+) -> TrustResult<ProjectHistoryLifecycleV1> {
     let history_path = bootstrap_root.join(".xavi/bootstrap_history.sqlite3");
     require_plain_file(&history_path, "project-history database")?;
     let history = ProjectHistoryStoreFactory::new().open_read_only(&history_path)?;

@@ -79,64 +79,78 @@ impl PreparedStage9ReporterHandoff {
     }
 }
 
-/// Freezes Stage 1 through Stage 8 evidence into one verified cycle-local reporter handoff file.
-pub(super) fn prepare_reporter_handoff(
+/// No file is created until the protected dispatch has begun execution.
+pub(crate) struct ReporterFilePlan {
+    pub(crate) handoff: PreparedStage9ReporterHandoff,
+    path: PathBuf,
+    contents: Vec<u8>,
+    hash: Sha256Digest,
+}
+
+pub(crate) struct ReporterDispatchInput {
+    pub(crate) file: ReporterFilePlan,
+    history: ody_domain::project_report::ProjectHistoryReportCutoff,
+    projected: ody_domain::project_report::ProjectHistoryReportCutoff,
+}
+
+impl ReporterDispatchInput {
+    pub(crate) fn needs_reconciliation(&self) -> bool {
+        self.projected != self.history
+    }
+    pub(crate) fn check_history(
+        &self,
+        root: &Path,
+        after_reconciliation: bool,
+    ) -> Stage9Result<()> {
+        let current = super::trust::read_single_project_lifecycle(root)?;
+        let cutoff = if after_reconciliation { self.projected } else { self.history };
+        if cutoff.order().get() != current.head_order()
+            || cutoff.event_hash() != current.head_event_hash()
+            || cutoff.state_hash() != current.head_state_hash()
+        {
+            return Err("report history changed after preparation".into());
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn plan_reporter_dispatch(
     bootstrap_root: &Path,
     project_root: &Path,
     triggering_cycle_id: &str,
     attempt_sequence: NonZeroU64,
     canonical_cutoff: &CanonicalAnchorV1,
-    reporter_contract_version: Stage9ReporterContractVersion,
-) -> Stage9Result<PreparedStage9ReporterHandoff> {
+    version: Stage9ReporterContractVersion,
+) -> Stage9Result<ReporterDispatchInput> {
     let reader = ProjectDevelopmentReportReader::open(bootstrap_root, project_root)?
         .with_evidence_payload_filter(
             ody_project_system::codex_return_source::filtered_evidence_payload,
         );
-    let is_reentry = reporter_contract_version.evidence_version() == Stage9ReporterContractVersion::V5;
-    let base_version = if is_reentry {
-        if reporter_contract_version.uses_structured_presentation() {
-            Stage9ReporterContractVersion::V8
-        } else {
-            Stage9ReporterContractVersion::V4
-        }
-    } else {
-        reporter_contract_version
-    };
-    let reporter_input = reader.freeze_stage9_reporter_input(
+    let (frozen, history, projected) = reader.freeze_dispatch_input(
         triggering_cycle_id,
         canonical_cutoff,
-        base_version,
+        version,
+        attempt_sequence,
     )?;
-    let reporter_input = if is_reentry {
-        let database = bootstrap_root.join(".xavi/cycles").join(triggering_cycle_id).join("canonical.sqlite3");
-        let snapshot = ody_evidence_db::CanonicalEvidenceStoreFactory.load_snapshot(&database, triggering_cycle_id)?;
-        let mut packet: serde_json::Value = serde_json::from_str(reporter_input.serialized_handoff())?;
-        let format = if reporter_contract_version.uses_structured_presentation() { "xavi.stage9-reporter-evidence.v9" } else { "xavi.stage9-reporter-evidence.v5" };
-        packet["format_identifier"] = serde_json::json!(format);
-        packet["report_reentry"] = ody_application::services::stage_transition::report_reentry_binding(
-            snapshot.records(), attempt_sequence.get())?;
-        FrozenStage9ReporterInput::new(reporter_contract_version,
-            format, serde_json::to_string(&packet)?)?
-    } else { reporter_input };
-    if reporter_input.reporter_contract_version() != reporter_contract_version {
-        return Err("frozen Stage 9 reporter input changed the requested contract version".into());
-    }
-    materialize_reporter_handoff(
+    let file = plan_reporter_file(
         bootstrap_root,
         triggering_cycle_id,
         attempt_sequence,
         canonical_cutoff,
-        &reporter_input,
-    )
+        &frozen,
+    )?;
+    Ok(ReporterDispatchInput { file, history, projected })
 }
 
-fn materialize_reporter_handoff(
+
+
+fn plan_reporter_file(
     bootstrap_root: &Path,
     triggering_cycle_id: &str,
     attempt_sequence: NonZeroU64,
     canonical_cutoff: &CanonicalAnchorV1,
     reporter_input: &FrozenStage9ReporterInput,
-) -> Stage9Result<PreparedStage9ReporterHandoff> {
+) -> Stage9Result<ReporterFilePlan> {
     require_safe_cycle_component(triggering_cycle_id)?;
     let canonical_bootstrap_root = fs::canonicalize(bootstrap_root)?;
     let ody_root = require_plain_directory(&canonical_bootstrap_root.join(".xavi"))?;
@@ -163,97 +177,9 @@ fn materialize_reporter_handoff(
     let file_name = format!("stage9-reporter-input-{content_sha256}.md");
     let handoff_path = cycle_root.join(&file_name);
 
-    let (temp_path, mut temp_file) = loop {
-        let temp_sequence = NEXT_REPORTER_TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        let temp_file_name = format!(".{file_name}.tmp-{}-{temp_sequence}", std::process::id());
-        let temp_path = cycle_root.join(temp_file_name);
-        let mut options = OpenOptions::new();
-        options.read(true).write(true).create_new(true);
-        #[cfg(unix)]
-        options.mode(0o600);
-        match options.open(&temp_path) {
-            Ok(file) => break (temp_path, file),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error.into()),
-        }
-    };
-
-    let publish_result = (|| -> Stage9Result<(PathBuf, u64)> {
-        temp_file.write_all(&contents)?;
-        temp_file.sync_all()?;
-
-        let temp_metadata = temp_file.metadata()?;
-        if !temp_metadata.file_type().is_file() {
-            return Err("Stage 9 reporter input temporary handoff is not a regular file".into());
-        }
-        let expected_byte_length = u64::try_from(contents.len())
-            .map_err(|_| "Stage 9 reporter input byte length exceeds the supported range")?;
-        temp_file.seek(SeekFrom::Start(0))?;
-        let mut temp_readback = Vec::new();
-        temp_file.read_to_end(&mut temp_readback)?;
-        if temp_readback != contents
-            || temp_metadata.len() != expected_byte_length
-            || Sha256Digest::of_payload(&temp_readback) != content_sha256
-        {
-            return Err(
-                "Stage 9 reporter input exact readback differs from its temporary handoff".into()
-            );
-        }
-
-        let temp_path_metadata = fs::symlink_metadata(&temp_path)?;
-        if temp_path_metadata.file_type().is_symlink() || !temp_path_metadata.file_type().is_file()
-        {
-            return Err(
-                "Stage 9 reporter input temporary handoff must be one regular non-symlink file"
-                    .into(),
-            );
-        }
-        let canonical_temp_path = fs::canonicalize(&temp_path)?;
-        if canonical_temp_path.parent() != Some(cycle_root.as_path())
-            || canonical_temp_path.file_name() != temp_path.file_name()
-        {
-            return Err(
-                "Stage 9 reporter input temporary handoff is not the canonical direct cycle child"
-                    .into(),
-            );
-        }
-
-        match fs::hard_link(&temp_path, &handoff_path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error.into()),
-        }
-
-        let metadata = fs::symlink_metadata(&handoff_path)?;
-        if metadata.file_type().is_symlink() || !metadata.file_type().is_file() {
-            return Err("Stage 9 reporter input must be one regular non-symlink file".into());
-        }
-        let canonical_handoff_path = fs::canonicalize(&handoff_path)?;
-        if canonical_handoff_path.parent() != Some(cycle_root.as_path())
-            || canonical_handoff_path.file_name().and_then(|value| value.to_str())
-                != Some(file_name.as_str())
-        {
-            return Err("Stage 9 reporter input is not the canonical direct cycle child".into());
-        }
-        let readback = fs::read(&canonical_handoff_path)?;
-        let readback_byte_length = u64::try_from(readback.len())
-            .map_err(|_| "Stage 9 reporter input byte length exceeds the supported range")?;
-        if readback != contents
-            || readback_byte_length != metadata.len()
-            || Sha256Digest::of_payload(&readback) != content_sha256
-        {
-            return Err(
-                "Stage 9 reporter input exact readback differs from its file handoff".into()
-            );
-        }
-        Ok((canonical_handoff_path, readback_byte_length))
-    })();
-    drop(temp_file);
-    let _ = fs::remove_file(&temp_path);
-    let (canonical_handoff_path, readback_byte_length) = publish_result?;
-
     let handoff_path_text =
-        canonical_handoff_path.to_str().ok_or("Stage 9 reporter input path is not valid UTF-8")?;
+        handoff_path.to_str().ok_or("Stage 9 reporter input path is not valid UTF-8")?;
+    let readback_byte_length = contents.len();
     let reporter_contract_version = reporter_input.reporter_contract_version();
     let version_wire_value = match reporter_contract_version {
         Stage9ReporterContractVersion::V1 => "v1",
@@ -291,11 +217,127 @@ fn materialize_reporter_handoff(
         format_identifier,
         &stage_work_input,
     )?;
-    Ok(PreparedStage9ReporterHandoff {
-        reporter_contract_version,
-        format_identifier: format_identifier.to_owned(),
-        stage_work_input,
+    Ok(ReporterFilePlan {
+        path: handoff_path,
+        contents,
+        hash: content_sha256,
+        handoff: PreparedStage9ReporterHandoff {
+            reporter_contract_version,
+            format_identifier: format_identifier.to_owned(),
+            stage_work_input,
+        },
     })
+}
+
+impl ReporterFilePlan {
+pub(crate) fn publish(&self) -> Stage9Result<()> {
+    let handoff_path=&self.path;
+    let cycle_root=require_plain_directory(handoff_path.parent().ok_or("missing report parent")?)?;
+    if cycle_root!=handoff_path.parent().unwrap() {return Err("report parent changed".into());}
+    let file_name=handoff_path.file_name().and_then(|v|v.to_str()).ok_or("invalid report file name")?;
+    let contents=self.contents.as_slice();
+    let content_sha256=self.hash;
+    let (temp_path, mut temp_file) = loop {
+        let temp_sequence = NEXT_REPORTER_TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let temp_file_name = format!(".{file_name}.tmp-{}-{temp_sequence}", std::process::id());
+        let temp_path = cycle_root.join(temp_file_name);
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        match options.open(&temp_path) {
+            Ok(file) => break (temp_path, file),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.into()),
+        }
+    };
+
+    let publish_result = (|| -> Stage9Result<()> {
+        temp_file.write_all(contents)?;
+        temp_file.sync_all()?;
+
+        let temp_metadata = temp_file.metadata()?;
+        if !temp_metadata.file_type().is_file() {
+            return Err("Stage 9 reporter input temporary handoff is not a regular file".into());
+        }
+        temp_file.seek(SeekFrom::Start(0))?;
+        if !verify_file_bytes(&mut temp_file, contents, content_sha256)? {
+            return Err(
+                "Stage 9 reporter input exact readback differs from its temporary handoff".into()
+            );
+        }
+
+        let temp_path_metadata = fs::symlink_metadata(&temp_path)?;
+        if temp_path_metadata.file_type().is_symlink() || !temp_path_metadata.file_type().is_file()
+        {
+            return Err(
+                "Stage 9 reporter input temporary handoff must be one regular non-symlink file"
+                    .into(),
+            );
+        }
+        let canonical_temp_path = fs::canonicalize(&temp_path)?;
+        if canonical_temp_path.parent() != Some(cycle_root.as_path())
+            || canonical_temp_path.file_name() != temp_path.file_name()
+        {
+            return Err(
+                "Stage 9 reporter input temporary handoff is not the canonical direct cycle child"
+                    .into(),
+            );
+        }
+
+        match fs::hard_link(&temp_path, &handoff_path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.into()),
+        }
+
+        let metadata = fs::symlink_metadata(&handoff_path)?;
+        if metadata.file_type().is_symlink() || !metadata.file_type().is_file() {
+            return Err("Stage 9 reporter input must be one regular non-symlink file".into());
+        }
+        let canonical_handoff_path = fs::canonicalize(&handoff_path)?;
+        if canonical_handoff_path.parent() != Some(cycle_root.as_path())
+            || canonical_handoff_path.file_name().and_then(|value| value.to_str())
+                != Some(file_name)
+        {
+            return Err("Stage 9 reporter input is not the canonical direct cycle child".into());
+        }
+        let mut published = fs::File::open(&canonical_handoff_path)?;
+        if !verify_file_bytes(&mut published, contents, content_sha256)? {
+            return Err(
+                "Stage 9 reporter input exact readback differs from its file handoff".into()
+            );
+        }
+        fs::File::open(&cycle_root)?.sync_all()?;
+        Ok(())
+    })();
+    drop(temp_file);
+    let _ = fs::remove_file(&temp_path);
+    publish_result
+}
+}
+
+/// Verify the actual file at each publication boundary without duplicating the packet in memory.
+fn verify_file_bytes(
+    file: &mut fs::File,
+    contents: &[u8],
+    hash: Sha256Digest,
+) -> Stage9Result<bool> {
+    use sha2::{Digest, Sha256};
+    if file.metadata()?.len() != u64::try_from(contents.len())? {
+        return Ok(false);
+    }
+    let mut buffer = [0_u8; 32 * 1024];
+    let mut digest = Sha256::new();
+    for expected in contents.chunks(buffer.len()) {
+        let read = &mut buffer[..expected.len()];
+        file.read_exact(read)?;
+        if read != expected {
+            return Ok(false);
+        }
+        digest.update(read);
+    }
+    Ok(file.read(&mut buffer[..1])? == 0 && digest.finalize().as_slice() == hash.as_bytes())
 }
 
 fn validate_prepared_reporter_handoff(

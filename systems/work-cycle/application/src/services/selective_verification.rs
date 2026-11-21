@@ -773,6 +773,52 @@ fn validate_matrix(
     })
 }
 
+/// Evidence visible when this exact return was judged, or when it arrived if unjudged.
+/// The caller supplies one validated cycle snapshot, bounded by any publication cutoff.
+pub fn report_return_basis<'a>(
+    records: &'a [StoredCanonicalSource],
+    returned: &StoredCanonicalSource,
+    attempt: std::num::NonZeroU64,
+) -> Result<&'a [StoredCanonicalSource]> {
+    let position = records
+        .binary_search_by_key(&returned.order(), StoredCanonicalSource::order)
+        .map_err(|_| "Stage 8 return is absent at its canonical order")?;
+    let source = returned.source();
+    let row = &records[position];
+    require(
+        row.source().envelope_hash() == source.envelope_hash()
+            && source.stage() == CanonicalStage::Verification
+            && followup::is_return(returned),
+        "Stage 8 return differs from its canonical record",
+    )?;
+    let mut end = position + 1;
+    let mut judged = false;
+    for (offset, row) in records[end..].iter().enumerate() {
+        let Some(PersistedCycleAction::Judgment(action)) = row.action() else { continue };
+        if row.source().related_source_record_ids() != [source.record_id()] {
+            continue;
+        }
+        require(
+            !judged
+                && row.source().cycle_id() == source.cycle_id()
+                && row.source().stage() == CanonicalStage::Verification
+                && row.source().role() == CanonicalRole::Orchestra
+                && row.source().kind() == CanonicalSourceKind::OrchestraJudgment
+                && action.expected_stage() == CanonicalStage::Verification
+                && action.expected_attempt_sequence() == attempt,
+            "ambiguous or mismatched Stage 8 return judgment",
+        )?;
+        end = position + 1 + offset;
+        judged = true;
+    }
+    let basis = &records[..end];
+    require(
+        basis.iter().all(|row| row.source().cycle_id() == source.cycle_id()),
+        "verification prefix contains another cycle",
+    )?;
+    Ok(basis)
+}
+
 /// Shared by acceptance, next-operation diagnostics and replay. Historical matrices are unchanged.
 pub fn validate_return(
     injection: &CompleteDelegatedInjection,

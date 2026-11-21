@@ -1,49 +1,50 @@
 //! Exact immutable raw events; an append replay never grants another read attempt.
 use super::*;
-use ody_application::services::{raw_evidence_read_service::RawEvidenceReadService,raw_evidence_write_service::RawEvidenceWriteService};
+use ody_application::services::raw_evidence_write_service::RawEvidenceWriteService;
 use ody_domain::raw_evidence::{RawEvidenceAppend,RawEvidenceInput,RawEvidenceRecord};
-use ody_evidence_db::development_trace::{sqlite_raw_evidence_reader::SqliteRawEvidenceReader,sqlite_raw_evidence_writer::SqliteRawEvidenceWriter};
+use ody_evidence_db::development_trace::sqlite_raw_evidence_writer::SqliteRawEvidenceWriter;
 
 pub(super) struct Store {
-    write:RawEvidenceWriteService<SqliteRawEvidenceWriter>,
-    read:RawEvidenceReadService,
+    writer: SqliteRawEvidenceWriter,
 }
 impl Store {
-    pub(super) fn contains_request(&self,request:&ObservationRequest)->EntryResult<bool> {
-        Ok(self.read.show_cycle_event(&request.identity.cycle_id,&request.request_id)?.is_some())
-    }
     pub(super) fn open(root:&Path)->EntryResult<Self> {
         let path=root.join(".xavi/development_trace.sqlite3");
-        let writer=SqliteRawEvidenceWriter::open(&path)?;
-        let read=RawEvidenceReadService::new(SqliteRawEvidenceReader::open_read_only(path)?);
-        Ok(Self{write:RawEvidenceWriteService::new(writer),read})
+        Ok(Self { writer: SqliteRawEvidenceWriter::open(path)? })
     }
     pub(super) fn prepare(&self,candidate:&ObservationRequest)->EntryResult<ObservationRequest> {
         candidate.validate()?;
-        if let Some(row)=self.read.show_cycle_event(&candidate.identity.cycle_id,&candidate.request_id)? {
+        if let Some(row)=self.writer.observed_event(&candidate.identity.cycle_id,&candidate.request_id)? {
             let stored=decode_request(&row)?;
-            if stored.identity!=candidate.identity {return Err("호스트 관측 요청의 식별 정보가 충돌합니다".into());}
+            if stored.identity!=candidate.identity {return Err("호스트 관측 요청 식별 정보가 충돌합니다".into());}
             return Ok(stored);
         }
-        self.write.record(&event(candidate,"",REQUEST_KIND,serde_json::to_value(candidate)?)?)?;
+        RawEvidenceWriteService::new(&self.writer).record(&event(
+            candidate,
+            "",
+            REQUEST_KIND,
+            serde_json::to_value(candidate)?,
+        )?)?;
         // A concurrent differing snapshot is a conflict for this call. It must
         // not hide an untyped storage failure or authorize another execution.
-        let Some(row)=self.read.show_cycle_event(&candidate.identity.cycle_id,&candidate.request_id)? else {
-            return Err("호스트 관측 요청을 다시 읽을 수 없습니다".into());
+        let Some(row) =
+            self.writer.observed_event(&candidate.identity.cycle_id, &candidate.request_id)?
+        else {
+            return Err("호스트 관측 요청의 재조회 결과가 없습니다".into());
         };
         let stored=decode_request(&row)?;
         if stored.identity!=candidate.identity {return Err("다시 읽은 호스트 관측 요청의 식별 정보가 다릅니다".into());}
         Ok(stored)
     }
     pub(super) fn get(&self,request:&ObservationRequest,suffix:&str,kind:&str)->EntryResult<Option<Value>> {
-        let Some(row)=self.read.show_cycle_event(&request.identity.cycle_id,&format!("{}{suffix}",request.request_id))? else{return Ok(None)};
+        let Some(row)=self.writer.observed_event(&request.identity.cycle_id,&format!("{}{suffix}",request.request_id))? else{return Ok(None)};
         validate_row(&row,request,suffix,kind)?;
         let body:Value=serde_json::from_str(&row.body)?;
         if body["request_id"]!=request.request_id || body["schema"]!=1 {return Err("호스트 관측 사건 본문이 요청과 다릅니다".into());}
         body.get("data").cloned().map(Some).ok_or_else(||"호스트 관측 사건에 데이터가 없습니다".into())
     }
     pub(super) fn put(&self,request:&ObservationRequest,suffix:&str,kind:&str,data:Value)->EntryResult<RawEvidenceAppend> {
-        self.write.record(&event(request,suffix,kind,json!({"schema":1,"request_id":request.request_id,"data":data}))?)
+        RawEvidenceWriteService::new(&self.writer).record(&event(request,suffix,kind,json!({"schema":1,"request_id":request.request_id,"data":data}))?)
     }
 }
 fn metadata(request:&ObservationRequest)->String {

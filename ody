@@ -883,46 +883,66 @@ def update(root, *, project_doc=False, ody_doc=False, force=False):
 
 
 MODEL_GROUPS = ("astra", "sol")
+STAGE_GROUPS = {"4": "astra", "5": "sol", "6": "astra", "7": "sol", "8": "astra", "9": "sol"}
 EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max", "ultra")
 
 
+def validate_model(model, effort):
+    if not isinstance(model, str) or not model or not model.isprintable() or any(c.isspace() for c in model):
+        raise ValueError("공백이 없는 비어 있지 않은 모델 ID가 필요합니다")
+    if effort not in EFFORT_LEVELS:
+        raise ValueError("유효하지 않은 reasoning_effort")
+
+
 def validate_models(settings):
-    if not isinstance(settings, dict) or set(settings) - {"astra", "sol", "reasoning_effort"}:
-        raise ValueError("astra, sol 및 선택 사항인 reasoning_effort가 필요합니다")
-    # The original two-ID format selected high effort for both groups.
+    if not isinstance(settings, dict) or set(settings) - {"astra", "sol", "reasoning_effort", "stages"}:
+        raise ValueError("유효하지 않은 모델 설정")
     efforts = settings.setdefault("reasoning_effort", {"astra": "high", "sol": "high"})
     if not isinstance(efforts, dict) or set(efforts) != set(MODEL_GROUPS):
         raise ValueError("reasoning_effort에는 astra와 sol이 필요합니다")
     for group in MODEL_GROUPS:
-        model = settings.get(group)
-        if not isinstance(model, str) or not model or not model.isprintable() or any(c.isspace() for c in model):
-            raise ValueError(f"{group}: 모델 ID가 필요합니다")
-        if efforts[group] not in EFFORT_LEVELS:
-            raise ValueError(f"{group}: 잘못된 reasoning_effort")
+        validate_model(settings.get(group), efforts[group])
+    stages = settings.get("stages", {})
+    if not isinstance(stages, dict) or stages.keys() - STAGE_GROUPS.keys():
+        raise ValueError("단계는 4부터 9까지여야 합니다")
+    for selection in stages.values():
+        if not isinstance(selection, dict) or selection.keys() != {"model", "reasoning_effort"}:
+            raise ValueError("단계에는 model과 reasoning_effort가 필요합니다")
+        validate_model(selection["model"], selection["reasoning_effort"])
     return settings
 
 
 def read_models(path):
-    return validate_models(json.loads(path.read_bytes()))
+    def unique_keys(pairs):
+        values = {}
+        for key, value in pairs:
+            if key in values:
+                raise ValueError(f"중복된 모델 설정 키: {key!r}")
+            values[key] = value
+        return values
+
+    return validate_models(json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_keys))
 
 
 def selected_models(root, options):
-    default = plain(root, "apps/ody-bootstrap/subagent-models.json")
+    default_name = "apps/ody-bootstrap/subagent-models.json"
     local = plain(root, ".xavi/subagent-models.json")
-    if not (options.set or options.effort or options.reset):
+    if not (options.set or options.effort or options.stage or options.reset):
         try:
             return local, read_models(local)
         except FileNotFoundError:
+            default = plain(root, default_name)
             return default, read_models(default)
     local.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     # Serialize partial edits and reset. Readers see either complete file through atomic replace.
     with plain(root, ".xavi/subagent-models.lock").open("a+b") as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
         if options.reset:
+            default = plain(root, default_name)
             settings = read_models(default)
             local.unlink(missing_ok=True)
             return default, settings
-        source = local if local.exists() else default
+        source = local if local.exists() else plain(root, default_name)
         if options.set and (options.effort or not source.exists()):
             settings = {}
         else:
@@ -931,6 +951,15 @@ def selected_models(root, options):
             settings.update(zip(MODEL_GROUPS, options.set))
         if options.effort:
             settings["reasoning_effort"] = dict(zip(MODEL_GROUPS, options.effort))
+        for stage, selection in settings.get("stages", {}).items():
+            group = STAGE_GROUPS[stage]
+            if options.set:
+                selection["model"] = settings[group]
+            if options.effort:
+                selection["reasoning_effort"] = settings["reasoning_effort"][group]
+        if options.stage:
+            stage, model, effort = options.stage
+            settings.setdefault("stages", {})[stage] = {"model": model, "reasoning_effort": effort}
         validate_models(settings)
         save(local, settings)
         return local, settings
@@ -942,8 +971,12 @@ def manage_models(root, args):
                         help="이 작업공간에 두 모델 ID 저장")
     parser.add_argument("--effort", nargs=2, choices=EFFORT_LEVELS, metavar=("ASTRA_LEVEL", "SOL_LEVEL"),
                         help="그룹별 추론 수준: " + ", ".join(EFFORT_LEVELS))
+    parser.add_argument("--stage", nargs=3, metavar=("STAGE", "MODEL", "LEVEL"),
+                        help="위임 단계 하나(4–9)의 모델과 추론 수준 설정")
     parser.add_argument("--reset", action="store_true", help="번들 모델과 추론 수준 복원")
     options = parser.parse_args(args)
+    if options.stage and (options.set or options.effort or options.reset):
+        parser.error("--stage는 단독으로 사용해야 합니다")
     if options.reset and (options.set or options.effort):
         parser.error("--reset은 단독으로 사용해야 합니다")
     os.umask(0o077)
@@ -953,18 +986,12 @@ def manage_models(root, args):
         print(f"Ody models: {error}", file=sys.stderr)
         return 1
     print(f"하위 에이전트 모델과 추론 수준 ({source.relative_to(root)})")
-    print(f"  4·6·8 계획·검수·검사   {models['astra']} / {models['reasoning_effort']['astra']}")
-    print(f"  5·7·9 구현·정정·보고   {models['sol']} / {models['reasoning_effort']['sol']}")
-    print("조회 ./ody models  ·  모델 변경 ./ody models --set ASTRA_MODEL SOL_MODEL")
-    print("추론 수준 ./ody models --effort ASTRA_LEVEL SOL_LEVEL  ·  기본값 복원 ./ody models --reset")
-    print("지원 수준과 사용법 ./ody models --help  ·  업데이트 도움말 ./ody update --help")
-    skill = root / "skills/ody_skills/SKILL.md"
-    try:
-        instructions = skill.read_text(encoding="utf-8")
-    except (OSError, UnicodeError):
-        instructions = ""
-    if ".xavi/subagent-models.json" not in instructions or "reasoning_effort.astra" not in instructions:
-        print("현재 운영 스킬의 Delegation 절이 모델·추론 설정을 읽도록 갱신됐는지 확인하세요.", file=sys.stderr)
+    for stage, group in STAGE_GROUPS.items():
+        selection = models.get("stages", {}).get(stage)
+        model, effort = ((selection["model"], selection["reasoning_effort"]) if selection
+                         else (models[group], models["reasoning_effort"][group]))
+        print(f"  {stage}단계  {model} / {effort}")
+    print("사용법 ./ody models --help")
     return 0
 
 
