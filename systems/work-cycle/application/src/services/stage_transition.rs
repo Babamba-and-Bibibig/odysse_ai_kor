@@ -515,18 +515,26 @@ pub fn validate_source(
 ) -> Result<()> {
     let data = decode(source)?;
     let attempt = state.attempt().ok_or("transition source is terminal")?;
+    validate_transition_source(&data, source, action, attempt.stage(), attempt.sequence().get())
+}
+
+fn validate_transition_source(
+    data: &Transition, source: &CanonicalSourceEnvelope,
+    action: &ody_domain::canonical_evidence::PersistedJudgmentAction,
+    from: CanonicalStage, attempt: u64,
+) -> Result<()> {
     require(
-        source.stage() == attempt.stage()
+        source.stage() == from
             && source.role() == CanonicalRole::Orchestra
             && source.kind() == CanonicalSourceKind::OrchestraJudgment
             && source.cycle_id() == data.cycle
-            && data.from_stage == attempt.stage().number()
-            && data.from_attempt == attempt.sequence().get()
+            && data.from_stage == from.number()
+            && data.from_attempt == attempt
             && Some(data.next_attempt) == data.from_attempt.checked_add(1)
             && action.kind() == JudgmentKind::StageTransitionReviewed
             && action.next() == NextDecision::Enter(stage(data.request.target)?)
             && action.rationale() == data.request.reason
-            && source.related_source_record_ids() == refs(&data),
+            && source.related_source_record_ids() == refs(data),
         "transition payload, source and action differ",
     )
 }
@@ -541,7 +549,8 @@ fn validate(
     let Some(PersistedCycleAction::Judgment(action)) = record.action() else {
         return Err("transition has no judgment".into());
     };
-    validate_source(state, record.source(), action)?;
+    let attempt = state.attempt().ok_or("transition source is terminal")?;
+    validate_transition_source(&data, record.source(), action, attempt.stage(), attempt.sequence().get())?;
     require(
         data == build(rows, state, data.request.clone(), view, action.replay_transition(state).map_err(|e| e.to_string())?.next_state())?,
         "transition references, selection or inherited restrictions changed",
@@ -735,6 +744,30 @@ pub fn reviews_return(record: &StoredCanonicalSource, id: &str) -> bool {
         })
 }
 
+/// The catalog already has a replay-validated snapshot. Match the exact
+/// reviewed return, not an incidental basis/retention link to another attempt.
+pub fn reviews_verification_reentry(
+    judgment: &StoredCanonicalSource, returned: &StoredCanonicalSource,
+    canonical: &[StoredCanonicalSource],
+) -> bool {
+    let Some(PersistedCycleAction::Judgment(action)) = judgment.action() else { return false };
+    if action.kind() != JudgmentKind::StageTransitionReviewed
+        || action.expected_stage() != CanonicalStage::Verification
+        || action.next() != NextDecision::Enter(CanonicalStage::Verification)
+        || judgment.order() <= returned.order()
+        || SourceRef::of(judgment).resolve(canonical).ok() != Some(judgment) {
+        return false;
+    }
+    let Ok(data) = decode(judgment.source()) else { return false };
+    validate_transition_source(&data, judgment.source(), action, action.expected_stage(),
+        action.expected_attempt_sequence().get()).is_ok()
+        && data.head.order.checked_add(1) == Some(judgment.order().get())
+        && data.head.resolve(canonical).is_ok()
+        && data.request.current_assignment_review.as_ref().is_some_and(|review|
+            review.record_id == returned.source().record_id() && !review.reason.trim().is_empty())
+        && data.evidence.contains(&SourceRef::of(returned))
+}
+
 /// Resolves the accepted verification or explicit partial-work basis of report activation.
 pub fn report_verification_basis(rows: &[StoredCanonicalSource]) -> Result<&StoredCanonicalSource> {
     let activation = rows.iter().rev().find(|r| matches!(r.action(),
@@ -780,10 +813,65 @@ pub fn report_reentry_binding(
         "transition_review": data, "selected_verification": SourceRef::of(basis), "selected_artifacts": artifacts}))
 }
 
-/// Exact context handed to a new worker, including retained original sources and withdrawals.
-pub fn instruction_context(data: &Transition) -> Result<String> {
+fn full_instruction_context(data: &Transition) -> Result<String> {
     Ok(format!(
         "stage_transition_context={}",
         serde_json::to_string(data).map_err(|error| error.to_string())?
     ))
+}
+
+/// The validated Stage 8 work input carries the exact active definition.
+/// Preserve all transition decisions, including the full definitions of checks
+/// excluded from that input. Never project this view into the stored transition.
+pub fn instruction_context(data: &Transition) -> Result<String> {
+    let Some(revision) = data.verification_revision.as_ref().filter(|_| data.request.target == 8) else {
+        return full_instruction_context(data);
+    };
+    let request = &data.request;
+    let submitted = request.verification_revision.as_ref().ok_or("missing revision request")?;
+    let active = revision.definition.checks.iter().map(|c| (&c.id, c)).collect::<BTreeMap<_, _>>();
+    let mut inactive = Vec::new();
+    for check in &revision.required {
+        match active.get(&check.id) {
+            Some(current) => require(*current == check, "required check differs from active definition")?,
+            None => inactive.push(check),
+        }
+    }
+    require(submitted.definition == revision.definition && submitted.changes == revision.changes
+        && submitted.scope_reason == revision.scope_reason
+        && submitted.exclusions.iter().eq(revision.exclusions.iter().map(|e| &e.request)),
+        "revision request differs from the stored selection")?;
+    let view = json!({
+        "schema":"ody.stage8-transition-context.v1",
+        "cycle":data.cycle, "from_stage":data.from_stage, "from_attempt":data.from_attempt,
+        "next_attempt":data.next_attempt, "head":data.head, "actor":data.actor,
+        "approval":data.approval, "plan":data.plan, "evidence":data.evidence,
+        "inherited_restrictions":data.inherited_restrictions, "report_basis":data.report_basis,
+        "superseded_close":data.superseded_close,
+        "request":{
+            "target":request.target, "change_kind":request.change_kind, "reason":request.reason,
+            "basis":request.basis, "current_assignment_review":request.current_assignment_review,
+            "retained_artifacts":request.retained_artifacts, "affected_dependencies":request.affected_dependencies,
+            "remaining_work":request.remaining_work, "findings":request.findings,
+        },
+        "verification_revision":{
+            "number":revision.number, "parent":revision.parent, "locked_by":revision.locked_by,
+            "transition_id_field":"stage_work_input.managed.definition_revision",
+            "active_definition_field":"stage_work_input.managed.definition",
+            "required":revision.required.iter().map(|c| &c.id).collect::<Vec<_>>(),
+            "inactive_definitions":inactive, "changes":revision.changes,
+            "exclusions":revision.exclusions, "scope_reason":revision.scope_reason,
+        }
+    });
+    Ok(format!("stage_transition_context={view}"))
+}
+
+/// Historical instructions included the exact unabridged transition. Only
+/// reconstruct that large alternative when reading one of those instructions.
+pub(super) fn has_instruction_context(data: &Transition, cautions: &str) -> Result<bool> {
+    if cautions.contains(&instruction_context(data)?) {
+        return Ok(true);
+    }
+    Ok(data.request.target == 8 && data.verification_revision.is_some()
+        && cautions.contains(&full_instruction_context(data)?))
 }

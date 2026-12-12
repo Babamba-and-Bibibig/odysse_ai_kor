@@ -28,6 +28,8 @@ pub(super) struct Word {
     pub(super) value: String,
     pub(super) literal: bool,
     pub(super) quoted: bool,
+    /// An unquoted pattern can expand to more than one argv element, even in a partly quoted word.
+    pub(super) shell_glob: bool,
     pub(super) redirection: bool,
 }
 
@@ -96,7 +98,7 @@ fn classify_literal_with_path(
 ) -> ProductEffectObservation {
     let words = std::iter::once(program.to_owned())
         .chain(args.iter().cloned())
-        .map(|value| Word { value, literal: true, quoted: true, redirection: false })
+        .map(|value| Word { value, literal: true, quoted: true, shell_glob: false, redirection: false })
         .collect::<Vec<_>>();
     let mut effects = BTreeSet::new();
     let mut unknown = false;
@@ -814,12 +816,13 @@ pub(super) fn tokenize(command: &str) -> Vec<Token> {
     let mut word = String::new();
     let mut literal = true;
     let mut was_quoted = false;
+    let mut shell_glob = false;
     let mut quote = None::<char>;
-    let flush = |tokens: &mut Vec<Token>, word: &mut String, literal: &mut bool, was_quoted: &mut bool| {
+    let flush = |tokens: &mut Vec<Token>, word: &mut String, literal: &mut bool, was_quoted: &mut bool, shell_glob: &mut bool| {
         if !word.is_empty() || *was_quoted {
             tokens.push(Token::Word(Word {
                 value: std::mem::take(word), literal: *literal, quoted: *was_quoted,
-                redirection: false,
+                shell_glob: std::mem::take(shell_glob), redirection: false,
             }));
             *literal = true;
             *was_quoted = false;
@@ -872,16 +875,16 @@ pub(super) fn tokenize(command: &str) -> Vec<Token> {
                     return tokens;
                 }
             }
-            ' ' | '\t' | '\r' => flush(&mut tokens, &mut word, &mut literal, &mut was_quoted),
+            ' ' | '\t' | '\r' => flush(&mut tokens, &mut word, &mut literal, &mut was_quoted, &mut shell_glob),
             '&' if chars.peek() == Some(&'>') => {
-                flush(&mut tokens, &mut word, &mut literal, &mut was_quoted);
+                flush(&mut tokens, &mut word, &mut literal, &mut was_quoted, &mut shell_glob);
                 chars.next();
                 let mut value = "&>".to_owned();
                 if chars.peek() == Some(&'>') { value.push(chars.next().unwrap()); }
-                tokens.push(Token::Word(Word { value, literal: true, quoted: false, redirection: true }));
+                tokens.push(Token::Word(Word { value, literal: true, quoted: false, shell_glob: false, redirection: true }));
             }
             '\n' | ';' | '|' | '&' => {
-                flush(&mut tokens, &mut word, &mut literal, &mut was_quoted);
+                flush(&mut tokens, &mut word, &mut literal, &mut was_quoted, &mut shell_glob);
                 let separator = if matches!(character, '|' | '&') && chars.peek() == Some(&character) {
                     chars.next();
                     if character == '&' { '&' } else { '!' }
@@ -889,7 +892,7 @@ pub(super) fn tokenize(command: &str) -> Vec<Token> {
                 tokens.push(Token::Separator(separator));
             }
             '<' if chars.peek() == Some(&'<') => {
-                flush(&mut tokens, &mut word, &mut literal, &mut was_quoted);
+                flush(&mut tokens, &mut word, &mut literal, &mut was_quoted, &mut shell_glob);
                 tokens.push(Token::Unknown);
                 return tokens;
             }
@@ -897,28 +900,32 @@ pub(super) fn tokenize(command: &str) -> Vec<Token> {
                 let mut value = if !was_quoted && !word.is_empty() && word.bytes().all(|b| b.is_ascii_digit()) {
                     std::mem::take(&mut word)
                 } else {
-                    flush(&mut tokens, &mut word, &mut literal, &mut was_quoted);
+                    flush(&mut tokens, &mut word, &mut literal, &mut was_quoted, &mut shell_glob);
                     String::new()
                 };
                 value.push(character);
                 if chars.peek().is_some_and(|next| *next == '>' || *next == '&') {
                     value.push(chars.next().unwrap());
                 }
-                tokens.push(Token::Word(Word { value, literal: true, quoted: false, redirection: true }));
+                tokens.push(Token::Word(Word { value, literal: true, quoted: false, shell_glob: false, redirection: true }));
             }
             '$' | '`' => {
                 literal = false;
                 word.push(character);
             }
             '(' | ')' | '{' | '}' => {
-                flush(&mut tokens, &mut word, &mut literal, &mut was_quoted);
+                flush(&mut tokens, &mut word, &mut literal, &mut was_quoted, &mut shell_glob);
                 tokens.push(Token::Unknown);
                 return tokens;
+            }
+            '*' | '?' | '[' => {
+                shell_glob = true;
+                word.push(character);
             }
             _ => word.push(character),
         }
     }
-    flush(&mut tokens, &mut word, &mut literal, &mut was_quoted);
+    flush(&mut tokens, &mut word, &mut literal, &mut was_quoted, &mut shell_glob);
     if quote.is_some() {
         tokens.push(Token::Unknown);
     }

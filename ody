@@ -237,14 +237,20 @@ def layout_states(root, names):
     return states
 
 
-def file_plan(root, before, after, *, mutable=(), missing=False, adopt=False):
+def file_plan(root, before, after, *, mutable=(), missing=False, adopt=False,
+              current=None, directory_mode=0o755):
     """Plan file/directory transitions; undeclared children never become owned."""
     for files in (before, after):
         if any(str(parent) in files for name in files for parent in PurePosixPath(name).parents):
             raise ValueError('파일과 부모 디렉터리가 충돌합니다.')
-    current = layout_states(root, before.keys() | after.keys())
     old_dirs = {str(p) for name in before for p in PurePosixPath(name).parents if str(p) != '.'}
     new_dirs = {str(p) for name in after for p in PurePosixPath(name).parents if str(p) != '.'}
+    if current is None:
+        current = layout_states(root, before.keys() | after.keys())
+    else:
+        # Inspection also covers new, deferred documents for collision checks.
+        # Do not transfer ownership of these paths to the selected plan.
+        current = {name: current[name] for name in before.keys() | after.keys() | old_dirs | new_dirs}
     for name, expected in before.items():
         actual = current[name]
         if (actual or {}).get('directory') or (actual != expected and name not in mutable
@@ -264,7 +270,7 @@ def file_plan(root, before, after, *, mutable=(), missing=False, adopt=False):
         if name in after:
             desired = after[name]
         elif name in new_dirs:
-            desired = actual if (actual or {}).get('directory') else {'directory': True, 'mode': 0o755}
+            desired = actual if (actual or {}).get('directory') else {'directory': True, 'mode': directory_mode}
         elif name in before:
             desired = None
         else:
@@ -599,7 +605,69 @@ def owned_sources(files):
     return {name for name in files if not name.startswith("project/") and not is_document(name)}
 
 
-def check_working(root, old, new, project_doc, ody_doc, *, force=False):
+def checkout_modes(expected, actual, *, force=False):
+    """Infer the clone's permission classes from the existing file snapshots."""
+    def modes(regular):
+        return {0o644: regular, 0o755: regular | ((regular & 0o444) >> 2)}
+
+    def observed(name):
+        entry = expected.get(name)
+        current = actual.get(name)
+        if not entry or not current or current.get("sha256") != entry["sha256"]:
+            return None
+        regular = current["mode"] & ~0o111
+        # No special bits, world writes, write-only groups, or altered executable bits.
+        if ((regular & 0o600) != 0o600 or regular & ~0o664 or (regular & 0o060) == 0o020
+                or current["mode"] != modes(regular)[entry["mode"]]):
+            return None
+        return regular
+
+    references = (observed(MANIFEST), observed("ody"))
+    pair = references[0] if references[0] == references[1] else None
+    if not force:
+        # Every selected source must still match below, including both references.
+        return modes(pair or 0o644)
+
+    # Force may repair either reference. Never infer a broader default just
+    # because a reference is absent, edited, or disagrees with its partner.
+    sources = owned_sources(expected)
+    others = sources - {MANIFEST, "ody"}
+    evidence = [value for name in others if (value := observed(name)) is not None]
+
+    def shared_read_modes():
+        # Disagreement about group write need not revoke agreed read access.
+        regular = 0o644 if len(evidence) >= 2 else 0o600
+        for value in (*references, *evidence):
+            if value is not None:
+                regular &= value
+        return modes(regular)
+
+    if len(set(evidence)) == 1 and (len(evidence) >= 2 or evidence[0] in references):
+        regular = evidence[0]
+    elif pair and (not others or pair in evidence) and sum(value != pair for value in evidence) <= 1:
+        regular = pair
+    else:
+        return shared_read_modes()
+    proposed = modes(regular)
+    if not regular & 0o020:
+        return proposed
+    # Keep existing group permissions. Restore them to one damaged file only
+    # when all other sources and their independent parent directories agree.
+    mismatches = {name for name in sources
+                  if (actual[name] or {}).get("mode") != proposed[expected[name]["mode"]]}
+    if not mismatches:
+        return proposed
+    matching = references.count(regular) + evidence.count(regular)
+    if len(mismatches) == 1 and matching == len(sources) - 1 and matching >= 3:
+        parents = {str(parent) for name in sources for parent in PurePosixPath(name).parents
+                   if str(parent) != "."}
+        if parents and all(actual.get(name) == {"directory": True, "mode": proposed[0o755]}
+                           for name in parents):
+            return proposed
+    return shared_read_modes()
+
+
+def check_working(root, old, new, project_doc, ody_doc, *, force=False, include_mode=False):
     changed = staged_names(root)
     if not force and any(not name.startswith("project/") and not is_document(name) for name in changed):
         raise ValueError("staged Ody 소스 변경을 먼저 보존하거나 정리하세요.")
@@ -608,12 +676,6 @@ def check_working(root, old, new, project_doc, ody_doc, *, force=False):
     for name in preserved:
         if name in new_parents or any(str(parent) in new for parent in PurePosixPath(name).parents):
             raise ValueError('새 소스 경로와 보존할 staged 자료의 경로가 충돌합니다: ' + name)
-    for name, (mode, data) in old.items():
-        if name.startswith("project/") or is_document(name):
-            continue
-        actual = snapshot(root, name)  # --force still rejects links and non-regular paths.
-        if not force and actual != {"sha256": sha(data), "mode": mode}:
-            raise ValueError("로컬 Ody 소스가 변경되어 중단했습니다: " + name)
     inspected = {name for name in old.keys() | new.keys() if wanted(name, project_doc, ody_doc)} | (new.keys() - old.keys())
     actual = layout_states(root, inspected)
     for name in new.keys() - old.keys():
@@ -624,17 +686,27 @@ def check_working(root, old, new, project_doc, ody_doc, *, force=False):
             raise ValueError("새 소스 경로에 사용자 파일이 있습니다: " + name)
     selected_old = {name: {'sha256': sha(data), 'mode': mode} for name, (mode, data) in old.items()
                     if wanted(name, project_doc, ody_doc)}
-    selected_new = {name: {'sha256': sha(data), 'mode': mode} for name, (mode, data) in new.items()
+    modes = checkout_modes(selected_old, actual, force=force)
+    for name, expected in selected_old.items():
+        expected["mode"] = modes[expected["mode"]]
+        if name.startswith("project/") or is_document(name):
+            continue
+        if (actual[name] or {}).get("directory"):
+            raise ValueError("링크 또는 일반 파일/디렉터리가 아닌 경로: " + name)
+        if not force and actual[name] != expected:
+            raise ValueError("로컬 Ody 소스가 변경되어 중단했습니다: " + name)
+    selected_new = {name: {'sha256': sha(data), 'mode': modes[mode]} for name, (mode, data) in new.items()
                     if wanted(name, project_doc, ody_doc)}
     mutable = {name for name in selected_old if force or is_document(name) or name.startswith('project/')}
-    plan = file_plan(root, selected_old, selected_new, mutable=mutable)
+    plan = file_plan(root, selected_old, selected_new, mutable=mutable,
+                     current=actual, directory_mode=modes[0o755])
     changes = {}
     for name in selected_old.keys() | selected_new.keys():
         states = {key: (None if (value or {}).get('directory') else value)
                   for key, value in plan[name].items()}
         if states['before'] != states['after']:
             changes[name] = states
-    return changes
+    return (changes, modes[0o755]) if include_mode else changes
 
 
 def next_index(root, work, revision, *, replace=(), expected_index=None, reject_staged_sources=False):
@@ -778,9 +850,10 @@ def recover(root, transaction):
 
 @reporting('백업·소스 적용·설치 갱신')
 def apply_update(root, work, old_head, new_head, files, changes, candidate, *, force=False, replace=(),
-                 expected_index=None):
+                 expected_index=None, directory_mode=0o755):
     layout = file_plan(root, {name: states['before'] for name, states in changes.items() if states['before']},
-                       {name: states['after'] for name, states in changes.items() if states['after']})
+                       {name: states['after'] for name, states in changes.items() if states['after']},
+                       directory_mode=directory_mode)
     replaced, patch_hash = next_index(root, work, new_head, replace=replace, expected_index=expected_index,
                                      reject_staged_sources=not force)
     directories = set()
@@ -855,7 +928,8 @@ def update(root, *, project_doc=False, ody_doc=False, force=False):
         new_head = git(root, "rev-parse", "refs/remotes/origin/main").decode().strip()
         git(root, "merge-base", "--is-ancestor", old_head, new_head)
         _, files = public_tree(root, new_head, manifest["language"])
-        changes = check_working(root, old, files, project_doc, ody_doc, force=force)
+        changes, directory_mode = check_working(root, old, files, project_doc, ody_doc,
+                                                force=force, include_mode=True)
         replace = owned_sources(old) if force else set()
         if not changes and new_head == old_head and not (force and staged_names(root).intersection(replace)):
             print("이미 최신 상태입니다. 선택하지 않은 문서와 프로젝트는 보존했습니다.")
@@ -868,14 +942,15 @@ def update(root, *, project_doc=False, ody_doc=False, force=False):
         candidate = build_candidate(root, work, files, status, old,
                                     rebuild=status is not None and force and bool(set(changes) & (compilation_paths(old) | compilation_paths(files))))
         # Recheck after a potentially long build; no live project is used as build input.
-        if check_working(root, old, files, project_doc, ody_doc, force=force) != changes:
+        if check_working(root, old, files, project_doc, ody_doc,
+                         force=force, include_mode=True) != (changes, directory_mode):
             raise ValueError("빌드 중 로컬 파일이 변경되어 중단했습니다.")
         if force and snapshot(root, ".git/index") != index_before_build:
             raise ValueError("빌드 중 Git index가 변경되어 중단했습니다.")
         if installation(root) != status:
             raise ValueError("준비 중 Ody 설치가 변경되어 중단했습니다.")
         apply_update(root, work, old_head, new_head, files, changes, candidate, force=force, replace=replace,
-                     expected_index=index_before_build)
+                     expected_index=index_before_build, directory_mode=directory_mode)
         print("Ody 업데이트 완료: " + new_head[:12])
         print("변경 전 파일 백업: " + str(work.relative_to(root)) + "/before")
         if status is None:
@@ -995,12 +1070,40 @@ def manage_models(root, args):
     return 0
 
 
+def manage_memory(root, args):
+    parser = argparse.ArgumentParser(prog="./ody memory", description="이 설치의 Ody 단기기억")
+    parser.add_argument("setting", choices=("status", "on", "off"), default="status", nargs="?")
+    setting = parser.parse_args(args).setting
+    os.umask(0o077)
+    try:
+        directory = ".xavi/short-term-memory"
+        flag = plain(root, directory + "/disabled")
+        if setting != "status":
+            flag.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            # Share the store's lock. A toggle never rewrites its index, entries or checkpoints.
+            with plain(root, directory + "/write.lock").open("a+b") as lock:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+                flag = plain(root, directory + "/disabled")
+                if setting == "off" and not flag.exists():
+                    atomic(flag, b"")
+                elif setting == "on" and flag.exists():
+                    flag.unlink()
+                    sync_directory(flag.parent)
+        print("Ody 메모리", "off" if flag.exists() else "on")
+    except (OSError, ValueError) as error:
+        print("Ody 메모리", error, file=sys.stderr)
+        return 1
+    return 0
+
+
 def main():
     root = Path(__file__).resolve().parent
+    if sys.argv[1:2] == ["memory"]:
+        return manage_memory(root, sys.argv[2:])
     if sys.argv[1:2] == ["models"]:
         return manage_models(root, sys.argv[2:])
-    parser = argparse.ArgumentParser(description="Ody · ./ody update · ./ody models --help",
-                                     usage="%(prog)s update [options] | %(prog)s models [--help]")
+    parser = argparse.ArgumentParser(description="Ody · ./ody update · ./ody models --help · ./ody memory --help",
+                                     usage="%(prog)s update [options] | %(prog)s models [--help] | %(prog)s memory [status|on|off]")
     parser.add_argument("command", choices=("update",))
     parser.add_argument("-project_doc", action="store_true", help="프로젝트 기본9문서도 백업 후 베어본으로 갱신")
     parser.add_argument("-ody_doc", action="store_true", help="배포 소유 Ody 기본 문서도 백업 후 베어본으로 갱신")

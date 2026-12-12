@@ -84,6 +84,13 @@ impl NextOperationService {
             | ody_domain::canonical_cycle::CanonicalStage::Correction)) {
             contract.verification_view = super::selective_verification::current_view(snapshot.records())
                 .map_err(NextOperationServiceError::Unavailable)?;
+            if contract.current_stage() == Some(ody_domain::canonical_cycle::CanonicalStage::Verification)
+                && contract.operation() == Some(NextOperation::ReserveDelegatedDispatch)
+            {
+                let revision = super::selective_verification::managed::revision::latest_request_binding(snapshot.records())
+                    .map_err(NextOperationServiceError::Unavailable)?;
+                contract.describe_verification_request(revision);
+            }
         }
         Ok(contract)
     }

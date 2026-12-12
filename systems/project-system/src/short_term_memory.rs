@@ -31,8 +31,23 @@ impl MemoryStore {
         Ok(Self { root: fs::canonicalize(root)?, scope: scope.to_owned() })
     }
 
+    /// The absence of the installation-local opt-out marker preserves the default.
+    /// Only prompt, compaction and explicit memory operations need this check.
+    pub fn enabled(root: &Path) -> Result<bool> {
+        let marker = Self::storage_path(root, None, false)?.join("disabled");
+        match fs::symlink_metadata(marker) {
+            Ok(meta) if meta.is_file() => Ok(false),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
+            _ => Err("invalid Ody memory setting".into()),
+        }
+    }
+
     fn directory(&self, child: Option<&str>, create: bool) -> Result<PathBuf> {
-        let mut path = self.root.clone();
+        Self::storage_path(&self.root, child, create)
+    }
+
+    fn storage_path(root: &Path, child: Option<&str>, create: bool) -> Result<PathBuf> {
+        let mut path = root.to_path_buf();
         for part in [Some(".xavi"), Some("short-term-memory"), child].into_iter().flatten() {
             path.push(part);
             if create && let Err(error) = fs::create_dir(&path) {
@@ -55,6 +70,10 @@ impl MemoryStore {
         let file =
             OpenOptions::new().create(true).truncate(false).read(true).write(true).open(path)?;
         file.lock_exclusive()?;
+        // Serialize opt-out with saves and compaction, including restore acknowledgments.
+        if !Self::enabled(&self.root)? {
+            return Err("Ody memory is off. Run ./ody memory on to enable it.".into());
+        }
         Ok(file)
     }
 

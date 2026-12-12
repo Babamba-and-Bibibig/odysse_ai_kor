@@ -87,6 +87,12 @@ pub fn verification_evidence_files(
     let Ok(input) = serde_json::from_str::<serde_json::Value>(work_input) else {
         return Ok(Vec::new());
     };
+    evidence_from_input(&input, cycle_id, attempt_sequence)
+}
+
+fn evidence_from_input(
+    input: &serde_json::Value, cycle_id: &str, attempt_sequence: u64,
+) -> Result<Vec<String>, &'static str> {
     let Some(declared) = input.get("verification_evidence_files") else {
         return Ok(Vec::new());
     };
@@ -125,7 +131,7 @@ pub const VERIFICATION_RUNTIME_PATH_CONTRACT: &str =
      Only paths under .xavi/validation/<cycle-id>/stage8-attempt<sequence>/tmp or runtime \
      grant current-attempt Ody runtime access; runtime is not a supported key. Other environment \
      values and product output paths retain their existing checks. Legacy/free-form work input remains valid \
-     only before the cycle selects managed v2.";
+     only before the cycle selects managed verification.";
 
 /// Ody-owned runtime directories of this exact verification attempt. Other supplied
 /// environment values retain their existing project/host checks and grant no Ody access.
@@ -136,9 +142,28 @@ pub fn verification_runtime_directories(
     cycle_id: &str,
     attempt_sequence: u64,
 ) -> Vec<String> {
-    let prefix = format!(".xavi/validation/{cycle_id}/stage8-attempt{attempt_sequence}/");
     let input = serde_json::from_str::<serde_json::Value>(work_input).ok();
-    let runtime = input.as_ref().and_then(|input| input.get("runtime_paths"));
+    runtime_from_input(input.as_ref(), bootstrap_root, cycle_id, attempt_sequence)
+}
+
+/// Prepare and run use the same path declarations from one decode of the managed work.
+pub fn verification_command_paths(
+    work_input: &str, bootstrap_root: &str, cycle_id: &str, attempt_sequence: u64,
+) -> Result<(Vec<String>, Vec<String>), &'static str> {
+    let input: serde_json::Value = serde_json::from_str(work_input)
+        .map_err(|_| "managed verification input is invalid")?;
+    Ok((
+        evidence_from_input(&input, cycle_id, attempt_sequence)?,
+        runtime_from_input(Some(&input), bootstrap_root, cycle_id, attempt_sequence),
+    ))
+}
+
+fn runtime_from_input(
+    input: Option<&serde_json::Value>, bootstrap_root: &str, cycle_id: &str, attempt_sequence: u64,
+) -> Vec<String> {
+    use super::selective_verification::managed;
+    let prefix = format!(".xavi/validation/{cycle_id}/stage8-attempt{attempt_sequence}/");
+    let runtime = input.and_then(|input| input.get("runtime_paths"));
     let temporary = runtime.and_then(|paths| paths.get("TMPDIR")).and_then(serde_json::Value::as_str);
     let mut directories = temporary.map_or_else(|| vec![format!("{prefix}tmp")], |path| vec![path.to_owned()]);
     if let Some(runtime) = runtime {
@@ -150,12 +175,12 @@ pub fn verification_runtime_directories(
                 .filter_map(serde_json::Value::as_str).map(str::to_owned));
         }
     }
-    if let Some(input) = input.as_ref().filter(|input| matches!(input.get("schema").and_then(serde_json::Value::as_str),
-        Some(super::selective_verification::managed::PLAN_SCHEMA | super::selective_verification::managed::REQUEST_SCHEMA)))
+    if let Some(input) = input.filter(|input| matches!(input.get("schema").and_then(serde_json::Value::as_str),
+        Some(managed::PLAN_SCHEMA | managed::REQUEST_SCHEMA | managed::REVISION_PLAN_SCHEMA | managed::REVISION_REQUEST_SCHEMA)))
         && let Some(definition) = input.get("managed").and_then(|m| m.get("definition"))
-        && let Ok(definition) = serde_json::from_value::<super::selective_verification::managed::Definition>(definition.clone())
-        && super::selective_verification::managed::validate_definition(&definition).is_ok() {
-        directories.extend(super::selective_verification::managed::bound_runtime_directories(
+        && let Ok(definition) = <managed::Definition as serde::Deserialize>::deserialize(definition)
+        && managed::validate_definition(&definition).is_ok() {
+        directories.extend(managed::bound_runtime_directories(
             &definition, cycle_id, attempt_sequence));
     }
     let root_prefix = format!("{bootstrap_root}/");

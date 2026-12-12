@@ -242,7 +242,9 @@ git status --short --branch
 
 사용 중인 배포판 루트에서 `./ody update`를 실행하면 프로그램을 갱신하고 기존 문서와 `project/`를 보존합니다. 새 README 등 Ody 문서도 받으려면 `./ody update -ody_doc`을 실행하세요. 이 옵션은 루트 지침과 번들 스킬 문서도 함께 교체합니다. 변경 전 파일은 `.xavi/updates/<id>/before/`에 백업됩니다.
 
-구버전 업데이트 도구가 새 옵션을 인식하지 못하면 다음 명령으로 공식 도구를 한 번 실행할 수 있습니다. 먼저 `git remote get-url origin`이 현재 언어판의 공식 원격(한국어판은 `Babamba-and-Bibibig/odysse_ai_kor`, 영어판은 `Babamba-and-Bibibig/odysse_ai_eng`)인지 확인하세요. 기존 SSH/HTTPS 주소와 인증 방식을 유지합니다.
+복제할 때 `umask 077`을 사용하면 일반 파일은 0600, 실행파일은 0700이 될 수 있습니다. 업데이트 도구는 소스 전체에 일관되게 적용된 복제 권한을 유지합니다. 한 파일의 권한이나 실행 속성만 달라졌거나 내용이 바뀌었다면 변경 내역부터 확인하세요.
+
+구버전이 이런 복제 권한을 로컬 수정으로 판단하거나 새 옵션을 인식하지 못하면, 수정판이 게시된 뒤 다음 명령으로 공식 도구를 한 번 실행할 수 있습니다. 먼저 `git remote get-url origin`이 현재 언어판의 공식 원격(한국어판은 `Babamba-and-Bibibig/odysse_ai_kor`, 영어판은 `Babamba-and-Bibibig/odysse_ai_eng`)인지 확인하세요. 기존 SSH/HTTPS 주소와 인증 방식을 유지합니다. 문서까지 초기화하려는 경우에만 마지막 실행 명령에 `-ody_doc`을 붙이세요.
 
 ```sh
 (
@@ -251,7 +253,7 @@ git status --short --branch
   ody_updater=$(mktemp ./.ody-update.XXXXXX)
   trap 'rm -f -- "$ody_updater"' EXIT
   git show FETCH_HEAD:ody > "$ody_updater"
-  python3 "$ody_updater" update -ody_doc
+  python3 "$ody_updater" update
 )
 ```
 

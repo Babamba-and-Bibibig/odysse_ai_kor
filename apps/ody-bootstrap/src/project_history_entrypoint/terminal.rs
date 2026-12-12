@@ -540,7 +540,7 @@ fn read_final_close(
     let (final_text, basis) = if early {
         use ody_application::services::stage3_early_termination as early;
         early::validate_record(stored, &records[..records.len() - 1])?;
-        (early::briefing(&records, stored, "연결 정리와 전달 여부는 별도 영수증으로 확인합니다.")?,
+        (early::history_binding_text(&records, stored, "연결 정리와 전달 여부는 별도 영수증으로 확인합니다.")?,
             FinalCloseBasis::PlanChangeTerminated { reason: early::decode(source)?.request.reason })
     } else if failure_terminated {
         let failed = CloseLifecycleService::new(

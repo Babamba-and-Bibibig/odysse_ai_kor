@@ -93,6 +93,17 @@ fn find<'a>(rows: &'a [StoredCanonicalSource], id: &str) -> Result<&'a StoredCan
 
 /// Reads the latest revision under the selected approval without replaying prior prefixes.
 pub fn latest_revision(rows: &[StoredCanonicalSource]) -> Result<Option<(Reference, Revision)>> {
+    latest_projection(rows, Clone::clone)
+}
+
+/// The next request needs only a transition identity and the fixed definition version.
+pub(crate) fn latest_request_binding(rows: &[StoredCanonicalSource]) -> Result<Option<(Reference, u32)>> {
+    latest_projection(rows, |revision| revision.definition.version)
+}
+
+fn latest_projection<T>(
+    rows: &[StoredCanonicalSource], select: impl FnOnce(&Revision) -> T,
+) -> Result<Option<(Reference, T)>> {
     let context = ValidationContext::new(rows);
     let approval = latest(rows, CanonicalSourceKind::UserApproval)?;
     for row in rows.iter().rev().filter(|r| stage_transition::is_record(r)) {
@@ -103,7 +114,7 @@ pub fn latest_revision(rows: &[StoredCanonicalSource]) -> Result<Option<(Referen
         if let Some(revision) = &transition.verification_revision {
             return Ok(Some((
                 Reference { number: revision.number, source: ExactRef::of(row) },
-                revision.clone(),
+                select(revision),
             )));
         }
     }

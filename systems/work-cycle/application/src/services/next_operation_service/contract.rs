@@ -469,6 +469,37 @@ pub struct NextOperationContract {
 }
 
 impl NextOperationContract {
+    // A preceding assignment can still be the most recent returned result
+    // after a transition has already selected a different request.
+    pub(super) fn describe_verification_request(
+        &mut self,
+        revision: Option<(crate::services::selective_verification::managed::revision::Reference, u32)>,
+    ) {
+        use crate::services::selective_verification::managed;
+        let Some(input) = self.inputs.iter_mut().find(|input| input.name == "stage_work_input") else {
+            return;
+        };
+        let (description, next) = match revision {
+            Some((reference, version)) => {
+                let id = &reference.source.record_id;
+                let schema = managed::REVISION_REQUEST_SCHEMA;
+                (format!("Submit a fresh {schema} with definition_revision={} (transition order {}, revision {}). Use its exact stored definition.version {version} and contents.",
+                    serde_json::json!(id), reference.source.order, reference.number),
+                    serde_json::json!({"schema":schema, "definition_revision":id,
+                        "reference":reference, "definition_version":version}))
+            }
+            None => {
+                let schema = managed::REQUEST_SCHEMA;
+                (format!("For managed verification submit a fresh {schema} without definition_revision."),
+                    serde_json::json!({"schema":schema}))
+            }
+        };
+        input.constraints.insert(0, description);
+        if let Some(view) = self.verification_view.as_mut() {
+            view["next_request"] = next;
+        }
+    }
+
     /// No runnable effect exists until the already requested external event arrives.
     /// Ending a host response here does not terminate or release the work cycle.
     #[must_use]

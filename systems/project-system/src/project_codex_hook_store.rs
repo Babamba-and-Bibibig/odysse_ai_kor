@@ -510,6 +510,18 @@ fn artifact_at(path: &Path, expected_sha256: &str) -> ProjectCodexHooksResult<Ar
     Ok(ArtifactRelation::Exact)
 }
 
+/// Check just the requested retained payload, without scanning the installation history.
+pub(crate) fn matches_versioned_payload(root: &Path, candidate: &Path) -> ProjectCodexHooksResult<bool> {
+    let Some(hash) = candidate.file_name().and_then(|name| name.to_str())
+        .and_then(|name| name.strip_prefix(PAYLOAD_FILE_PREFIX)).filter(|hash| is_lower_hex(hash))
+    else { return Ok(false) };
+    let expected = root.join(executable_relative_path(hash));
+    if candidate.as_os_str() != expected.as_os_str() {
+        return Ok(false);
+    }
+    Ok(artifact_at(candidate, hash)? == ArtifactRelation::Exact)
+}
+
 pub(crate) fn verified_owned_executable_paths(
     root: &Path,
     receipt: &InstallationReceipt,

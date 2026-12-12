@@ -155,7 +155,7 @@ impl ActivityTrace {
             }
         }
         let stage = super::super::stage_notice::state_label(snapshot.state());
-        let context = format!("첫 막힘 보고: 현재 {stage}. 원래 거절 사유와 마지막 실제 결과를 바탕으로 현재 작업·막힘·입력이 필요한 주체와 전달 경로·다음 행동을 지금 사용자에게 짧게 설명하세요. 원인 확정이나 주기 보고를 기다리지 마세요. 이 안내는 사용자에게 실제 보고했다는 증거가 아닙니다. 제공된 교정값으로 바로 교정하거나 원래 결과를 기다리고, 정상 FAIL/UNRUN은 보고로 연결하세요. 현재 권한에서 해결 불가능한 실제 Ody 장애만 기존 failure-review와 실제 Stop으로 연결합니다. 같은 사실의 재조회·새 검사·재위임은 해결이 아닙니다.");
+        let context = format!("첫 막힘 보고: 현재 {stage}. 원래 거절 사유와 마지막 실제 결과를 바탕으로 현재 작업·막힘·입력이 필요한 주체와 전달 경로·다음 행동을 지금 사용자에게 짧게 설명하세요. 원인 확정이나 주기 보고를 기다리지 마세요. 이 안내는 사용자에게 실제 보고했다는 증거가 아닙니다. 제공된 교정값으로 바로 교정하거나 원래 결과를 기다리고, 정상 FAIL/UNRUN은 보고로 연결하세요. Ody 장애로 진행할 수 없다면 현재 root가 제공된 failure-review 조회 인수를 사용하세요. 유효한 종료 판단을 제출하면 즉시 실행을 중단하고 결과를 알리세요. 같은 사실을 확인하는 조회·검사·위임은 반복하지 마세요.");
         Ok(Some(ProgressReport { accompanying: Vec::new(), stage_notice: None, _guard: guard, path: self.path.clone(),
             receipt: RawEvidenceInput { event_id, cycle_id:self.cycle.clone(),
                 user_turn_id:input.runtime_turn_id().map(str::to_owned), kind:kind.into(),
@@ -267,7 +267,8 @@ impl ActivityTrace {
         let transition = labels.join(" → ");
         let mut decisions = snapshot.report_decisions_after(delivered_order);
         let count = decisions.len();
-        let decision = decisions.next_back().and_then(|row| {
+        let recent = decisions.next_back();
+        let decision = recent.and_then(|row| {
             use ody_domain::canonical_evidence::{PersistedCycleAction, PersistedControlKind};
             let reason = match row.action()? {
                 PersistedCycleAction::Judgment(action) => action.rationale(),
@@ -292,7 +293,8 @@ impl ActivityTrace {
         let heading = if labels.len() > 1 { "단계 종료 → 시작" }
             else if decision.is_some() { "단계 중 판단" } else { "단계 시작" };
         let fact = decision.unwrap_or_else(|| "정식 작업 기록에서 단계 진입을 확인했습니다.".into());
-        let notice = format!("{heading} · {transition}\n{fact}\n다음 행동: {}", stage_action(stage));
+        let action = stage_action(snapshot.state(), recent);
+        let notice = format!("{heading} · {transition}\n{fact}\n다음 행동: {action}");
         let context = format!("단계 전환 보고: {notice}");
         Ok(Some(ProgressReport {
             stage_notice: Some(notice),
@@ -464,15 +466,34 @@ fn meaningful_head(records: &[StoredCanonicalSource]) -> Value {
         || row.before_state() != row.after_state()).map(|row| row.source().envelope_hash().to_string()))
 }
 
-fn stage_action(stage: CanonicalStage) -> &'static str {
+fn stage_action(state: CycleState, recent: Option<&StoredCanonicalSource>) -> &'static str {
+    use ody_domain::canonical_evidence::PersistedCycleAction;
+    // The same displayed stage can cover both sides of a user boundary.
+    // A free-form rationale cannot authorize or predict a file change.
+    let stage = match state.view() {
+        CycleStateView::Waiting { reason: WaitReason::UserApproval, .. } =>
+            return "사용자의 계획 승인 또는 정정을 기다립니다.",
+        CycleStateView::Waiting { .. } => return "확인 질문에 대한 사용자 답변을 기다립니다.",
+        CycleStateView::Blocked(_) => return "차단 사유와 재개 조건을 확인합니다.",
+        CycleStateView::InterruptHandoffPending(_) => return "중단 시점의 작업과 남은 조건을 인계합니다.",
+        CycleStateView::ReportCloseOperations(_) => return "채택된 보고서를 바탕으로 마감 작업을 진행합니다.",
+        CycleStateView::Active(attempt) => attempt.stage(),
+        _ => return "현재 작업 상태를 확인합니다.",
+    };
     match stage {
         CanonicalStage::UserRequest => "요청의 목적과 범위를 확인합니다.",
         CanonicalStage::OrchestraPlan => "작업 순서와 완료 기준을 정합니다.",
-        CanonicalStage::UserApproval => "사용자의 계획 승인 또는 정정을 기다립니다.",
+        CanonicalStage::UserApproval => match recent.filter(|row| matches!(row.action(),
+            Some(PersistedCycleAction::WaitResume(action)) if action.reason() == WaitReason::UserApproval
+        )).map(|row| row.source().kind()) {
+            Some(CanonicalSourceKind::UserApproval) => "접수한 승인 범위를 확인하고 판단을 기록합니다.",
+            Some(CanonicalSourceKind::UserBoundary) => "요청한 계획 변경을 확인하고 정정 사유와 함께 이번 싸이클을 종료합니다.",
+            _ => "사용자의 결정에 따른 처리 절차를 확인합니다.",
+        },
         CanonicalStage::ImplementationPlanning => "승인된 범위에서 구현 방법을 구체화합니다.",
-        CanonicalStage::Implementation => "계획에 따라 코드를 수정합니다.",
+        CanonicalStage::Implementation => "승인된 계획을 수행합니다. 무수정 계획이면 파일을 바꾸지 않고 근거를 기록합니다.",
         CanonicalStage::Review => "변경 내용과 남은 문제를 검토합니다.",
-        CanonicalStage::Correction => "검수 지적을 확인하고 필요한 부분을 수정합니다.",
+        CanonicalStage::Correction => "승인된 지적만 반영합니다. 수정 대상이 없으면 변경 없이 근거를 기록합니다.",
         CanonicalStage::Verification => "승인된 검사를 수행하고 결과를 확인합니다.",
         CanonicalStage::ReportClose => "실제 결과와 남은 조건을 보고서에 정리합니다.",
         CanonicalStage::FinalReport => "최종 결과를 전달하고 종료합니다.",

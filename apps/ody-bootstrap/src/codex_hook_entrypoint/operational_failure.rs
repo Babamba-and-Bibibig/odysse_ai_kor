@@ -2,6 +2,28 @@
 use super::*;
 use ody_application::services::operational_failure_service as failure;
 
+/// Only refine a current root's work-remaining notice. This cannot terminate
+/// control, grant execution, or replace a wait or an unknown-effect boundary.
+pub(super) fn rejection_notice(
+    root: &RootContext<'_>,
+    snapshot: &ody_application::services::canonical_evidence_service::CanonicalCycleSnapshot,
+    contract: &NextOperationContract,
+) -> Option<CodexHookResponse> {
+    use crate::operational_failure_entrypoint::{RejectedOperation, read_argv};
+    let path = Path::new(root.bootstrap_root);
+    let rejected = RejectedOperation::latest(path, root.cycle_id)?;
+    if !rejected.is_current(snapshot, contract) {
+        return None;
+    }
+    let argv = read_argv(&current_hook_executable().ok()?, path);
+    let operation = contract.operation()?;
+    Some(CodexHookResponse::Block {
+        reason: format!(
+            "현재 {operation:?} 요청이 실행 전에 거절됐습니다. 원래 오류와 기존 결과를 확인하고 입력 오류만 교정하세요. 같은 요청을 반복하지 마세요. Ody 장애로 진행할 수 없다면 현재 root의 검토 조회 argv={argv}. 조회는 종료나 실행 승인이 아닙니다. 실제 승인·검토·담당 반환 대기는 유지하세요."
+        ),
+    })
+}
+
 pub(super) fn route(
     input: &CodexHookInput,
     _database: &Path,

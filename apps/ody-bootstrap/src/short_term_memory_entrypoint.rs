@@ -57,6 +57,9 @@ fn run_with_output(args: &[String], output: &mut impl Write) -> Result<()> {
         "cursor",
     ])?;
     let root = std::fs::canonicalize(options.required_non_blank("repo-root")?)?;
+    if !MemoryStore::enabled(&root)? {
+        return Err("Ody 메모리가 꺼져 있습니다. ./ody memory on을 실행해 활성화하세요.".into());
+    }
     let session = options.required_non_blank("session-id")?;
     let current_scope = current_scope(&root, session)?;
     let selected_scope = options.value("scope");
@@ -164,6 +167,9 @@ pub(crate) fn after_hook(
                 eprintln!("Ody 조회 재사용 초기화 생략: {error}");
             }
         }
+        if !MemoryStore::enabled(&root)? {
+            return Ok(None);
+        }
         let store = MemoryStore::new(&root, &current_scope(&root, session)?)?;
         let raw: Value = serde_json::from_slice(input.raw())?;
         let boundary =
@@ -214,12 +220,15 @@ fn save_guidance(args: &[String], input: &CodexHookInput, response: CodexHookRes
     if !matches!(response.control_response(), CodexHookResponse::Continue | CodexHookResponse::AddUserPromptContext { .. }) {
         return response;
     }
-    let context = (|| -> Result<String> {
+    let context = (|| -> Result<Option<String>> {
         let options = CliOptions::parse(args)?;
-        Ok(json!({"name":"ody memory save guidance",
+        if !MemoryStore::enabled(Path::new(options.required_non_blank("repo-root")?))? {
+            return Ok(None);
+        }
+        Ok(Some(json!({"name":"ody memory save guidance",
             "save_argv_prefix":[std::env::current_exe()?.to_string_lossy(), "memory", "save",
                 "--repo-root", options.required_non_blank("repo-root")?, "--session-id", input.runtime_session_id()],
-            "instruction":"유지보수 모드와 작업 싸이클 모드 모두에서 지침, 결정, 정정 또는 검증 결과가 확정되면 새롭게 중요해진 원문을 골라 저장하세요. 압축 직전에는 모델 턴이 없으므로 그때가 아니라 작업 중에 수행하세요. 모든 도구 호출을 저장하거나 전체 이력을 반복하지 마세요. --task와 --input-json을 덧붙이세요. 메모에는 title, summary와 문자열 섹션 objective, scope, decisions, changes, verification, remaining, next_action, references가 필요합니다. 선택한 원문은 그대로 보존하고 직접 작성한 메모와 구분하세요. 저장 영수증을 확인하세요. PreCompact는 대기 중인 선택 항목을 동결합니다. 압축 뒤에는 Ody의 restore_argv/next_argv를 완료될 때까지 따르세요. Ody가 더 최근에 저장된 항목의 보호를 포함해 전달과 삭제를 처리합니다."}).to_string())
+            "instruction":"유지보수 모드와 작업 주기 모드 모두에서 지시, 결정, 수정 사항 또는 검증 결과가 확정될 때 새롭게 중요해진 원문을 선택해 저장하세요. 압축 직전의 사용할 수 없는 모델 턴이 아니라 작업 중에 수행하세요. 모든 도구 호출을 저장하거나 전체 이력을 반복하지 마세요. --task와 --input-json을 덧붙이세요. 메모에는 title, summary와 sections의 문자열 항목 objective, scope, decisions, changes, verification, remaining, next_action, references가 필요합니다. 선택한 원문을 그대로 보존하고 자신이 작성한 메모와 구분하세요. 저장 확인증을 확인하세요. PreCompact는 대기 중인 선택 항목을 고정합니다. 압축 후에는 완료될 때까지 Ody의 restore_argv/next_argv를 따르세요. Ody는 이후에 저장된 항목의 보호를 포함해 전달과 삭제를 처리합니다."}).to_string()))
     })();
     fn attach(response: CodexHookResponse, addition: String) -> CodexHookResponse {
         match response {
@@ -233,7 +242,8 @@ fn save_guidance(args: &[String], input: &CodexHookInput, response: CodexHookRes
         }
     }
     match context {
-        Ok(context) => attach(response, context),
+        Ok(Some(context)) => attach(response, context),
+        Ok(None) => response,
         Err(error) => append_notice(response, &format!("Ody 단기기억 저장 안내 실패: {error}")),
     }
 }

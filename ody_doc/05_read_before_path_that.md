@@ -1,37 +1,12 @@
 # 수정 전 보호할 핵심 동작
 
-
-
-**목적·사용:** 후속 수정에서 되살리기 쉬운 핵심 결함의 보호 목적·정상 동작·금지 경계를 보존한다. 시작에는 등록 기준과 목록만, 관련 수정 전에는 해당 항목과 [00의 소스 지도](00_base_code_structrue.md)를 읽는다. 핵심 수정과 함께 갱신하며 사건·상세 계획·실행 결과는03·이력이 소유한다.
-
-문제·계획은 [현재 Case](03_defects_and_cases.md)에 등록한다. 번호·이관 기준은 [starter](../starter.md#case-report-and-numbering)를 따르며 이 문서에서 별도로 정하지 않는다.
-
 ## 등록 기준과 사용법
 
+- **등록 대상** — 다시 발생할 위험이 구체적인 복잡·중대·민감한 동작만 관리한다. 파일·함수, 보호 이유, 허용·금지할 동작, 실패 뒤 복구 경로와 근거를 남긴다. 같은 목적은 기존 항목을 갱신한다.
+- **수정 전** — 목록에서 관련 항목을 고르고 [00의 구조](00_base_code_structrue.md)와 실제 호출·저장·소비 경로를 확인한다. 과거 기록이나 05 자체가 잘못됐을 수 있다. 최신 요구·원래 근거·현재 구현과 대조해 무엇을 유지·변경·대체·폐기할지 판단한다.
+- **충돌 시** — [확정 우선순위](01_full_implementation_plan.md#cycle-design-priorities)와 [종료 기준](../starter.md#mode-and-exit)을 따른다. 미해결 충돌은 [수정 지침](../skills/ody-edit-guidelines/SKILL.md)에 따라 알린다. 보호할 동작과 대체 경로·검증 조건을 정하고 승인 범위에서 구현·검사·05를 맞춘다.
+- **기록과 검증** — 문제·계획은 [현재 Case](03_defects_and_cases.md), 지난 사건·검사 결과는 [이력](03_case_history.md)에 둔다. 단순 변경이나 근거 없는 우려를 쌓지 않는다. 새 검사 전 [검증 원칙](#fresh-verification)을, 여러 Case의 마감·진행 정책 변경 전 [공통 점검](#change-review)을 확인한다.
 
-
-
-**구조 변경도 검토 범위다.** 05의 기존 로직은 현재 요구를 거부하는 근거가 아니다. 관련 항목마다 보호 목적을 다시 판단하고 유지/수정/대체/폐기와 이유·대체 정상 동작·회귀 조건을 기록한다. 특히 역단계 복귀·PASS 전용 보고·Waiting 실패 종료 제한은 새 목표에 맞게 달라질 수 있다. 보호 목적과 대체 정상 동작에 맞춰 코드·검사·05를 함께 바꾸며 과거 설명을 신규 실행 권한과 구별한다. 
-
-**충돌 판단 순서:** [01의 확정 우선순위](01_full_implementation_plan.md#cycle-design-priorities)에 따라 오류 예방·빠른 알림/진행 불가 중단, 수동 종료의 안전한 접수, 성능·토큰 경제성, 정상10단계·자동 종료 순서로 판단한다. 아래 과거 구현 제약이 새 목표와 충돌하면 보호 목적·대체 정상 동작을 분리해 검토한다. 계획 문구만으로 런타임 적용·설치 완료를 선언하지 않는다.
-
-**05도 검증 대상이며 절대적인 정답이나 변경 금지 목록이 아니다.** 과거 조사·수정 기록에는 오류·누락·버전 차이·오래된 판단이 있을 수 있다. 현재 사용자 요구, 실제 코드와 호출·소비 흐름, 원래 근거와 관련 실행·검사 결과를 교차 대조한다. 문서와 코드가 일치해도 둘 다 잘못됐을 수 있으므로 보호 목적의 유효성과 구현 제약의 적절성을 구분한다. 오류가 확인되면 근거·영향·대체 동작을 Case에 남기고 승인 범위에서 해당 항목과 필요한 구현을 맞춘다. 미해결 충돌은 [수정 시 판단과 작업 지침](../skills/ody-edit-guidelines/SKILL.md)에 따라 즉시 보고하며, 이 문서 자체를 현재 사용자 요구보다 우선하는 규칙으로 취급하지 않는다.
-
-구체적인 재발 위험이 있는 복잡·중대·민감한 경계만 등록한다. 항목에는 실제 파일/함수, 수정 목적·이유, 함께 지킬 정상·금지·복구 동작과 관련 근거를 짧게 남긴다. 단순 변경·검사 수·로그·전체 수정 이력·근거 없는 미래 우려는 쌓지 않고 같은 목적의 기존 항목을 갱신한다. 현재 구현의 버전·모드·역할·단계와 한계를 구분한다.
-
-승인된 변경으로 보호 목적이나 대체 정상 동작이 달라지면 관련 코드·검증·해당 항목을 함께 맞춘다. 적법한 다음 경로가 없으면 공백을 Case에 기록하며 권한·PASS·실패를 합성하지 않는다. 마감 때 해당 누락을 확인하고 Case 이관 뒤에도 유효한 보호와 근거 링크를 유지한다. 실제 관련 변화가 없을 때만 `NO CHANGE`로 둔다.
-
-막아야 할 행동과 허용해야 할 정상 진행·실패 뒤 적법한 다음 행동을 함께 보존한다. 과거 구현 제약을 변경 금지 원칙으로 고정하지 않고 producer·저장·caller·consumer와 사용자 표시를 함께 대조한다. 문서의 기대 동작이나 한 gate의 거절 성공을 전체 구현·설치·실전 인수 완료로 표시하지 않는다.
-
-새 수정의 검사 준비·실행 전에는 [검증 원칙](#fresh-verification)을 적용한다.
-
-**Case 마감과 마지막 전체 검사:** 여러 Case로 나눈 구조/흐름 수정은 기본 번호 순서로 한 세션에 하나씩 진행하되 사용자가 해당 세션의 수정 범위·순서를 명시하면 그 지시를 우선한다. 각 Case 끝에서 실제 caller·공유 validator·저장/재생·next-operation/실행·보고/종료를 다시 대조하고 정상 허용과 금지 뒤의 적법한 다음 행동을 함께 확인한다. 마지막에는 변경 간 연결·회귀·권한·비용·설치/실전 확인 범위를 별도로 검토한다. 이 최종 검토로 개별 검사를 대신하거나 새로운 런타임 통과 조건을 추가하지 않는다.  유효한 기존 결과를 재사용하고 새 결합 위험/변경/실패에 필요한 집중 검사만 추가하며 실전 인수를 문서/소스 검사로 대체하지 않는다.
-
-**2026-11-02 목표 변경과 현재 구현:** [01의 순방향 단일 싸이클 목표](01_full_implementation_plan.md#forward-cycle-policy)가 기존 역단계 허용 목표를 대체했다. 같은 단계의 재지시·재시도와 각 단계의 역할은 유지하고, 프로젝트 오류는 HTML에 상세히 보고하고 보고·정식 종료를 마친 싸이클은 성공으로 표시한다. Ody/싸이클 환경의 진행 불가 장애는 DB에 싸이클 실패를 기록하고 즉시 종료하며 수행 미완료와 미확정 효과를 보존한다. 과거 역단계·이전 실패 종료 원문은 저장 호환 근거이며 새 실행 권한이 아니다. 변경 대상·성능 비용·충돌과 검증을 함께 대조한다. 
-
-신규 쓰기 정책을 바꿔도 과거 action/codec·원문·해시·FAIL/UNRUN·불변 발행물을 바꾸지 않는다. 도메인/서비스의 과거 재생 경로까지 신규 역단계 금지를 일괄 적용하지 않고, 실패 보고 소비 경로 없이 전환만 막지 않는다. 같은 snapshot의 해석/근거 참조를 공유하되 쓰기 직전 현재 권한·상태 검증을 생략하지 않는다. 기존 보호 목적·새 허용/금지·정상 대기/실행 중 반례를 실제 구현과 함께 갱신한다.
-
-**구체적인 공유 경로의 주의:** `stage_transition::validate→build`와 Stage8의 신규/과거 판단 검증은 공통 함수를 사용한다. 새 역단계 금지를 그 함수 전체에 적용하면 기존 DB의 판독·재생까지 거절될 수 있다. `CanonicalSourceCommit`의 action 검증·store 후보/과거 읽기도 함께 대조하고 외부 `legacy` 옵션으로 신규 쓰기를 우회하지 않는다. `BashAdmissionStore`의 파일 관측은 canonical DB snapshot에 포함되지 않으므로 기존 잠금·최신 외부 관측을 유지한다. application/domain에 DB·호스트 구현 의존을 추가하지 않고 바깥 adapter가 제한된 사실을 전달한다. 계층 간 책임과 전체 흐름을 함께 검토하기 위한 보호 기준이다. 
 
 ## 보호 항목 목록
 
@@ -54,6 +29,22 @@
 - [05-15. 전송 필터링에서도 근거 신원을 보존한다](#guard-05-15)
 - [05-16. 배포 소스와 사용자 상태를 분리한다](#guard-05-16)
 - [05-17. 세션 등록 순서는 작업 진행 순서가 아니다](#guard-05-17)
+
+<a id="change-review"></a>
+
+## 여러 Case의 마감과 진행 정책 변경
+
+유효한 보호 항목은 Case를 이관한 뒤에도 유지한다. 핵심 변경에 맞춰 05를 갱신하고 변동이 없을 때만 `NO CHANGE`로 둔다. 거절 한 건이나 문구 변경만으로 전체 적용·설치·실전 성공을 주장하지 않는다.
+
+**Case 마감과 마지막 전체 검사:** 여러 Case로 나눈 구조/흐름 수정은 기본 번호 순서로 한 세션에 하나씩 진행하되 사용자가 해당 세션의 수정 범위·순서를 명시하면 그 지시를 우선한다. 각 Case 끝에서 실제 caller·공유 validator·저장/재생·next-operation/실행·보고/종료를 다시 대조하고 정상 허용과 금지 뒤의 적법한 다음 행동을 함께 확인한다. 마지막에는 변경 간 연결·회귀·권한·비용·설치/실전 확인 범위를 별도로 검토한다. 이 최종 검토로 개별 검사를 대신하거나 새로운 런타임 통과 조건을 추가하지 않는다.  유효한 기존 결과를 재사용하고 새 결합 위험/변경/실패에 필요한 집중 검사만 추가하며 실전 인수를 문서/소스 검사로 대체하지 않는다.
+
+**2026-11-02 목표 변경과 현재 구현:** [01의 순방향 단일 싸이클 목표](01_full_implementation_plan.md#forward-cycle-policy)가 기존 역단계 허용 목표를 대체했다. 같은 단계의 재지시·재시도와 각 단계의 역할은 유지하고, 프로젝트 오류는 HTML에 상세히 보고하고 보고·정식 종료를 마친 싸이클은 성공으로 표시한다. Ody가 진행할 수 없는 장애는 즉시 종료하고 수행 미완료와 미확정 효과를 보존한다. DB 기록은 종료의 선행조건이 아니다. 과거 역단계·이전 실패 종료 원문은 저장 호환 근거이며 새 실행 권한이 아니다. 변경 대상·성능 비용·충돌과 검증을 함께 대조한다.
+
+신규 쓰기 정책을 바꿔도 과거 action/codec·원문·해시·FAIL/UNRUN·불변 발행물을 바꾸지 않는다. 도메인/서비스의 과거 재생 경로까지 신규 역단계 금지를 일괄 적용하지 않고, 실패 보고 소비 경로 없이 전환만 막지 않는다. 같은 snapshot의 해석/근거 참조를 공유하되 쓰기 직전 현재 권한·상태 검증을 생략하지 않는다. 기존 보호 목적·새 허용/금지·정상 대기/실행 중 반례를 실제 구현과 함께 갱신한다.
+
+**구체적인 공유 경로의 주의:** `stage_transition::validate→build`와 Stage8의 신규/과거 판단 검증은 공통 함수를 사용한다. 새 역단계 금지를 그 함수 전체에 적용하면 기존 DB의 판독·재생까지 거절될 수 있다. `CanonicalSourceCommit`의 action 검증·store 후보/과거 읽기도 함께 대조하고 외부 `legacy` 옵션으로 신규 쓰기를 우회하지 않는다. `BashAdmissionStore`의 파일 관측은 canonical DB snapshot에 포함되지 않으므로 기존 잠금·최신 외부 관측을 유지한다. application/domain에 DB·호스트 구현 의존을 추가하지 않고 바깥 adapter가 제한된 사실을 전달한다. 계층 간 책임과 전체 흐름을 함께 검토하기 위한 보호 기준이다.
+
+
 
 <a id="fresh-verification"></a>
 
@@ -87,6 +78,8 @@
 
 `run_protected_cycle_with_io`는 기존 `canonical_cycle_entrypoint::validate_protected_input`에서 `dispatch-review`의 `InitialReviewInput::decode`를 실행 시작 전에 호출한다. 실제 처리·저장 검증도 같은 decoder를 유지한다. 후속 수정에서는 이 실행 시작 경계를 함께 대조한다. 명령별 형식·허용값 검사를 실제 효과 전에 수행하는 것과 시작 뒤 효과 불명을 구분한다. 오류 문자열·DB 행 부재로 무효과를 추정하거나 대소문자를 자동 변환하지 않는다. 최신 권한 검증·실제 시작 뒤 저장 실패/응답 유실의 재실행 금지는 유지한다.
 
+배정의 허용 인자와 새 담당 이름은 `dispatch_identity`로 준비와 실제 저장에서 똑같이 검사한다. 새 배정의 목적은 필수이며, 저장된 정확 재생에서 목적 생략은 허용한다. 실행을 시작한 뒤 효과가 불확실하면 `Unknown` 관측과 `PartialOrUnknownEffect`를 유지한다. 미시작 교정을 권하거나 오류 문구만으로 필수 저장 장애를 단정하지 않는다.
+
 `plan`은 `prepare_plan_append`와 `ControlBoundaryService::validate_plan_from_snapshot`을 실행 전 검사와 실제 append에서 공유한다. 본문 hash/bytes·revision·현재 권위·정확한 활성 판단·동일 ID 재생을 시작 전에 검증하며, 저장 시점의 최신 근거도 다시 검증한다. Stage2의 신규 정상 활성은 1→2와 같은 단계 재시도다. 이미 저장된 3→2·8→2는 원래 위임 반환·판단 전체를 검증해 과거 상태로 읽으며 새 역단계 생성은 금지한다. 보충 입력 뒤에도 의미상 활성 판단을 참조하고 실제 최신 head에 append한다. 불명 효과를 무효과로 다시 분류하거나 원래 FAIL/UNRUN을 바꾸지 않는다.
 
 `approve/correct`는 `prepare_plan_decision`과 application의 `validate_plan_decision_from_snapshot`을 실행 시작 전 검사와 실제 append에서 공유한다. 신규 CLI는 실제 pending과 빈 stdin/정확한 옵션을 요구하며 서비스 직접 source 진입은 보존한다. 정확 replay는 원래 prefix의 source·plan ID/revision·scope/action을 대조하고 현재 pending을 다시 요구하지 않는다. 쓰기 직전 최신 snapshot 검증·원래 저장 원문/태그·시작 뒤 불명 효과 분류를 유지한다. 신규 호출의 source 검증과 과거 DB 판독을 혼동하지 않는다. 
@@ -118,7 +111,7 @@
 
 **직접 제어 입력의 보존:** `cycle_prompt::PromptMarkers::input`·`codex_hook_entrypoint::user_prompt_intent`는 사용자가 직접 보낸 첫 유효 행의 정식 표식을 해석하고, 질문 응답 wrapper·인용문 속 표식은 일반 입력으로 유지한다. 사용자의 명령이 필요한 안내는 [01의 직접 입력 원칙](01_full_implementation_plan.md#direct-control-input-policy)을 따른다. 질문/선택 도구로 End를 받거나 그 문제를 이유로 파서를 넓히면 의도하지 않은 제어 실행을 만들 수 있다. `termination::accept_end_before_observation`의 독립 End 접수·종료 기록·연결 정리는 보존한다. Stage3의 새 계획 조기 종료는 별도 canonical 상태·사유·목록 표시까지 연결해야 하며 기존 UserEnd/RuntimeFailure를 새 상태로 위장하지 않는다. Stage3 조기 종료는 전용 판단37·결정10·state fingerprint9와 History XTP5로 구분한다. 기존 코드 번호·hash를 바꾸지 않는다.
 
-**Stage3 조기 종료의 전달·정리:** canonical 저장 성공, History 준비/결속, 실제 root Stop, 설치 연결 해제, 사용자 전달은 각각 확인한다. `EarlyTerminated`의 원래 root session/turn과 현재 실행 제약을 확인하며 다른 턴의 Stop·미확정 효과로 해제하지 않는다. History·해제 실패는 같은 종료 ID의 정리만 남기고 새 사용자/장애 종료·새 Start를 합성하지 않는다. CLI 브리핑은 정리 대기 사실을, Stop 해제 성공 알림은 실제 완료 사실을 표시한다. 최초 계획·변경 요청·변경 계획·실제 종료/정리 상태·복사 가능한 새 Start의 5항목은 생략하지 않는다. 이 경로에는 Stage9/10·HTML·보고서 서버·제품 9문서 마감을 요구하지 않는다. `hierarchy/projection::project_segment_boundary`도 실제 `PlanChangeTerminated`와 Stage3 시도를 `EarlyTermination`으로 표시한다. 전체 목록만 고치고 구간 경계를 확인 불가·실패·중단으로 남기지 않으며 manifest/웹의 같은 구분을 유지한다.
+**Stage3 조기 종료의 전달·정리:** canonical 저장 성공, History 준비/결속, 실제 root Stop, 설치 연결 해제, 사용자 전달은 각각 확인한다. `EarlyTerminated`의 원래 root session/turn과 현재 실행 제약을 확인하며 다른 턴의 Stop·미확정 효과로 해제하지 않는다. History·해제 실패는 같은 종료 ID의 정리만 남기고 새 사용자/장애 종료·새 Start를 합성하지 않는다. CLI 브리핑은 정리 대기 사실을, Stop 해제 성공 알림은 실제 완료 사실을 표시한다. 최초 계획·변경 요청·변경 계획·실제 종료/정리 상태·복사 가능한 새 Start의 5항목은 생략하지 않는다. `stage3_early_termination::correction_text`는 정정 기록이 참조하는 근거로 직접 입력과 훅 입력을 구분한다. 대기·계획만 참조한 직접 입력은 JSON 모양이어도 그대로 표시한다. 훅 입력은 `prompt`만 표시해 세션·턴·경로를 노출하지 않는다. `history_binding_text`는 이력 준비와 해시 검증을 위해 원래 훅 본문을 포함하며 사용자 안내에 쓰지 않는다. 표시용 문구로 해시를 다시 계산하면 과거 준비 기록과 일치하지 않아 연결 해제가 막힐 수 있다. 이 경로에는 Stage9/10·HTML·보고서 서버·제품 9문서 마감을 요구하지 않는다. `hierarchy/projection::project_segment_boundary`도 실제 `PlanChangeTerminated`와 Stage3 시도를 `EarlyTermination`으로 표시한다. 전체 목록만 고치고 구간 경계를 확인 불가·실패·중단으로 남기지 않으며 manifest/웹의 같은 구분을 유지한다.
 
 **현재 종료 계약(2026-11-10):** 실제 사용자 End 또는 확인된 Ody 진행 장애는 독립 terminal-control.v2를 먼저 공개하고 실행 권한을 폐기한다. DB·문서·History·담당 반환·잠금·root Stop을 그 선행조건으로 요구하지 않는다. 실제 root Stop에는 FinalizeRootStop을 보내며 외부 실행 취소는 확인 전 미확정으로 보고한다. 정상 완료는 기존 FinalClose를 사용한다. 아래의 XFT1/XFT2·action31/34·문서→History 설명은 **이미 저장된 과거 종료의 판독·정합성 및 정상 마감 경로**에 한정한다. 새 사용자/장애 종료를 그 순서로 지연시키지 않는다.
 
@@ -142,11 +135,11 @@
 
 정상 설치 변경을 마칠 때는 표식의 자기 소유를 확인해 제거하고 커널 잠금을 명시적으로 푼다. 다른 스레드가 fork한 자식에 복제 descriptor가 잠시 남아도 끝난 변경이 실행 중으로 오인되지 않아야 한다. persistent lease 파일은 삭제하지 않으며 두 프로세스가 서로 다른 inode를 잠그게 만들지 않는다. `termination::accept_end_before_observation`의 독립 접수 뒤 `bound_cycle_end_context`는 짧은 cycle control 잠금 아래 최신 context를 다시 읽어 문서/종료/History 후처리를 수행한다. 잠금 경합이면 접수와 미완료 후처리를 나누어 알린다. 잠금을 탈취하거나 경합을 실제 운영 장애로 바꾸지 않으며 오류 탈출 직전에도 실제 소유를 확인한다.
 
-**수동 종료 선접수와 권한 축소:** 실제 root UserPromptSubmit의 현재판 End·설치 실행파일/신원·정확 association을 확인한 뒤, trace DB·외부 조회·제어 잠금·문서 마감보다 먼저 `project_codex_hooks/stop_request.rs`가 원문/hash·session/turn·설치·active/pending 두 신원·최초 시각을 불변 파일로 저장한다. 전용0700 폴더/0600 일반 파일, fsync·덮어쓰기 없는 원자 공개·정확 readback·링크/변조 거절을 유지한다. raw DB 복사는 원래 사건으로 재시도하되 실패가 파일 접수나 정식 후처리를 취소하지 않는다. 파일 저장도 실패하면 접수·취소·종료 미확정을 알리며 성공을 합성하지 않는다. Pending/TerminalPending의 살아 있는 설치 lease와 부분 자료를 보존하고 실제 소유가 끝난 예약만 기존 오류 탈출로 정리한다. root/child Pre·Permission·보호 명령·검사 예약/spawn·후속 Pre·새 Start/예약 승격은 실행 직전까지 같은 stop 사실을 확인한다. 기존 결과/빈 stdin 수신·허용된 읽기/대기·정식 문서 마감은 원래 권한 검사를 거친다. End를 받은 정확한 root/session/turn만 같은 부모에 결속한 실제 runtime 담당의 기존 interrupt를 요청할 수 있으며 다른 담당·child·과거 턴으로 넓히지 않는다. 이미 허용된 효과·Executing/Unknown·늦은 Post/반환을 보존한다. 접수·호스트 interrupt 수락·실제 실행 종료·canonical 종료·History·해제는 별도 근거다. 호스트 미배달/OS·저장 매체 장애까지 내구 중지를 보장하지 않는다.
+**수동 종료 선접수와 권한 축소:** 실제 root UserPromptSubmit의 현재판 End·설치 실행파일/신원·정확 association을 확인한 뒤, trace DB·외부 조회·제어 잠금·문서 마감보다 먼저 `project_codex_hooks/stop_request.rs`가 원문/hash·session/turn·설치·active/pending 두 신원·최초 시각을 불변 파일로 저장한다. 전용0700 폴더/0600 일반 파일, fsync·덮어쓰기 없는 원자 공개·정확 readback·링크/변조 거절을 유지한다. raw DB 복사는 원래 사건으로 재시도하되 실패가 파일 접수나 정식 후처리를 취소하지 않는다. 파일 저장도 실패하면 접수·취소·종료 미확정을 알리며 성공을 합성하지 않는다. Pending/TerminalPending의 살아 있는 설치 lease와 부분 자료를 보존하고 실제 소유가 끝난 예약만 기존 오류 탈출로 정리한다. root/child Pre·Permission·보호 명령·검사 예약/spawn·후속 Pre·새 Start/예약 승격은 실행 직전까지 같은 stop 사실을 확인한다. 기존 결과·빈 stdin 수신과 허용된 읽기·대기는 원래 권한 검사를 거친다. End 뒤에는 문서 마감을 새로 시작하지 않는다. End를 받은 정확한 root/session/turn만 같은 부모에 결속한 실제 runtime 담당의 기존 interrupt를 요청할 수 있으며 다른 담당·child·과거 턴으로 넓히지 않는다. 이미 허용된 효과·Executing/Unknown·늦은 Post/반환을 보존한다. 접수·호스트 interrupt 수락·실제 실행 종료·canonical 종료·History·해제는 별도 근거다. 호스트 미배달/OS·저장 매체 장애까지 내구 중지를 보장하지 않는다.
 
 오류 종료 기록은 기존 receipt/gate 형식을 바꾸지 않는다. 업데이트·유지보수는 이미 저장된 장벽의 잔여 receipt 정리를 완료하고, legacy repair는 종료된 cycle을 되살리지 않는다. 늦은 사건은 정확한 원래 actor가 확인될 때 원래 cycle의 관측으로 저장하며 실행권·새 진행 보고를 만들지 않는다. 원래 FinalClose가 이미 저장되고 History 저장소가 복구되면 정확한 원래 실제 Stop은 남은 History 준비·결속만 처리할 수 있다. 이 후처리는 canonical 종료를 다시 쓰거나 싸이클을 재연결하지 않으며 오류 종료 기록도 보존한다. 새 Start는 기존 오류 cycle의 독립 종료 사실과 원래 미확정 실행을 확인한다. History 완료 자체를 새 시작의 필수조건으로 삼지 않으며 미확정 실행을 중복 실행하지 않는다. 단, 접수 전 중단된 준비는 canonical 부재 또는 전체 DB가 비어 있음과 보호 실행 기록 부재를 확인하면 새 실제 Start를 허용한다. 읽기 불가·기존 실행·알 수 없는 파일은 이 예외로 통과시키지 않는다. 일반 대화·승인된 Ody 유지보수와 새 제품 실행의 권한은 별개다.
 
-기본은 Stage10 완료이며 실제 작업·담당·사용자·호스트 승인 대기를 유지한다. 실제 진행·허용된 복구가 불가능하고 완료 원칙 때문에 무익한 실패·거절 반복에 갇히면 [JOB_CYCLE_FLOW](../JOB_CYCLE_FLOW.md) §3.10과 [목표](01_full_implementation_plan.md)의 치명적 오류 예외를 적용한다. 오류·확인한 복구·보존한 작업·남은 일을 보고하고 현재 root가 문제·관측 근거를 Case에 추가한다. 예외 입증용 반복·대기 시간을 만들지 않는다. 실제 Stop 뒤 소비하는 실패 진단은 독립적인 작업 포기 권한이 아니다. 준비 누락·전체 UNRUN·한 번의 admission 거절·단순 지연만으로 영구 진행 불가를 단정하지 않는다. 최신 상태에서 준비 교정·반환 회수·호스트 조건·정식 실행권 연결과 실제 선행조건을 먼저 확인하되 불명 효과나 같은 실패를 반복하지 않는다. 검증된 복구 턴은 기존 WorkRemaining·반환·종료 관문을 따르고, 미연결 응답은 `작업 중단 / 실행권 연결 대기`로 끝날 수 있어도 싸이클 종료·해제 권한은 갖지 않는다. 사용자 종료 수락·문서 마감·실제 Stop 확정의 표시는 [05-19](#guard-05-19)를 따른다.
+기본은 Stage10 완료이며 실제 작업·담당·사용자·호스트 승인 대기를 유지한다. Ody 장애로 진행할 수 없으면 [즉시 종료 기준](../JOB_CYCLE_FLOW.md#operational-failure-review)을 적용한다. 오류·확인한 복구·보존한 작업·남은 일을 알리고 Case 기록은 가능한 후처리로 남긴다. 예외 입증용 반복·대기 시간을 만들지 않는다. 실제 Stop 뒤 소비하는 실패 진단은 독립적인 작업 포기 권한이 아니다. 준비 누락·전체 UNRUN·한 번의 admission 거절·단순 지연만으로 영구 진행 불가를 단정하지 않는다. 최신 상태에서 준비 교정·반환 회수·호스트 조건·정식 실행권 연결과 실제 선행조건을 먼저 확인하되 불명 효과나 같은 실패를 반복하지 않는다. 검증된 복구 턴은 기존 WorkRemaining·반환·종료 관문을 따르고, 미연결 응답은 `작업 중단 / 실행권 연결 대기`로 끝날 수 있어도 싸이클 종료·해제 권한은 갖지 않는다. 사용자 종료 수락·문서 마감·실제 Stop 확정의 표시는 [05-19](#guard-05-19)를 따른다.
 
 실제 현재 formal root Stop에서 정확한 root/session/turn·원래 Stage/attempt·검토한 prefix·Stop 바이트·이유·FAIL/UNRUN·미완료를 보존한다. 정상 FinalClose와 허용된 실패 종료는 History kind7/8 결속 뒤 추가 종료 표식 없이 자동 해제한다. 실패 종료를 사용자 종료·정상 Stage10으로 표시하거나 없는 Stage9 발행물·Stage10 timeline을 만들지 않는다. ExecutionEndProof만으로 사용 가능한 RuntimeRecovery와 root 검토를 건너뛰지 않는다. 정확한 승인·외부 결과 대기의 WorkRemaining은 응답만 종료할 수 있고 싸이클은 유지한다. timeout·`stop_hook_active=true`는 실행·종료 권한이 아니다. 의도적인 중단 인계·실제 사용자 대기는 별도다.
 
@@ -156,7 +149,7 @@ XFT1·XTP4·action31·과거 codec·불변 FinalClose/고정 전달·과거 저�
 
 보호 명령의 미완료 실행은 `unresolved_operations_at_heads_except`에서 동일 의미 경계의 검증된 head 전체를 한 번 조회하고 다음 작업·실행 직전 검사·Stop에 연결한다. 실행 전 대기(Pending), 실행 중(Executing), 결과 불명(PartialOrUnknown)을 구분한다. 인증된 실행자 자신의 Pending만 제외하며 다른 Pending·시작된 실행은 제외하지 않는다. Pending/Executing은 승인·실제 결과 대기를 유지하고 오류 종료하지 않는다. `apply_admission_constraints`는 여러 상태가 섞여도 주 작업과 RuntimeRecovery 모두 Executing→Pending→PartialOrUnknown 순서로 선택한다. 복구 자신의 Pending/결과 불명을 먼저 택해 다른 실행 중 상태를 가리지 않으며 실제 Stop도 같은 제약을 소비한다. 결과 불명은 같은 효과의 새 ID·새 head 우회를 막되 독립적인 누락 보고와 실제 근거가 있는 RuntimeRecovery는 보존한다. 해당 보조 명령 자체의 미확정 실행도 별도로 제한하며, 다른 명령이 실행 전 대기·실행 중이면 복구로 동시 변경하지 않는다.
 
-**기존 비대기 실패 종료의 보호:** RuntimeRecovery의 Ready 표시만으로 복구 가능하다고 판정하지 않는다. 현재 injection과 실제 반환·실행 종료·중단 근거가 있어야 불명 효과가 막은 주 작업과 별도로 복구를 제시한다. 주입·근거가 없는 빈 검토 양식은 진행 불가 종료를 막지 않는다. 허용된 진행·복구가 없는 결과 불명은 현재 formal root의 실제 Stop에서 cycle control lock을 잡고 최신 head/상태를 재확인한 뒤 기존 프로젝트 문서 마감→FailureTerminated→History kind7/8→연결 해제 경로를 사용한다. 실제 잠금 경합·동시 head 변경을 치명적 실행 실패로 바꾸지 않는다. Ody 저장·조회 자체가 불가능해 정식 진행·종료를 할 수 없는 경우는 위 운영 오류 종료 보호로 구분한다. 같은 원래 Stage/attempt·FAIL/UNRUN·오류를 보존하고 canonical/History 저장 실패와 해제 실패는 각각 미완료로 반환한다.
+**기존 비대기 실패 종료의 보호:** RuntimeRecovery의 Ready 표시만으로 복구 가능하다고 판정하지 않는다. 현재 injection과 실제 반환·실행 종료·중단 근거가 있어야 불명 효과가 막은 주 작업과 별도로 복구를 제시한다. 주입·근거가 없는 빈 검토 양식은 진행 불가 종료를 막지 않는다. 허용된 진행·복구가 없는 결과 불명은 현재 formal root의 실제 Stop에서 cycle control lock을 잡고 최신 head/상태를 재확인한 뒤 `terminal::close_failed_cycle`에서 `operational_exit::after_failed_stop`으로 연결한다. 과거 `FailureTerminated`와 History kind7/8의 판독을 보존하되 문서 마감이나 이력 저장을 새 종료 조건으로 쓰지 않는다. 실제 잠금 경합·동시 head 변경을 치명적 실행 실패로 바꾸지 않는다. Ody 저장·조회 자체가 불가능해 정식 진행·종료를 할 수 없는 경우는 위 운영 오류 종료 보호로 구분한다. 같은 원래 Stage/attempt·FAIL/UNRUN·오류를 보존하고 canonical/History 저장 실패와 해제 실패는 각각 미완료로 반환한다.
 
 현재 운영 장애 종료는 `operational_failure_service`가 현재 root·정확한 prefix/상태의 검토를 확인하고 `codex_hook_entrypoint/operational_failure`이 즉시 독립 종료를 공개한다. adapter가 직접 확인한 필수 저장·연결 장애도 같은 종료를 사용한다. control18 자체는 상태를 바꾸지 않으며 과거 XFT2/action34의 Waiting 종료 판독을 유지한다. 기존 XFT1/action31의 거절/바이트/의미는 넓히지 않는다. 현재 root/head가 달라지면 새 검토가 필요하다. 같은 head/관측의 정확 replay만 기존 review를 반환한다. 일반 상태 해석과 저장 lineage의 투명 control 판독을 함께 유지해 늦은 실제 입력을 버리지 않는다.
 
@@ -164,7 +157,7 @@ XFT1·XTP4·action31·과거 codec·불변 FinalClose/고정 전달·과거 저�
 
 `NextOperationService::project_snapshot`과 `operational_failure::route`의 장애 검토 분기는 모든 terminal 및 InterruptHandoffPending을 제외한다. FinalClose만 제외하면 과거 review가 정식 중단 인계 완료를 Blocked로 되돌린다. `operational_failure_pending_boundary`는 현재 DispatchPreObserved의 정확한 injection/pre와 일치하는 정식 `NonExecutionProof`를 `runtime_recovery_service::non_execution_proof_for`로 확인한다. 증거 저장·재생의 원래 call/tool·주입 해시 검증을 유지하며, 오래된 거부나 결과 부재를 현재 미실행으로 간주하지 않는다. 이 확인은 permission/admission 대기를 없애거나 새 실행을 허용하지 않는다.
 
-`project_documents`는 마감 pending에 review ID/hash를 남기고 가능한 9개 문서 마감을 유지한다. 실제 읽기 불가 의존성은 별도 raw 관측과 Unavailable로 보존하며 일반 대기에 이를 적용하지 않는다. raw/canonical/History/해제/요청 전달은 별도 성공이다. canonical을 확인할 수 없으면 이 정상 마감 경로에서 진단을 남기며 대체 canonical DB·종료 재실행·근거 없는 직접 해제를 만들지 않는다. 실제 진행/종료 장애의 운영상 해제는 위 `operational_exit`의 설치 신원·원래 사건·독립 journal 보호로만 수행하며 정상 종료 증명으로 바꾸지 않는다. `after_release/recover_output`의 오류는 원래 안내와 저장 anchor를 보존한다. Case 기록은 실제 root의 반영 확인이 필요하며 raw receipt를 Case 작성으로 세지 않는다.
+과거 `project_documents`의 실패 마감 pending과 review ID/hash는 판독용으로 보존한다. 새 사용자·장애 종료에는 아홉 문서 마감을 요구하지 않는다. 실제 읽기 불가 의존성은 별도 raw 관측과 Unavailable로 보존하며 일반 대기에 이를 적용하지 않는다. raw/canonical/History/해제/요청 전달은 별도 성공이다. canonical을 확인할 수 없으면 이 정상 마감 경로에서 진단을 남기며 대체 canonical DB·종료 재실행·근거 없는 직접 해제를 만들지 않는다. 실제 진행/종료 장애의 운영상 해제는 위 `operational_exit`의 설치 신원·원래 사건·독립 journal 보호로만 수행하며 정상 종료 증명으로 바꾸지 않는다. `after_release/recover_output`의 오류는 원래 안내와 저장 anchor를 보존한다. Case 기록은 실제 root의 반영 확인이 필요하며 raw receipt를 Case 작성으로 세지 않는다.
 
 catalog는 새 Ody 종료를 싸이클 Failed로 표시하되 제품 FAIL을 합성하지 않는다. 실제 Stage8 matrix 결과·미완료를 보존하고 Stage10 timeline을 만들지 않는다. History의 기존 failure basis, codec/commit/close 판독, manifest와 token interval의 `operational-failure-terminated`를 함께 유지한다. 
 
@@ -190,11 +183,15 @@ Ody 조사에 필요한 외부 자료 읽기·작업 폴더를 루트 prefix로 
 
 유지보수의 `sed`는 확인 가능한 행 출력 프로그램만 읽기로 분류한다. 파일 쓰기·실행·스크립트 파일과 `rg`의 `--pre`·`--hostname-bin` 실행을 읽기 예외로 열지 않는다. 검색의 `-i`를 파일 수정으로 오인하지 않는다. 정상 symlink 읽기는 허용하되 해석된 프로젝트 대상의 쓰기·실행 금지는 유지한다. 읽기 분류가 없는 Git·임의 인터프리터 실행을 읽기 권한으로 함께 허용하지 않는다. 작업 폴더와 명시적 경로를 검사하는 범위를 임의 스크립트 내부 격리라고 설명하지 않는다.
 
+유지보수에서 `find`는 실제 실행 파일과 인수 전체를 확인한 목록 조회에 한해 탐색 시작점을 읽기로 검사한다. `-name`·`-path` 등의 패턴은 경로 대상에서 제외한다. 셸 확장으로 인수가 달라지거나 식을 해석할 수 없는 경우와 삭제·외부 실행·파일 출력에는 이 예외를 적용하지 않는다. 제품 상위에서 시작해 하위 파일에 작용할 수 있는 삭제·실행도 차단한다. 리다이렉션과 뒤따르는 명령은 각각 검사하며 작업싸이클의 실행 권한과 관리형 읽기 분류는 유지한다.
+
 일반 파일 읽기는 스킬 등록·패키지 소속·문서 확장자·현재/과거 근거 선언 유무로 거절하지 않는다. 설치된 스킬 밖의 파일과 정상 해석되는 symlink도 같은 읽기 규칙을 사용하며, 실제 호스트 접근 권한·현재 cwd와 경로 해석 오류는 유지한다. 이를 외부 쓰기·실행·redirect·혼합 명령의 권한으로 확대하지 않는다. 작업싸이클에서 rg/grep/ls의 명시적 link-follow 옵션은 기존 순수 읽기 분류에 포함되지 않으며 실제 명령/cwd/효과 검사를 따른다. 스킬 등록 위치의 확인과 일반 읽기 권한을 혼동하지 않는다.
 
 Ody DB의 현재·과거·종료 기록과 저장 원문은 두 모드 모두 원래 위치에서 읽는다. DB·WAL/SHM/journal의 직접 쓰기는 금지하고 Ody 정식 저장 경로는 유지한다. 파일 변경의 디렉터리 대상에 Ody DB가 포함되는지도 검사하되 이를 cwd 선택·mkdir 제한이나 제품 검사용 `validation` DB 보호로 확대하지 않는다. SQLite 읽기는 `-readonly -safe -init /dev/null`과 단일 DB·query 인수를 요구한다. `-readonly`만으로 충분하지 않으며 `-nonce`·`-cmd`·다른 init 파일·query 위치의 CLI 옵션은 읽기 예외가 아니다. SQL·dot command의 실제 쓰기·파일 I/O는 SQLite가 제한한다. SQL 본문을 경로로 오인하거나 SQL 문자열 속 점으로 시작하는 줄을 자체 규칙으로 거절하지 않는다. 실행파일·redirect·후속 명령 검사는 유지하며 임의 프로그램 내부 격리라고 설명하지 않는다. 따옴표 안의 비확장 `$.`는 literal로 보존하고 실제 변수·명령 치환과 구분한다.
 
 정확한 프로젝트 prefix 뒤의 단일 공개 cycle 조회·trace list/show·`code-evidence read`는 각각 기존 권위·workspace·cycle 검사를 따른다. 이 예외를 mutation·capture/seal·파이프·redirect·추가 명령에 확대하지 않는다. 공식 mutation은 제공된 executable·argv의 단독 제출을 안내하며 DB 직접 쓰기나 복합 명령 admission을 허용하지 않는다. 공통 문서·지시·근거는 절대 경로로 읽는다. 공식 문서 Git 조회는 `-C`로 실제 추적 저장소를 선택하고 `--` 뒤의 정확한 문서만 사용한다. Ody 문서는 BootstrapRoot, `PROJECT_DOCUMENT_FILES`의 제품9문서는 BootstrapRoot의 `project/doc/<파일>` 또는 실제 ProjectRoot의 `doc/<파일>`이다. 읽기용 제품 목록은 patch 권한을 넓히지 않는다. 정확한 문서만 지정한 `ls-files --error-unmatch`로 추적을 확인하며 빈 diff만으로 PASS를 판단하지 않는다. 두 저장소가 추적하면 양쪽 기준을 보고한다. 본문 diff는 `--no-ext-diff --no-textconv`를 요구한다. 미해석 shell 본문·설정 주입·symlink·임의 루트 Git·혼합 쓰기는 예외가 아니다. tokenizer는 빈 인수와 큰따옴표 안의 일반 역슬래시를 실제 shell argv대로 보존한다.
+
+관리형 8단계는 `check_managed_read`의 같은 판정에서 Git 문서 조회가 실패한 첫 경로 순번(`--` 다음부터), 셸의 작업 위치 오류, `sed` 인수 확장을 구분한다. 단순 조회 거절을 검사 실행으로 단정하지 않는다. `managed_read_only`를 쓰는 철회·종료 경로도 허용 범위가 같다.
 
 `main.rs::is_help_request`는 CLI와 훅의 정적 도움말 분류를 함께 소유한다. `code-evidence --help/-h/help`는 기존 사용법 출력만 수행하며 상태를 만들지 않는다. 훅은 정확한 설치 실행파일의 단일 명령만 이 경로로 보내고 이미 확인된 FinalClose 턴의 실행 금지는 유지한다. 추가 인수·복합 명령·`capture/seal/read/context`를 도움말 권한으로 허용하지 않으며 `.xavi` 실행 범위를 넓혀 누락을 우회하지 않는다.
 
@@ -222,7 +219,7 @@ Ody DB의 현재·과거·종료 기록과 저장 원문은 두 모드 모두 �
 
 생성 prompt의 직접 `wc -c`·`shasum -a 256`·제한된 `sed -n` 읽기와 기존 관리 Git·SQLite 읽기 계약을 유지한다. interpreter pipeline은 읽기 예외가 아니다. 경로 검사·새 입력 관측·실제 프로세스 시작/종료·설치/실전 인수는 각각 구분한다.
 
-`workspace_scope::Scope::command`는 Python의 값 없는 선행 `-B` 뒤 실제 `-c` 또는 stdin 프로그램 `-`를 식별한다. Node/Perl/Ruby의 인라인 코드는 `-e`이며 파일 검사 `-c`의 다음 인수는 파일로 검사한다. 모듈·스크립트·`--` 뒤의 `-c`나 인라인 코드 뒤 일반 인수가 다음 경로를 숨기지 않게 한다. 실제 프로그램 선택 뒤 JSON 문자열/객체/배열은 명시 데이터로 구분하고 `--file`/`--output`·redirect·명령별 cwd·실행파일·symlink 검사는 유지한다. 직접 shell과 관리형 argv가 같은 함수를 사용한다. raw argv의 의미를 길이·줄바꿈만으로 결정하지 않는다. 텍스트를 전달해야 하면 `json.dumps(text)`로 JSON 문자열을 만들고 소비 코드에서 `json.loads`로 원문을 복원한다. 이는 임의 스크립트 내부 효과를 격리하는 기능이나 모든 JSON 모양 경로의 허용이 아니다. 소스 검사·설치·실제 호스트 인수를 구분한다.
+`workspace_scope::Scope::command`는 Python의 값 없는 선행 `-B`·`-I`와 이 둘의 조합 뒤 실제 `-c` 또는 stdin 프로그램 `-`를 식별한다. Node/Perl/Ruby의 인라인 코드는 `-e`이며 파일 검사 `-c`의 다음 인수는 파일로 검사한다. 모듈·스크립트·`--` 뒤의 `-c`나 인라인 코드 뒤 일반 인수가 다음 경로를 숨기지 않게 한다. 실제 프로그램 선택 뒤 JSON 문자열/객체/배열은 명시 데이터로 구분하고 `--file`/`--output`·redirect·명령별 cwd·실행파일·symlink 검사는 유지한다. 직접 shell과 관리형 argv가 같은 함수를 사용한다. raw argv의 의미를 길이·줄바꿈만으로 결정하지 않는다. 텍스트를 전달해야 하면 `json.dumps(text)`로 JSON 문자열을 만들고 소비 코드에서 `json.loads`로 원문을 복원한다. 이는 임의 스크립트 내부 효과를 격리하는 기능이나 모든 JSON 모양 경로의 허용이 아니다. 소스 검사·설치·실제 호스트 인수를 구분한다.
 
 ### 경로·작업 디렉터리·검증 근거
 
@@ -319,7 +316,9 @@ FreshExecution FinalClose는 `begin_execution` 전에 실제 프로세스의 loo
 
 ### 다음 행동 안내와 반복 억제의 변경 경계
 
-`operational_failure_entrypoint::diagnostic`은 이미 읽은 canonical 결과로 활성 시도의 검토 가능성과 종료됨/읽기 불가를 구분한다. terminal·불가 부분 관측을 저장했을 때 활성 `cycle failure-review` 재조회를 권하지 않으며 마지막 결과·미완료 History/해제·미확정 효과를 보고해 유지보수에 넘긴다. 추가 조회·새 종료 권한을 만들지 않고 원래 raw 관측·실제 Stop·정식 종료와 후처리의 부분 성공을 보존한다.
+실행 전 거절이 저장되면 `operational_failure_entrypoint::diagnostic`이 원래 오류와 현재 root의 조회 인수를 제공한다. 이미 수락한 종료를 먼저 확인한다. 종료됨·원장 읽기 불가·관측 저장 실패에는 재조회를 권하지 않는다. [장애 검토 절차](../JOB_CYCLE_FLOW.md#operational-failure-review)에서 조회와 명시 제출을 구분한다. 유효한 진행 불가 판단이 저장되면 즉시 실행을 중단하고 공유 종료 기록, 연결 정리, History와 외부 중단 여부를 따로 확인한다.
+
+상태 출력과 실제 root의 Stop은 같은 싸이클에서 인덱스로 찾은 최신 운영 관측 한 건만 안내에 사용한다. 관측 ID·내용·root와 head의 전체 참조·세션·턴·단계·시도·상태 지문과 현재 작업이 맞는 미시작 거절이어야 한다. 같은 head의 새 관측이 캐시에 가려지지 않도록 상태 조회 재사용 버전에 관측 ID를 반영한다. 전체 이력 복제나 추가 재생 없이 검증한 snapshot을 공유하며, 명시 제출 시의 원래 계보 검증은 유지한다. 저장소가 없거나 관측이 낡았을 때, 실제 대기 또는 실행 제약이 있을 때는 기존 결정을 유지한다. 보조 안내로 실행권·재시도·종료를 부여하지 않는다.
 
 `next_operation_service/contract.rs`의 disposition·실행 제약·대기 경계·효과·불가 이유를 보존한다. `resolver.rs`의 일반 Blocked는 자동 다음 작업으로 `RefreshStatus`를 지정하지 않으며, 정확한 refresh/details 조회 경로와 적법한 `ReviewPartialReport`는 유지한다. 조회할 수 있다는 사실을 계속 조회해야 할 작업으로 안내하지 않는다. 원래 오류·현재 필요한 사실·실제 재확인 조건을 직접 설명하고 같은 근거를 다시 조립하게 하지 않는다. 정상 FAIL/UNRUN 보고·부분 보고·실제 Ody 장애 검토/Stop은 기존 서로 다른 권위를 유지한다. `managed/diagnostics.rs`는 현행 Stage8 재시도와 미수행 보고를 안내하고 과거 저장의 역단계 바이트를 고치지 않는다. `operational_failure_entrypoint::review_context`는 기존 current/pending-boundary 검사를 설명할 뿐 새 종료 권한을 만들지 않으며 실제 Stop의 최신 검사를 유지한다.
 
@@ -339,11 +338,13 @@ FreshExecution FinalClose는 `begin_execution` 전에 실제 프로세스의 loo
 
 `short_term_memory_entrypoint::run_with_output`의 stdout write/flush **뒤**에만 `acknowledge_restore`를 호출한다. 안내 출력·단순 read·출력 실패로 삭제하지 않는다. cleanup 의도를 checkpoint에 먼저 원자 기록하고 index→본문/manifest→의도 해제 순서와 부분 실패 재개를 보존한다. 같은 restore 재실행은 미기록 페이지 재전달 또는 직전 기록 페이지의 작은 현재 위치 영수증으로 처리한다. 새 내용/같은 내용의 새 저장 순번과 다른 소유자·새 묶음을 지우지 않으며 마지막 소비 뒤 본문 목록은 비우고 작은 중복 판정 정보만 남긴다. 저장할 때 legacy checkpoint 본문을 불필요하게 검증해 새 원문 저장을 막지 않는다.
 
-`after_hook`의 root 저장 안내는 기존 UserPromptSubmit 문맥 **앞**에 붙여 문서 전달의 끝줄 표식·알림·차단을 보존한다. 일반 도구마다 memory IO·전체 scan·별도 모델/감시를 추가하지 않는다. 기억 없음은 알리되 압축 제어를 바꾸지 않는다. 필수 기억 저장 시점은 작업 중 중요 내용 확정 시이며, PreCompact는 저장본 고정이다. 원문 출력 영수증은 모델의 실제 이해나 새 실행권이 아니다. 
+`after_hook`의 root 저장 안내는 기존 UserPromptSubmit 문맥 **앞**에 붙여 문서 전달의 끝줄 표식·알림·차단을 보존한다. 일반 도구마다 memory IO·전체 scan·별도 모델/감시를 추가하지 않는다. 기억 없음은 알리되 압축 제어를 바꾸지 않는다. 설치별로 꺼지면 안내·저장·압축 묶음 처리와 복원을 중지하고 기존 원문과 공식 기록을 보존한다. 설치 갱신 전의 단일 기억 명령은 현재 루트의 권한과 같은 설치의 보존 파일·해시를 확인한 뒤 현재 실행 경로로만 전달한다. 켜진 상태의 필수 기억 저장 시점은 작업 중 중요 내용 확정 시이며, PreCompact는 저장본 고정이다. 원문 출력 영수증은 모델의 실제 이해나 새 실행권이 아니다. 
 
 반복 준비에는 `cycle prompt --format fields`, `cycle context --delegated-review`, actionable의 현재 argv/검사 보기와 `verification review-inputs` 등 기존 producer를 먼저 사용한다. 공식 `assist`는 이미 얻은 자료의 선택·조립·분할만 수행하며 source/head/owner·실제 역할/단계·허용 읽기 경계를 보존한다. 일반 interpreter·파일/DB 조회·제품 실행 권한을 열거나 `reviewed_changes`·환경 민감도·승인·재실행 이유를 합성하지 않는다. 최종 JSON과 LF를 포함한 전체 bytes를 출력 예산에 넣고 연속 읽기는 원문 hash를 확인한다. 필요한 새 원문은 읽되 이미 소비한 본문을 다시 대량 반환하지 않는다.
 
-`selective_verification::INPUT_GUIDANCE`는 root의 준비 입력을, `current_view`는 현재 반환 검토·관리형 진행·기존 결과의 짧은 안내를 소유한다. 과거 검사 보기에 전체 준비 절차를 다시 싣지 않는다. 새 지시의 긴 공통 규칙은 실제 root starter 공통 절과 역할 starter의 필수 최초 읽기로 연결하되 현재 argv·실시간 검수·버전별 FAIL/UNRUN·새 입력 검토·봉인 뒤 재실행 금지는 가까이에 유지한다. V4 prompt는 `key_information` 독립 필드를 전달하지 않으므로 cautions의 해당 삽입을 저장 중복으로 오인해 삭제하지 않는다. 저장 지시/반환·codec·hash·과거 replay를 바꾸거나 새 수신자의 필요한 문맥을 자동 생략하지 않는다. 같은 hash의 생략도 정확한 원문 회수와 실제 반환 검토를 보존한다.
+`selective_verification::INPUT_GUIDANCE`는 공통 준비 지침을, `current_view`는 현재 반환 검토·관리형 진행·기존 결과의 짧은 안내를 소유한다. 과거 검사 보기에 전체 준비 절차를 다시 싣지 않는다. 새 지시의 긴 공통 규칙은 실제 root starter 공통 절과 역할 starter의 필수 최초 읽기로 연결하되 현재 argv·실시간 검수·버전별 FAIL/UNRUN·새 입력 검토·봉인 뒤 재실행 금지는 가까이에 유지한다. V4 prompt는 `key_information` 독립 필드를 전달하지 않으므로 cautions의 해당 삽입을 저장 중복으로 오인해 삭제하지 않는다. 저장 지시/반환·codec·hash·과거 replay를 바꾸거나 새 수신자의 필요한 문맥을 자동 생략하지 않는다. 같은 hash의 생략도 정확한 원문 회수와 실제 반환 검토를 보존한다.
+
+8단계 새 배정의 요청 형식은 `NextOperationContract::describe_verification_request`가 같은 승인에서 최신 개정 전환을 찾아 안내한다. 이전 결과의 `definition_revision`·현재 여부와 다음 `next_request`를 섞지 않는다. `stage_transition::instruction_context`는 새 8단계 개정 지시만 활성 정의를 `stage_work_input`에 한 번 담고 검토·계보·제외 원문과 비활성 정의를 유지한다. 전환 자체와 지시의 일치는 `has_instruction_context`와 기존 계획 검증을 함께 거친다. 이전 전체 전환 표기와 현재 표기는 각각 정확히 검사한다.
 
 
 실제 위임·반환 검토·후속 실행 전에 [ody-job-cycle의 Delegation](../skills/ody_skills/SKILL.md#delegation)을 읽고 적용한다. 새 담당을 만들 때는 그 절의 역할 대응과 배정 응답의 `spawn_settings`를 실제 생성 인자와 대조한다. `ody::selected_models`와 `validate_models`는 설치별 선택을 우선하고, 추론 수준이 없는 기존 두 모델 설정은 양쪽 모두 high로 읽는다. 모델만 바꾸면 추론 수준을, 추론 수준만 바꾸면 모델을 보존한다. 설정 변경·초기화는 같은 잠금을 사용하고 저장은 파일 단위로 교체해 동시 편집 때 다른 그룹 설정이 사라지거나 조회가 일부만 쓰인 파일을 읽는 일을 막는다. 읽기와 초기화가 겹쳐도 완성된 이전 설정 또는 기본값을 읽어야 한다. 시작 시 설정 명령을 실행하지 않는다. 새 배정 응답의 `spawn_settings`는 현재 단계의 재정의를 먼저 적용한다. 같은 코드 생성 역할인 5·7단계도 구분한다. 새 배정이 가능한 상태 응답은 다시 조회할 때 최신 선택을 읽는다. 기존 담당의 후속 지시에는 모델을 다시 지정하지 않는다. 조회와 배정은 로컬 파일이 없을 때만 기본 파일을 검사한다. 양쪽 모두 UTF-8 JSON의 중복 키, 공백이나 표시할 수 없는 문자가 든 모델 ID, 권한 오류를 보고한다. 모델 ID를 다른 지침에 복제하지 않는다. 기본값 상속·임의 대체로 지정된 조합을 우회하지 않고 사용할 수 없으면 알린다. 설정·스킬 등록은 실제 실행·검토·검증 품질의 증거가 아니다.
@@ -366,7 +367,7 @@ FreshExecution FinalClose는 `begin_execution` 전에 실제 프로세스의 loo
 
 **사건별 보고.** 화면 표시를 결정할 때 차단 제어, 실제 도구 오류, 새 담당 생성, 종료, 정식 단계와 판단 기록을 사용한다. 승인 요청 도착·단순 대기·정상 명령 결과는 원문 기록을 유지한다. 일반 호출이나 출력 본문에 적힌 단어가 오류 알림을 만들지 않게 한다.
 
-**단계 전환과 중요 판단.** 정식 검증에서 수집한 전환·판단 순번에서 마지막 전달 이후의 사건을 찾는다. 이전 단계 종료와 새 단계 시작, 같은 단계에서 결정한 재작업을 구분한다. 같은 기록을 다시 읽을 때 판단을 재보고하지 않는다. 기존 전달 기록에 순번이 없으면 원래 기록 ID로 위치를 확인한다. 제어 범위와 원래 도구 결과를 유지한다.
+**단계 전환과 중요 판단.** 정식 검증에서 수집한 전환·판단 순번에서 마지막 전달 이후의 사건을 찾는다. 이전 단계 종료와 새 단계 시작, 같은 단계에서 결정한 재작업을 구분한다. 같은 기록을 다시 읽을 때 판단을 재보고하지 않는다. 기존 전달 기록에 순번이 없으면 원래 기록 ID로 위치를 확인한다. 제어 범위와 원래 도구 결과를 유지한다. 다음 행동은 같은 상태와 최근 판단을 사용한다. 3단계의 실제 대기와 승인·정정 접수를 구별하고 5·7단계에서는 수정 여부를 단계명이나 자유 문장으로 확정하지 않는다.
 
 **부가 근거와 전달 기록.** 최근 근거는 이미 선택된 사건에만 붙는다. 시간 구간만 바뀌어도 정상 호출이 보고를 만들지 않아야 한다. 같은 훅의 상태 조회를 재사용하고 단계·사건·근거 기록은 출력·flush 성공 뒤 한 트랜잭션으로 저장한다. 저장 실패·재접속·구형 전달 기록을 함께 검사한다. 마감 턴의 근거는 당시 소유자·세션·원래 마감 ID로 제한한다.
 
@@ -414,6 +415,10 @@ root Stage8 입력 안내와 실제 Test cautions는 버전에 맞는 증거 계
 
 `verification_inputs::tree`의 제외 목록은 읽지 않을 하위 이름의 지정이며 실제 입력 읽기와 구별한다. `exclusion_path`는 이미 검증한 tree base 아래에서만 해석하고 `.git/.xavi` 자동 제외와 명시 제외를 함께 허용한다. 보호 저장소 하위는 읽거나 symlink를 따라가지 않으며, 빈/전체 트리 제외·절대/상위 이탈·일반 symlink 별칭은 거절한다. file/section/tree·cwd의 실제 읽기 보호를 제외 규칙으로 완화하거나 runtime/생성 출력을 입력으로 합치지 않는다. `dependency`·`once`·`managed::validate_definition`은 frozen/check·의존성·필드·요청 경로, tree 순회의 확인된 실패 항목을 오류에 연결하되 env/argv 값을 덤프하지 않는다. 순수 정의 검증에 파일시스템 접근을 추가하지 않고 성공 시 관측/digest·schema·정의 고정·일관된 두 번 capture·실행 전후 확인·출력 영수증을 보존한다. definition3은 최초 검사별 국소 실패만 `unavailable_checks`에 field/target/error로 기록한다. 원래 준비 불가는 재수집해 승격하지 않고, 후속 두 번 capture는 공통 입력과 준비 완료 검사만 대조한다. scope/공통 고정 실패와 준비됐던 입력의 후속 손실을 이 필드로 숨기지 않는다. `CaptureProtectionError`는 하위 트리·제외 경로의 alias/이탈·비정상 파일과 입력/도구 관측 무결성 오류를 구별하며, 문맥을 붙이는 dependency·명령·toolchain 경로에서도 표식을 보존한다. 이 오류는 검사별 준비 불가로 흡수하지 않고 전체 거절한다. 오류 설명만을 위한 재수집은 하지 않는다.
 
+관리형 `verification prepare`와 배정의 입력 검토·저장은 `prepare_request_for_attempt`에서 준비된 실행 대상의 실제 도구와 현재 시도에 결속한 argv·근거 파일·runtime을 검사한다. 경로 거절은 검사 ID를 포함한 준비 오류다. 준비 불가·미선택을 임의로 실행하거나 거절을 실행 영수증·봉인 근거로 바꾸지 않는다. 일반·개정 정의를 모두 검사하며 별도 재수집 없이 기존 두 관측을 재사용한다. 예약 전과 실행 직전에도 다시 확인한다. 저장된 조건의 `runnable`만으로 현재 경로나 호스트 권한을 추정하지 않는다.
+
+`canonical_cycle_entrypoint::prepare_protected_input`은 새 검사 위임의 `--purpose`가 비어 있지 않은지 확인한 뒤 검사 선택을 검토한다. 목적 누락·공백에 따른 거절과 재사용 가능한 PASS의 재실행 거절은 따로 확인한다. 사전 검토는 실행 기록을 만들지 않는다. 기존 PASS를 채택한 항목은 실행 순서에서 제외한다.
+
 `verification prepare`의 `managed::review`는 dispatch와 같은 preflight·정의 고정을 사용하고 `dispatch_preflight.valid/error`, `definition_locked_by`, `query_grants_execution:false`와 호환용 deprecated `execution_authorized:false`를 제공한다. false는 조회가 새 실행권을 주지 않는다는 뜻이며 현재 담당의 시작 가능성을 대신 판정하지 않는다. JSON 응답 성공은 실행 허가가 아니다. `environment_sensitive`는 재사용 조건이지 호스트 권한이 아니다. root는 검사별 실제 명령·준비·호스트 조건·적용 승인 근거 또는 미확인점·명시적 사용자 제외를 기존 `current_task`와 발행 입력에 연결한다. Ody 승인·OS 접근성/화면 기록·호스트 sandbox 허용·listener/GUI 의존성을 구분하고 제외를 먼저 적용한다. 이전 injection의 성공만으로 현재 허용을 추정하지 않으며, 포함된 검사의 정확한 `run_argv`를 이미 포괄하는 유효 승인에는 재요청하지 않는다. 필요한 미승인은 첫 시작 전에 요청하되 제외된 효과의 승인은 요청하지 않는다. 좁은 하위 제외는 저장 개정과 실제 명령 선택자가 함께 바뀌어야 하며 전체 요구·FAIL/UNRUN·미검증을 보존한다. 이미 시작·완료·효과 불명인 예약을 권한 변경으로 재시작하지 않는다. 선택·전달 판단은 [운영 스킬](../skills/ody_skills/references/verification-selection.md#host-conditions-and-explicit-exclusions)을 따른다. `selective_verification::INPUT_GUIDANCE`와 `canonical_cycle_entrypoint::prepare_dispatch`의 생성 안내도 이 경계를 유지하며 안내 변경을 실행 권한 부여로 해석하지 않는다.
 
 prepare와 dispatch의 사전/실제 준비 실패는 `verification_entrypoint::diagnostics`에서 원래 필드·경로 오류와 동일 prefix의 상태·허용 next-operation을 연결한다. `managed::diagnostics::inspect`는 선택·정의 고정·담당·영수증을 읽기만 한다. 실패 응답은 계속 오류이며 진단 실패도 최초 오류를 가리지 않는다. 진단의 `execution_authorized:false`, 기존 head 대조, 입력/승인/담당 반환 대기를 유지한다. 관리형 선택 뒤 미고정은 자유형 전환 허가가 아니며 실행 0건·NotStarted도 고정을 해제하지 않는다. 미완료 예약은 원래 실행 조회로 연결하고 자동 재시도하지 않는다. 정상 준비에 진단용 재조회·추가 capture를 넣거나 run/result의 실행 후 실패를 이 준비 전 거부로 합치지 않는다.
@@ -426,7 +431,7 @@ cycle/attempt/check의 새 예약 커밋 성공자만 시작한다. 재전달·�
 
 ### 결과 조회·반환·봉인
 
-`project_cycle_catalog_reader::stage8_check_matrix_at`는 형식을 해독할 수 없는 과거 반환만, 같은 cycle/stage/attempt의 정확한 후속 `RetryTest/RetryCurrent` 판단·반환 참조·correlation·전체 주입/실행 계보가 확인된 때 표 부재로 읽는다. 원문과 판단은 보고에 남기며 검사 결과를 합성하지 않는다. 유효한 FAIL/UNRUN 표는 그대로 보존하고, 채택/미검토 반환 오류와 해독 가능한 표의 실행 영수증 오류는 계속 거절한다. visible 범위에 반환이 없어도 전체 계보 검사를 생략하지 않는다. flat catalog·계층 보고·Stage9 입력은 이 공통 소비를 사용한다.
+`project_cycle_catalog_reader::stage8_check_matrix_at`는 형식을 해독할 수 없는 과거 반환만, 같은 cycle/stage/attempt의 정확한 반환 참조·correlation·전체 주입/실행 계보와 후속 재시도 근거를 확인해 표 없이 읽는다. 기존 `RetryTest/RetryCurrent` 또는 실제 미봉인 반환을 명시 검토해 8단계의 새 시도로 진입한 `StageTransitionReviewed`여야 한다. 후자는 `stage_transition::reviews_verification_reentry`로 해당 전환·직전 head·검토 대상·근거 해시와 실제 판단을 대조한다. 일반 근거 목록 포함만으로 허용하지 않으며 저장 결과 참조나 봉인 손상을 원문 반환으로 낮추지 않는다. 원문과 판단은 보고에 남기며 검사 결과를 합성하지 않는다. 유효한 FAIL/UNRUN 표는 그대로 보존하고, 채택/미검토 반환 오류와 해독 가능한 표의 실행 영수증 오류는 계속 거절한다. visible 범위에 반환이 없어도 전체 계보 검사를 생략하지 않는다. flat catalog·계층 보고·Stage9 입력은 이 공통 소비를 사용한다.
 
 **재검사 채택 시점의 근거.** `stage8_check_matrix_at`은 시도에서 주입·반환을 선택하고 `report_return_basis`로 같은 싸이클의 첫 행부터 해당 판단 직전까지 검증한다. 이전 시도의 개정과 봉인 뒤 판단 전의 영수증을 포함한다. 구간 밖 반환은 표시하지 않으며 게시된 첨부는 당시 참조와 상한을 다시 확인한다. 보고 준비는 같은 읽기 스냅샷의 원래 action 바이트로 기준 해시를 계산한다. 제어 잠금을 얻은 뒤 `validate_report_head`는 새 읽기 트랜잭션 하나로 정식 원장을 다시 검증한다. 준비 당시 마지막 행의 순번·ID·상태·봉투 해시와 원본 action 바이트를 포함한 누적 해시까지 일치해야 한다. 이어서 History의 순번과 두 해시, 종료 요청을 확인한 뒤 파일 게시와 배정을 시작한다. 파일을 만든 뒤 정식 커밋 여부가 불분명하면 효과 미확정으로 보존한다.
 
@@ -526,7 +531,7 @@ native reader는 선택한 현재 turn의 `task_complete.error`를 부분 final�
 
 ### 복구 불가능한 경우의 실패 종료
 
-복구 실패 종료는 현재 formal root·현재 실행 Pre 이후 검토·이번 실제 회수 실패·같은 snapshot의 실행 operation 부재를 요구한다. [JOB_CYCLE_FLOW](../JOB_CYCLE_FLOW.md) §3.10/§5.2의 치명적 오류 예외를 적용하고 보존한 결과·남은 일을 보고하며 실제 Stop의 종료 처리 전에 Case에 문제·근거를 추가한다. 반복 횟수·대기 시간을 만들지 않는다. 기록·종료도 막히면 가능한 근거·미저장을 보존해 알린다. 정상 WorkRemaining·실행 중·검토 전·정상 승인 대기·무관하거나 superseded root/child에는 권한을 넓히지 않는다. 현재 ExecutionEndProof만으로 사용 가능한 RuntimeRecovery·root 검토를 생략하지 않는다. 원래 FAIL/UNRUN·효과 불명 재실행 금지를 유지하고 문서 변경을 런타임 해결로 보고하지 않는다. 후속 유지보수·새 과제 승인은 별도다.
+복구 실패 종료는 현재 formal root·현재 실행 Pre 이후 검토·이번 실제 회수 실패·같은 snapshot의 실행 operation 부재를 요구한다. [진행 불가 장애의 종료 기준](../JOB_CYCLE_FLOW.md#operational-failure-review)에 따라 즉시 종료하고 보존한 결과·남은 일을 보고한다. Case 기록은 종료 조건이 아니다. 반복 횟수·대기 시간을 만들지 않는다. 기록·종료도 막히면 가능한 근거·미저장을 보존해 알린다. 정상 WorkRemaining·실행 중·검토 전·정상 승인 대기·무관하거나 superseded root/child에는 권한을 넓히지 않는다. 현재 ExecutionEndProof만으로 사용 가능한 RuntimeRecovery·root 검토를 생략하지 않는다. 원래 FAIL/UNRUN·효과 불명 재실행 금지를 유지하고 문서 변경을 런타임 해결로 보고하지 않는다. 후속 유지보수·새 과제 승인은 별도다.
 
 <a id="guard-05-13"></a>
 
@@ -576,7 +581,7 @@ raw 조회 인덱스 설치는 writer 준비 경로가 소유하며 query-only r
 
 ### 공개 범위·문서·스킬 정본
 
-선별한 소스와 새 언어별 문서를 배포하며 개발자 Git 이력·프로젝트·DB·설치 훅·인증 정보·컴퓨터 경로·기억·캐시·로그를 포함하지 않는다. 설치기 실행 전에 소스를 빌드한다. 소스 갱신·컴파일 실행 파일·설치 본문·호스트 훅 적재·실제 동작은 별개 결과다. 갱신 중 사용자 상태와 수명주기 수신 확인서를 보존하고 개발자 설치 신원을 복사하지 않는다. `project_codex_hooks`의 setup-plan/setup/status에 전달할 정확한 대상 root와 실제 빌드 payload의 digest·권한을 확인한다. 개발 작업공간 설치 요청을 다른 root의 배포판 교체로 확대하거나 별도 GitHub 업데이트 대상에 진단 후보를 직접 설치하지 않는다. 개발 저장소 commit/push는 언어별 게시·수신자 업데이트가 아니다. 같은 root의 갱신은 installation 관계를 유지하고 receipt 저장 뒤 설정 반영 전 중단도 정확한 후보로 재개한다. 잘못된 대상을 복원할 때는 원래 실행파일·저장 형식의 호환, 설치 ID·훅·활성/대기 연결·원장을 보존하고 상태 복원을 전체 파일 무변경으로 보고하지 않는다. 다른 root의 receipt를 경로 치환해 이식하거나 시간만으로 잠금/staging을 삭제하지 않는다. 비상업 라이선스와 제삼자 조건을 준수한다.
+선별한 소스와 새 언어별 문서를 배포하며 개발자 Git 이력·프로젝트·DB·설치 훅·인증 정보·컴퓨터 경로·기억·캐시·로그를 포함하지 않는다. 설치기 실행 전에 소스를 빌드한다. 소스 갱신·컴파일 실행 파일·설치 본문·호스트 훅 적재·실제 동작은 별개 결과다. 갱신 중 사용자 상태와 수명주기 수신 확인서를 보존하고 개발자 설치 신원을 복사하지 않는다. `project_codex_hooks`의 setup-plan/setup/status에 전달할 정확한 대상 root와 실제 빌드 payload의 digest·권한을 확인한다. 개발 작업공간 설치 요청을 다른 root의 배포판 교체로 확대하거나 별도 GitHub 업데이트 대상에 진단 후보를 직접 설치하지 않는다. 개발 저장소 commit/push는 언어별 게시·수신자 업데이트가 아니다. 같은 root의 갱신은 installation 관계를 유지하고 receipt 저장 뒤 설정 반영 전 중단도 정확한 후보로 재개한다. 잘못된 대상을 복원할 때는 원래 실행파일·저장 형식의 호환, 설치 ID·훅·활성/대기 연결·원장을 보존하고 상태 복원을 전체 파일 무변경으로 보고하지 않는다. 다른 root의 receipt를 경로 치환해 이식하거나 시간만으로 잠금/staging을 삭제하지 않는다. 제삼자 구성요소의 고지와 출처를 보존한다.
 
 `skills/link.py`는 표준 연결만 추가하고 기존 스킬·부모 디렉터리 링크·MCP 설정을 덮지 않는다. 실제 탐색 디렉터리를 기준으로 상대 링크를 만들어 기존 공유 폴더 구성을 보존한다. `start.command`는 빌드 성공 뒤 등록하며 공개 배포는 정확한 번들 파일만 포함한다. 개인 `skills/`·`.agents/` 자료와 인증은 공개·Git 대상에 확대하지 않고 갱신 때 보존한다.
 
@@ -602,19 +607,25 @@ raw 조회 인덱스 설치는 writer 준비 경로가 소유하며 query-only r
 
 공식 같은 언어 원격·manifest·hash/mode·일반 경로, 로컬 소스 충돌·설치 변조·다른 갱신의 잠금 검사는 유지하되 작업싸이클 종료는 업데이트 조건으로 삼지 않는다. 설치 무결성과 싸이클 자료 유효성을 구분하고 연결·연결 대기 상태·DB·기록을 보존한다. 빌드 전후에는 설치 신원·실행파일·훅·stable gate만 비교하며, 그동안 바뀐 정상 연결은 설치기가 잠금 아래 최신 값으로 보존한다. 도구가 없거나 구버전이 새 경로를 거절하거나 fetch 전에 작업싸이클 종료를 요구하면 [README의 공식 임시 updater 실행 절차](../README.md#업데이트와-로컬-자료)로 한 번 전환한다. 기존 파일 편집·싸이클 종료를 요구하지 않으며 이후 파일 추가 때문에 이 절차를 반복하지 않는다. 새 게시만으로 이미 실행 중인 구버전이 고쳐졌다고 설명하지 않는다.
 
-현재 CLI는 `ody`, 빌드 대상은 `apps/ody-bootstrap`이다. `.xavi`와 xavi gate/payload 파일명·wrapper 형식은 설치 호환 계약으로 유지한다. `apps/xavi-bootstrap/Cargo.toml`은 이전 gate/실행파일의 소스 루트 확인을 위한 호환 표식이며 현재 빌드 대상이 아니다. `project_context`의 설치된 훅 진입과 기존 설치 관리 진입은 문서·소스 파일명 대신 canonical Git 루트·실행파일 위치와 manager의 receipt/해시/설정 검증을 사용한다. 최초 설치의 소스 표식 확인은 유지한다. 문서명 변경이 동결된 gate에서 최신 payload로 넘어가는 과정을 차단하면 안 된다.
+소스판 CLI는 `ody`, 빌드 대상은 `apps/ody-bootstrap`이다. `.xavi`와 xavi gate/payload 파일명·wrapper 형식은 설치 호환 계약으로 유지한다. `apps/xavi-bootstrap/Cargo.toml`은 이전 gate/실행파일의 소스 루트 확인을 위한 호환 표식이며 현재 빌드 대상이 아니다. 소스판 `project_context`의 설치된 훅 진입과 기존 설치 관리 진입은 문서·소스 파일명 대신 canonical Git 루트·실행파일 위치와 manager의 receipt/해시/설정 검증을 사용한다. 최초 설치의 소스 표식 확인은 유지한다. 문서명 변경이 동결된 gate에서 최신 payload로 넘어가는 과정을 차단하면 안 된다.
 
-새 설치 receipt/gate 형식은 v3이며 v1/v2는 `setup-plan/setup`의 정식 전환으로 올린다. `project_codex_hook_store/gate_upgrade.rs`는 새 해시 경로에 gate/payload를 저장하고 기존 실행파일을 덮어쓰지 않는다. 설치 ID·원래 사용자 훅·active/pending·DB를 유지하며 관리 wrapper·receipt·저장된 정의만 동결 계획대로 바꾼다. 과거 v1→v2 pending journal은 검증된 원래 artifact로 원래 v2 완료까지 먼저 재개한 뒤 별도 v3 전환을 수행한다. 원래 artifact 유실/변조·외부 수정·현재 소유 잠금은 우회하지 않는다. `setup-plan`은 재개 중에도 읽기 전용이다. 전환 중 훅 진입/연결 변경을 차단하며 v3 이후 일반 payload 갱신은 gate/wrapper를 유지한다. 캐시된 구 gate는 새 세션이 필요하고 `fresh_session_required`를 표시한다. 영수증 정상만으로 새 호스트 적재 성공을 주장하지 않는다.
+소스판의 새 설치 receipt/gate 형식은 v3이며 v1/v2는 `setup-plan/setup`의 정식 전환으로 올린다. `project_codex_hook_store/gate_upgrade.rs`는 새 해시 경로에 gate/payload를 저장하고 기존 실행파일을 덮어쓰지 않는다. 설치 ID·원래 사용자 훅·active/pending·DB를 유지하며 관리 wrapper·receipt·저장된 정의만 동결 계획대로 바꾼다. 과거 v1→v2 pending journal은 검증된 원래 artifact로 원래 v2 완료까지 먼저 재개한 뒤 별도 v3 전환을 수행한다. 원래 artifact 유실/변조·외부 수정·현재 소유 잠금은 우회하지 않는다. `setup-plan`은 재개 중에도 읽기 전용이다. 전환 중 훅 진입/연결 변경을 차단하며 같은 형식의 일반 payload 갱신은 gate/wrapper를 유지한다. 캐시된 구 gate는 새 세션이 필요하고 `fresh_session_required`를 표시한다. 영수증 정상만으로 새 호스트 적재 성공을 주장하지 않는다.
+
+macOS 베타 0.1.6부터는 전용 v4 영수증의 `project_identity_sha256`이 설치 ID·저장된 언어·정규 경로와 Ody 루트·직속 `project/`의 파일 식별자를 묶는다. 폴더 교체, 다른 설치의 영수증, 외부 연결이나 훼손이 확인되면 설치 ID를 새로 발급해 덮지 않는다. 구형 프로젝트를 처음 전환할 때는 두 기존 Git 디렉터리를 원래 위치에 둔다. 전환 뒤에도 기존 이력은 보존하고 새 프로젝트에 Git을 강제하지 않는다.
 
 **고정 gate의 두 채널:** v3는 기존11개 동기 control과 Interrupt를 제외한10개 `--channel observation` async handler를 별도 정의로 설치한다. async timeout15초는 내부 부가 조회/정리의 호스트 창이며 control/Interrupt의 기존 제어 계약은 유지한다. 두 채널 모두 같은 설치 provenance·shell→gate→현재 payload를 검증하고 알 수 없는 채널은 거절한다. v2 gate의 인수 계약에 hooks.json만 덧붙여 전환을 우회하지 않는다. 설치 완료 전 두 채널의 읽기 전용 check를 실행하며 disable/rollback은 원래 사용자 훅 bytes/mode를 복원한다. 실제21개 명령·구 cached wrapper 거절·새 세션 적재·async 실행은 정의 JSON 검사와 별도로 인수한다. async의 관측은 승인/거절·Stop·canonical 권위를 만들지 않는다.
 
-설치 CLI는 완료 응답 전에 실제 설치 gate→payload의 `--check-only true` 진입을 검사한다. 이 검사는 세션 이벤트·사용자 입력·작업 이력을 만들지 않는다. 실제 사용자 설치에는 가짜 성공 이벤트를 넣지 않으며 읽기 전용 진입과 새 Codex 호스트 화면 인수는 구분한다. 본체 LICENSE·일곱 crate의 license-file·README 고지는 같은 조건을 가리켜야 하며 본체 제한을 제3자 코드나 이전 사본의 기존 허가에 확대하지 않는다.
+설치 CLI는 완료 응답 전에 실제 설치 gate→payload의 `--check-only true` 진입을 검사한다. 이 검사는 세션 이벤트·사용자 입력·작업 이력을 만들지 않는다. 실제 사용자 설치에는 가짜 성공 이벤트를 넣지 않으며 읽기 전용 진입과 새 Codex 호스트 화면 인수는 구분한다. README의 제삼자 고지는 배포본에 포함된 `THIRD_PARTY_NOTICES`로 연결하고, 의존성 목록을 `Cargo.lock`과 대조한다.
 
 <a id="guard-05-16-update"></a>
 
 ### 수신자 선택 업데이트
 
 새 배포 경로가 기존 사용자 파일이나 staged 추가 자료와 충돌하면 문서 옵션과 무관하게 HEAD/index 갱신 전에 거절한다. 기본 업데이트에서 문서를 건너뛴다는 이유로 사용자 문서의 소유를 배포판에 넘기지 않는다.
+
+**복제 권한 보존.** `public_tree`는 Git 트리와 manifest의 일반 파일·실행파일 모드를 정확히 대조한다. 일반 갱신에서 루트 `ody`의 `check_working`은 `checkout_modes`가 manifest와 `ody`에서 구한 일반·실행 권한을 비문서 소스 전체와 대조한다. 예를 들어 0600/0700으로 복제한 소스는 그 권한으로 갱신하며 새 디렉터리는 0700으로 만든다. 개별 권한·실행 속성·본문 변경은 일반 갱신에서 거부한다. 일부 파일만 보고 전체에 그룹 쓰기를 부여하지 않는다. 최초 조사 결과는 해당 계획 안에서만 재사용한다. 빌드 후와 적용·복구 시에는 실제 전후 권한까지 다시 확인한다. 이 규칙은 배포자 파일 적용의 권한 비교를 완화하지 않는다.
+
+`--force`로 복구할 때는 기준 파일 하나가 바뀌거나 없어져도 나머지 소스의 권한을 일괄 확대하지 않는다. `checkout_modes`는 `check_working`이 이미 읽은 파일에서 이전 배포본과 본문 해시·실행 속성이 일치하는 소스를 찾는다. 근거가 부족하면 소유자 전용으로 제한하고, 권한이 엇갈려 하나로 정할 수 없으면 공통으로 확인한 읽기 권한까지만 더한다. 한 파일에 그룹 쓰기를 복구하려면 나머지 소스가 세 개 이상이고 모두 같은 권한 규칙을 따라야 한다. 저장소 루트를 제외한 소스의 상위 디렉터리가 하나 이상 있어야 하며, 그 권한도 모두 같은 규칙과 일치해야 한다.
 
 루트 `ody`의 `wanted`·`check_working`·`apply_update`·`recover`는 기본 소스 갱신과 명시 문서 초기화를 통제한다. 일반 터미널에서 `./ody update`를 실행하며 기본은 `project/` 전체와 배포 소유 Markdown을 보존한다. `-project_doc`은 정확한 기본 아홉 문서만, `-ody_doc`은 배포 소유 Ody 문서만 백업 후 베어본으로 초기화한다. 기본 명령은 로컬 소스 변경을 거절하고, 사용자 명시적 `--force`만 이전 공식 배포가 소유한 비문서 소스의 내용·삭제·권한·같은 경로의 staged 변경을 백업 후 교체한다. 새 공개 경로의 사용자 파일 충돌은 force와 문서 옵션에 관계없이 거절한다. 추가 사용자 문서·제품 코드·독립 프로젝트 Git은 항상 제외한다. 작업싸이클 종료는 업데이트의 선행 조건이 아니다. 공식 같은 언어 원격·manifest·분기·일반 경로·설치 무결성과 갱신 잠금을 검사하며 연결·예약·DB를 보존한다.
 
@@ -714,7 +725,7 @@ End의 대상 cycle/generation은 설치 연결과 원래 입력에서 고정하
 
 `requests::sources`의 수집 범위는 pending의 trigger/continuation_prompt 계보이며 마감 전 대화 전체가 아니다. 목록이 비어도 미처리 요구·Case 반영이 모두 끝났다고 판단하지 않는다. root는 [운영 스킬의 요구 대조](../skills/ody_skills/SKILL.md#closeout-requests)에 따라 실제 Case 위치·보류 이유·후속 처리를 확인하고 목록 밖 source_id를 합성하지 않는다. `review_context`는 빈 목록에서도 이 범위를 안내하며 `validate_review`의 구조 검사로 의미 판단·Case 반영·업무 완료를 대신하지 않는다. 입력 저장·Case 반영·인계·업무 완료를 구별하고 현재 root의 허용된 Case 추가, 고정 최종 전달과 해제 후 모드 경계를 유지한다.
 
-stdout 성공 영수증이 있는 같은 cycle/session/ender/압축 경계에서만 본문을 참조로 줄인다. v2 본문 전달 신원에서 head를 제외하되 기존 v1 영수증은 보존한다. 저장/hash 일치는 실제 읽기의 증거가 아니며 명시 `status --reread true`·변경 본문·새 session·압축 뒤 실제 재읽기를 보존한다. 문맥 재전달은 이미 끝난 문서 검토를 다시 수행하라는 뜻이 아니다. `release_terminal_cycle_after_stop`과 `project_documents::requests::{after_release,recover_output}`의 연결을 함께 대조한다. 실제 Stop→TerminalBound→정확한 연결 해제가 성공한 뒤에만 미처리 독립 요청을 호스트 문맥으로 전달한다. 전달 원문이 돌아오면 제어 표식 분류 전에 정확한 원문·원래 session으로 식별하며 인용된 표식을 새 사용자 명령으로 실행하지 않는다. 출력 실패는 원래 종료 이력·Unbound·root 신원·미전달 영수증으로만 복구하고 종료 효과를 반복하지 않는다. 전달은 업무 완료·종료된 싸이클 재개·새 제품 실행 권한이 아니다. 실제 보충 입력은 정식 인계를 거쳐 이전 turn 권한을 회수한다. 이전 세션의 사용자 종료 원문을 새 세션의 승인으로 바꾸지 않는다. 정상→실패 전환은 새 실패 검토가 필요하며 정상 완료 영수증을 재사용하지 않는다. 문서 완료는 FinalClose가 아니다. 제공된 정확한 요약을 전달하고 실제 Stop이 head/hash를 재확인해 저장한다. 정상 종료의 보호 명령·성공 뒤 도구 금지는 유지한다. 실작업 없음의 생략·미설정·초기화된 파일 유실·실제 갱신·설치·실전 인수를 구분한다. 최초 세션 등록 순서로 재정렬하거나 이력을 숨기거나 화면을 정상처럼 만들려고 불변 근거를 다시 쓰지 않는다.
+stdout 성공 영수증이 있는 같은 cycle/session/ender/압축 경계에서만 본문을 참조로 줄인다. v2 본문 전달 신원에서 head를 제외하되 기존 v1 영수증은 보존한다. 저장/hash 일치는 실제 읽기의 증거가 아니며 명시 `status --reread true`·변경 본문·새 session·압축 뒤 실제 재읽기를 보존한다. 문맥 재전달은 이미 끝난 문서 검토를 다시 수행하라는 뜻이 아니다. `release_terminal_cycle_after_stop`과 `project_documents::requests::{after_release,recover_output}`의 연결을 함께 대조한다. 실제 Stop→TerminalBound→정확한 연결 해제가 성공한 뒤에만 미처리 독립 요청을 호스트 문맥으로 전달한다. 전달 원문이 돌아오면 제어 표식 분류 전에 정확한 원문·원래 session으로 식별하며 인용된 표식을 새 사용자 명령으로 실행하지 않는다. 출력 실패는 원래 종료 이력·Unbound·root 신원·미전달 영수증으로만 복구하고 종료 효과를 반복하지 않는다. 전달은 업무 완료·종료된 싸이클 재개·새 제품 실행 권한이 아니다. 실제 보충 입력은 정식 인계를 거쳐 이전 turn 권한을 회수한다. 이전 세션의 사용자 종료 원문을 새 세션의 승인으로 바꾸지 않는다. 과거 정상→실패 전환을 읽을 때 실패 검토와 정상 완료 영수증을 구분한다. 새 장애 종료에 문서 검토를 추가하지 않는다. 문서 완료는 FinalClose가 아니다. 제공된 정확한 요약을 전달하고 실제 Stop이 head/hash를 재확인해 저장한다. 정상 종료의 보호 명령·성공 뒤 도구 금지는 유지한다. 실작업 없음의 생략·미설정·초기화된 파일 유실·실제 갱신·설치·실전 인수를 구분한다. 최초 세션 등록 순서로 재정렬하거나 이력을 숨기거나 화면을 정상처럼 만들려고 불변 근거를 다시 쓰지 않는다.
 
 ### 저장 결과와 선택적 읽기 재사용의 보호
 

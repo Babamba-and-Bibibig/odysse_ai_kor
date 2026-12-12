@@ -738,8 +738,10 @@ fn stage8_check_matrix_at(
             Ok(matrix) => Some(matrix),
             Err(_) if !stored_result::is_reference(return_record.source().payload())
                 && injection.decode_stage8_check_matrix_return(return_record.source().payload()).is_err()
-                && reviewed_stage8_retry(&injection, selected_injection.unwrap(), return_record, attempt_lineage) => None,
-            Err(error) => return Err(integrity(format!("8단계 타입 지정 검사 행렬을 디코딩할 수 없습니다: {error}"))),
+                && reviewed_stage8_retry(&injection, selected_injection.unwrap(), return_record, attempt_lineage, canonical) => None,
+            Err(error) => return Err(integrity(format!(
+                "Stage 8 형식 지정 검사 행렬을 해독할 수 없습니다: {error} (시도 {attempt_sequence}, 반환 {}, 순서 {})",
+                return_record.source().record_id(), return_record.order()))),
         }
     } else {
         None
@@ -766,27 +768,42 @@ fn reviewed_stage8_retry(
     instruction: &StoredCanonicalSource,
     returned: &StoredCanonicalSource,
     lineage: &[&StoredCanonicalSource],
+    canonical: &[StoredCanonicalSource],
 ) -> bool {
     let Some(judgment) = lineage.iter().rev()
         .find(|record| matches!(record.action(), Some(PersistedCycleAction::Judgment(_))))
     else { return false };
     let Some(PersistedCycleAction::Judgment(action)) = judgment.action() else { return false };
     let related = returned.source().related_source_record_ids();
-    action.kind() == JudgmentKind::RetryTest
-        && action.next() == NextDecision::RetryCurrent
-        && action.expected_stage() == CanonicalStage::Verification
+    let correlated = action.expected_stage() == CanonicalStage::Verification
         && action.expected_attempt_sequence() == injection.attempt().sequence()
         && judgment.source().cycle_id() == injection.cycle_id()
         && judgment.source().stage() == CanonicalStage::Verification
         && judgment.source().role() == ody_domain::canonical_evidence::CanonicalRole::Orchestra
         && judgment.order() > returned.order()
-        && judgment.source().related_source_record_ids() == [returned.source().record_id()]
         && returned.source().cycle_id() == injection.cycle_id()
         && returned.source().stage() == CanonicalStage::Verification
         && related.len() == 2
         && related[0] == instruction.source().record_id()
         && lineage.iter().any(|record| record.source().record_id() == related[1])
-        && injection.exact_return_matches_delegated_correlation(returned.source().payload())
+        && injection.exact_return_matches_delegated_correlation(returned.source().payload());
+    if !correlated { return false; }
+    if action.kind() == JudgmentKind::RetryTest {
+        return action.next() == NextDecision::RetryCurrent
+            && judgment.source().related_source_record_ids() == [returned.source().record_id()];
+    }
+    use ody_application::services::{selective_verification::managed::execution, stage_transition};
+    // A reviewed Stage 8 reentry has several exact evidence links. Preserve its
+    // unsealed factual return, never excuse a missing or damaged sealed result.
+    stage_transition::reviews_verification_reentry(judgment, returned, canonical)
+        && lineage.iter().any(|row| row.source().record_id() == related[1]
+            && row.source().kind() == CanonicalSourceKind::RuntimeIdentityBinding
+            && row.source().related_source_record_ids().first() == Some(&related[0])
+            && instruction.order() < row.order() && row.order() < returned.order())
+        && lineage.iter().filter(|row| execution::is_record(row)).all(|row| {
+            execution::decode(row).is_ok_and(|receipt| receipt.injection_record_id != related[0]
+                || !matches!(receipt.event, execution::Event::Sealed { .. } | execution::Event::ResultPublished { .. }))
+        })
 }
 
 fn read_frozen_authority_reporter_input(

@@ -51,7 +51,11 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         return Ok(());
     }
     if is_help_request(&args) {
-        print_help();
+        if matches!(args.as_slice(), [group, command, _] if group == "cycle" && command == "failure-review") {
+            println!("{FAILURE_REVIEW_HELP}");
+        } else {
+            print_help();
+        }
         return Ok(());
     }
     if args.first().is_some_and(|value| value == "trace") {
@@ -108,7 +112,8 @@ pub(crate) fn is_help_request(args: &[String]) -> bool {
     match args {
         [value] => flag(value),
         [group, value] => matches!(group.as_str(), "cycle" | "memory" | "hook" | "report" | "project" | "trace" | "project-docs" | "verification" | "delegation" | "assist" | "output" | "code-evidence") && flag(value),
-        [group, command, value] => group == "memory" && matches!(command.as_str(), "save" | "list" | "read" | "restore") && flag(value),
+        [group, command, value] => flag(value) && matches!((group.as_str(), command.as_str()),
+            ("memory", "save" | "list" | "read" | "restore") | ("cycle", "failure-review")),
         _ => false,
     }
 }
@@ -199,6 +204,13 @@ pub(crate) fn json_string(value: &str) -> String {
     output
 }
 
+const FAILURE_REVIEW_HELP: &str = "cycle failure-review --repo-root <BootstrapRoot>\
+    \n    현재 연결된 루트로 최신 관측을 읽으세요. --db, --cycle-id와 --root-record-id는 생략하세요.\
+    \n    원래 오류, 현재 근거와 가능한 교정을 확인하세요. 기존 대기와 이전 효과를 보존하세요.\
+    \n    Ody가 진행할 수 없을 때만 record_argv_prefix를 사용하고(--root-record-id 포함) 다음을 추가하세요\
+    \n    --input-json <one JSON object with observation_id, classification=ody_progress_impossible, reason, unfinished>.\
+    \n    제출하면 즉시 실행이 종료됩니다. 거절된 입력이나 프로젝트 FAIL/UNRUN만으로는 종료가 정당화되지 않습니다.";
+
 fn print_help() {
     println!(
         "ody 명령어:\n\
@@ -208,7 +220,7 @@ fn print_help() {
          \n  report open --repo-root <BootstrapRoot> [--port <n>]\
          \n  report supplement-code --repo-root <BootstrapRoot> --cycle-id <id> --source-record-id <id> --input-file <verified-before-after.json>\
          \n  code-evidence context --repo-root <BootstrapRoot>\
-         \n  verification prepare --repo-root <BootstrapRoot> --input-json <fresh-v2-request>\
+         \n  verification prepare --repo-root <BootstrapRoot> --input-json <fresh-v2-or-revised-v3-request>\
          \n  verification run --repo-root <BootstrapRoot> --injection-record-id <id> --check-id <id>\
          \n  verification status --repo-root <BootstrapRoot> --run-id <id>\
          \n  verification read-evidence --repo-root <BootstrapRoot> --run-id <id> --path <exact-file> [--member <tar-member> --offset <bytes> --max-bytes <reply-budget> --sha256 <previous-page-hash>]\
@@ -223,6 +235,7 @@ fn print_help() {
          \n  memory save|list|read|restore --repo-root <path> --session-id <id> [--task <name>] [--input-json <notes>] [--query <text>] [--id <hash>] [--sections remaining,next_action|all] [--scope <saved-scope|all(list-only)>] [--batch-id <hash> --cursor <entry:page>]\
          \n  project-docs status|finish --repo-root <path> --cycle-id <id> --session-id <id> --turn-id <id> [--input-json <document-review>]\
          \n  cycle status --db <path> --cycle-id <id> [--repo-root <path>] [--format actionable|full] [--known-work-input-sha256 <64hex>]\
+         \n  {FAILURE_REVIEW_HELP}\
          \n  cycle transition --db <path> --cycle-id <id> [--repo-root <path>]\
          \n  cycle transition --db <path> --cycle-id <id> --repo-root <path> --record-id <id> --input-json stdin\
          \n  cycle context|verify|summary --db <path> --cycle-id <id>\
@@ -230,7 +243,7 @@ fn print_help() {
          \n  cycle prompt --db <path> --cycle-id <id> --snapshot-head-order <n>\
          \n    --snapshot-head-hash <64hex> --dispatch-id <id> --injection-record-id <id>\
          \n    --prompt-sha256 <64hex> --prompt-byte-length <n> [--repo-root <BootstrapRoot>] [--format reference|fields]\
-         \n    fields는 검증된 프롬프트 필드를 JSON으로 출력합니다. 기본 출력은 --repo-root가 있으면 파일 참조이며, 없으면 정확한 바이트입니다.\
+         \n    fields는 검증된 프롬프트 필드를 JSON으로 출력합니다. 기본 동작은 --repo-root가 있으면 파일 참조를, 없으면 정확한 바이트를 출력합니다.\
          \n  assist page|select|delegation|commands|verification|definition|diagnostic|case-append (--input-json <observed-data> | --input-stdin true) --max-bytes <total-output-budget> [--offset <UTF-8-byte-offset> --sha256 <original-hash>]\
          \n  output read --repo-root <BootstrapRoot> --id <supplied-reference> --max-bytes <total-output-budget> [--offset <UTF-8-byte-offset> --sha256 <original-hash>]\
          \n  trace list --cycle-id <id> [--db <path>]\

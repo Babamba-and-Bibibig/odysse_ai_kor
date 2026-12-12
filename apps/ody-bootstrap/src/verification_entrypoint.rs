@@ -149,14 +149,15 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
     }
     if action == "prepare" {
         let preparation = (|| -> Result<serde_json::Value> {
-            if !snapshot.state().attempt().is_some_and(|a| a.stage().number() == 8) {
-                return Err("prepare에는 현재 Stage 8 시도가 필요합니다".into());
-            }
+            let attempt = snapshot.state().attempt().filter(|a| a.stage().number() == 8)
+                .ok_or("prepare에는 현재 Stage 8 시도가 필요합니다")?;
             let raw = options.required_non_blank("input-json")?;
-            if managed::request_definition(raw)?.is_none() {
-                return Err("prepare에는 새 v2 정의가 필요합니다".into());
+            if !managed::is_managed(raw) {
+                return Err("prepare에는 새 관리형 요청이 필요합니다(개정 전에는 v2, v3는 저장된 최신 definition_revision을 포함해야 함)".into());
             }
-            let captured = verification_inputs::prepare_request(raw, project)?;
+            let captured = verification_inputs::prepare_request_for_attempt(
+                raw, project, cycle, attempt.sequence().get(),
+            )?;
             Ok(managed::review(&captured, records)?)
         })();
         let review = preparation.map_err(|error| {
@@ -292,17 +293,12 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
     ody_application::services::delegated_restriction_service::active(records, &injection)?.deny_program_start()?;
     let command = execution::command(&injection, records, check_id)?;
     managed::allow_start(&injection, records, check_id)?;
-    let declared = control_boundary_service::verification_evidence_files(
+    let (declared, runtime) = control_boundary_service::verification_command_paths(
         injection.stage_work_input(),
+        root.to_str().ok_or("유효하지 않은 루트")?,
         cycle,
         injection.attempt().sequence().get(),
     )?;
-    let runtime = control_boundary_service::verification_runtime_directories(
-        injection.stage_work_input(),
-        root.to_str().ok_or("잘못된 루트입니다")?,
-        cycle,
-        injection.attempt().sequence().get(),
-    );
     let executable = verification_inputs::command_executable(project, &command)
         .map_err(|error| format!("검증 검사 {check_id:?}: {error}"))?;
     ody_project_system::codex_hook::workspace_scope::verification_command_resolved(
@@ -312,7 +308,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         &executable,
         &declared,
         &runtime,
-    )?;
+    ).map_err(|error| format!("검증 검사 {check_id:?}: {error}. 이번 호출은 예약을 생성하지 않았습니다. 이전 결과를 보존하고 새 시도를 요청하기 전에 현재 정의에 따라 명령을 검토하세요."))?;
     // A valid project path is not permission for the Test delegate to modify product files.
     // Apply the same effect gate as direct host execution to the actual registered argv.
     let workdir = verification_inputs::project_path(project, &command.cwd)?;
@@ -394,6 +390,10 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
             // Hashing stays outside the control lock. A capture is not an OS write lock.
             let captured = verification_inputs::capture_for_injection(project, &injection)?;
             managed::matches_snapshot(&injection, &captured.snapshot)?;
+            let executable = captured.executables.get(check_id).ok_or("캡처된 실행파일이 없습니다")?;
+            ody_project_system::codex_hook::workspace_scope::verification_command_resolved(
+                root, project, &command, executable, &declared, &runtime,
+            )?;
             Ok(captured)
         }, |captured| {
             let executable = captured.executables.get(check_id).ok_or("캡처된 실행 파일이 없습니다")?;

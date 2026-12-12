@@ -114,6 +114,27 @@ pub struct OperationalFailureObservationV1 {
 impl OperationalFailureObservationV1 {
     /// Validates the immutable evidence shape and its original provenance.
     pub fn validate(&self, rows: &[StoredCanonicalSource]) -> Result<()> {
+        self.validate_fields()?;
+        self.head.resolve(rows)?;
+        let prior = rows.get(..self.head.order as usize).ok_or("failure head past canonical records")?;
+        self.root.resolve(prior)?;
+        let state = replay_ordered_records(prior).map_err(|e| e.to_string())?;
+        require(
+            self.matches_tip(prior, state),
+            "failure observation differs from its original root/state",
+        )
+    }
+
+    /// For read-only advice at an already validated tip. Historical review
+    /// still validates the original prefix independently via `validate`.
+    pub fn matches_snapshot(
+        &self,
+        snapshot: &super::canonical_evidence_service::CanonicalCycleSnapshot,
+    ) -> bool {
+        self.validate_fields().is_ok() && self.matches_tip(snapshot.records(), snapshot.state())
+    }
+
+    fn validate_fields(&self) -> Result<()> {
         require(
             self.schema == OBSERVATION_KIND
                 && text(&self.operation)
@@ -122,23 +143,20 @@ impl OperationalFailureObservationV1 {
                 && text(&self.session_id)
                 && text(&self.turn_id),
             "invalid failure observation",
-        )?;
-        let head = self.head.resolve(rows)?;
-        let root = self.root.resolve(&rows[..self.head.order as usize])?;
-        let state =
-            replay_ordered_records(&rows[..self.head.order as usize]).map_err(|e| e.to_string())?;
-        require(
-            head.source().cycle_id() == self.cycle_id
+        )
+    }
+
+    fn matches_tip(&self, rows: &[StoredCanonicalSource], state: CycleState) -> bool {
+        rows.last().is_some_and(|head| {
+            head.source().cycle_id() == self.cycle_id && EvidenceRef::of(head) == self.head
+        }) && latest_root(rows).is_some_and(|root| {
+            EvidenceRef::of(root) == self.root
                 && root.source().runtime().runtime_session_ref().value() == Some(&self.session_id)
                 && root.source().runtime().runtime_turn_ref().value() == Some(&self.turn_id)
-                && latest_root(&rows[..self.head.order as usize])
-                    .is_some_and(|r| EvidenceRef::of(r) == self.root)
-                && self.state_sha256 == CycleStateFingerprint::of(state).digest().to_string()
-                && state.attempt().is_some_and(|a| {
-                    a.stage().number() == self.stage && a.sequence().get() == self.attempt
-                }),
-            "failure observation differs from its original root/state",
-        )
+        }) && self.state_sha256 == CycleStateFingerprint::of(state).digest().to_string()
+            && state
+                .attempt()
+                .is_some_and(|a| a.stage().number() == self.stage && a.sequence().get() == self.attempt)
     }
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

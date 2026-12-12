@@ -1513,7 +1513,7 @@ pub fn route_stop_with_outcome(
                     Err(error) => format!("현재 행동 확인 불가: {}", error.unavailable_reason()),
                 };
                 CodexHookResponse::Continue.with_notice(format!(
-                    "작업싸이클이 차단되어 있습니다. {next} 실패 근거와 마지막 결과를 지금 알리세요. 새 사실 없는 status/help 반복은 복구가 아닙니다. 정상 대기는 원래 결과를 수신하고 실제 Ody 장애는 기존 failure-review와 현재 Stop으로 처리하세요."))
+                    "작업싸이클이 차단되어 있습니다. {next} 실패 근거와 마지막 결과를 지금 알리세요. 새 사실 없는 status/help 반복은 복구가 아닙니다. 정상 대기는 원래 결과를 수신하세요. Ody 장애로 진행할 수 없으면 현재 root가 cycle failure-review --repo-root <BootstrapRoot>로 조회하세요. 종료 판단을 제출하면 즉시 실행이 중단됩니다."))
             } else {
                 let next = match inspection.next_operation() {
                     Ok(operation) => format!(

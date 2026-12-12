@@ -343,7 +343,7 @@ fn route_stop_boundary_inner(
                     }
                     if contract.operation() == Some(ody_application::services::next_operation_service::NextOperation::ReviewPartialReport) {
                         return Ok(StopBoundaryOutcome::new(CodexHookResponse::Block { reason:
-                            "프로젝트 실패의 원래 근거와 미수행 역할을 partial-report로 검토하여 Stage 9 HTML 보고와 Stage 10 마감을 진행하세요. 프로젝트 FAIL을 Ody 고장으로 바꾸거나 이미 끝난 단계를 성공으로 표시하지 마세요. Ody 자체가 진행 불가이면 실제 오류를 failure-review로 기록하세요.".into()
+                            "프로젝트 실패의 원래 근거와 미수행 역할을 partial-report로 검토하여 Stage 9 HTML 보고와 Stage 10 마감을 진행하세요. 프로젝트 FAIL을 Ody 고장으로 바꾸거나 이미 끝난 단계를 성공으로 표시하지 마세요. Ody 장애로 진행할 수 없을 때만 현재 root가 cycle failure-review --repo-root <BootstrapRoot>로 조회하세요. 종료 판단을 제출하면 즉시 실행이 중단됩니다.".into()
                         }, None));
                     }
                     let reason = records
@@ -411,6 +411,24 @@ fn route_stop_boundary_inner(
                         return Ok(StopBoundaryOutcome::terminal_failure(format!(
                             "Ody Stop 실행 제약 검사 실패: {error}; 원래 실행 효과와 미완료 작업은 보존합니다."
                         )));
+                    }
+                    Ok(contract)
+                        if matches!(&selected_response, CodexHookResponse::Block { .. })
+                            && contract.operation().is_some()
+                            && root.cycle_id == cycle_id
+                            && input.observed_runtime_agent_id().is_none()
+                            && authority.as_ref().is_some_and(|a| {
+                                input.runtime_session_id() == a.runtime_session_id()
+                                    && validate_root_authority(root, a).is_ok()
+                            })
+                            && super::root_formal_turn_status_in_records(input, records)
+                                == super::RootFormalTurnStatus::Current =>
+                    {
+                        if let Some(response) = super::operational_failure::rejection_notice(
+                            root, &snapshot, &contract,
+                        ) {
+                            return Ok(StopBoundaryOutcome::new(response, None));
+                        }
                     }
                     _ => {}
                 }

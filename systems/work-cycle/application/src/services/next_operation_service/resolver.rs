@@ -183,7 +183,7 @@ pub(super) fn resolve(
             None,
             ExpectedEffect::NoMutation,
             None,
-            Some("Report the observed blocker and preserve existing results. Use an available reviewed report/recovery operation only for its stated purpose. Refresh status only for a missing fact or an actual input, result or authority change; repeated status is not progress. An actual Ody failure uses failure-review and current-root Stop, not new checks or delegation."),
+            Some("Report the observed blocker and preserve existing results. Use an available reviewed report/recovery operation only for its stated purpose. Refresh status only for a missing fact or an actual input, result or authority change. Repeated status is not progress. If Ody cannot proceed, the current root can read cycle failure-review --repo-root <BootstrapRoot>. A confirmed failure submission ends execution immediately."),
         ),
         CycleStateView::InterruptedHandoffComplete | CycleStateView::FinalClose | CycleStateView::EarlyTerminated(_) => projection
             .contract(

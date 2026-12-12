@@ -7,6 +7,7 @@ use super::{CodexHookInput, CodexHookResponse};
 use super::shell_directory::{ShellDirectory, validate_cd_flow};
 
 mod copy_paths;
+mod find_read;
 
 
 const PATH_KEYS: &[&str] = &[
@@ -85,7 +86,7 @@ pub fn verification_command_resolved(
     let program = executable.invocation.to_str().ok_or("유효하지 않은 실행 파일 경로")?.to_owned();
     let words = command.environment.iter().map(|(k,v)| format!("{k}={v}"))
         .chain(std::iter::once(program)).chain(command.args.iter().cloned())
-        .map(|value| Word { value, literal: true, quoted: true, redirection: false }).collect::<Vec<_>>();
+        .map(|value| Word { value, literal: true, quoted: true, shell_glob: false, redirection: false }).collect::<Vec<_>>();
     scope.command(&words, &mut cwd, true,
         Some(std::ffi::OsStr::new(command.environment.get("PATH").map(String::as_str).unwrap_or(""))))
         .map_err(|reason| format!(
@@ -113,46 +114,74 @@ pub fn verification_executable(
 /// Narrow reads allowed outside the managed runner. Unknown shell bodies never authorize execution.
 #[must_use]
 pub fn managed_read_only(input: &CodexHookInput, bootstrap_root: &Path) -> bool {
+    check_managed_read(input, bootstrap_root).is_ok()
+}
+
+/// Why a command could not use the managed runner's narrow read exception.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ManagedReadDenial {
+    /// First non-exact document, counted from one after the Git path separator.
+    DocumentPath(usize),
+    /// A specific shell diagnostic, including ambiguous cd control flow.
+    Shell(String),
+    /// No recognized read. The command need not be a verification run.
+    Other,
+}
+
+/// Same read decision used by withdrawal, termination and managed verification.
+///
+/// # Errors
+/// Returns the first failed check. Git operands are identified by position only.
+pub fn check_managed_read(input: &CodexHookInput, bootstrap_root: &Path) -> Result<(), ManagedReadDenial> {
+    use ManagedReadDenial::{Shell, Other};
     let Some(bash) = input.bash_pre_tool() else {
         return input.tool_activity().is_some_and(|tool| matches!(tool.tool_name,
-            "Read" | "read_file" | "view_image" | "Grep" | "Glob" | "write_stdin"));
+            "Read" | "read_file" | "view_image" | "Grep" | "Glob" | "write_stdin")).then_some(()).ok_or(Other);
     };
     let mut words = Vec::new();
-    let Ok(directory) = input.shell_working_directory() else { return false };
+    let directory = input.shell_working_directory().map_err(Shell)?;
     let mut cwd = ShellDirectory::new(directory.as_deref().unwrap_or(Path::new("")));
+    let project = bootstrap_root.join("project");
     let safe = |words: &[Word], cwd: &mut ShellDirectory| {
-        let Some(first) = words.first() else { return true };
+        let Some(first) = words.first() else { return Ok(()) };
         let name = Path::new(&first.value).file_name().and_then(|n| n.to_str()).unwrap_or("");
         if !matches!(first.value.as_str(), "cd" | "pwd")
-            && !super::product_effect::known_tool(first, &[], Some(cwd), &bootstrap_root.join("project"), None)
+            && !super::product_effect::known_tool(first, &[], Some(cwd), &project, None)
         {
-            return false;
+            return Err(Other);
         }
         // Reuse the same exact-purpose readers as Scope::command. The later scope and
         // actor gates still check every target; recognizing a reader grants no path access.
-        if management_git_read(words, cwd, bootstrap_root, &bootstrap_root.join("project")).is_some()
-            || name == "sqlite3" && readonly_sqlite_database(&words[1..]).is_some() {
-            return true;
+        if name == "git" {
+            return management_git_read(words, cwd, bootstrap_root, &project).map(|_| ());
+        }
+        if name == "sqlite3" && readonly_sqlite_database(&words[1..]).is_some() {
+            return Ok(());
         }
         if first.value == "cd" {
-            let Ok(target) = cwd.change(&words[1..]) else { return false; };
-            *cwd = target;
-            return true;
+            *cwd = cwd.change(&words[1..]).map_err(Shell)?;
+            return Ok(());
         }
-        matches!(name, "cat" | "head" | "tail" | "wc" | "nl" | "rg" | "grep" | "sed" | "ls" | "stat" | "shasum" | "pwd" | "ps" | "pgrep")
-            && read_only_reader(name, &words[1..]) && !reader_follows_links(name, &words[1..])
+        (matches!(name, "cat" | "head" | "tail" | "wc" | "nl" | "rg" | "grep" | "sed" | "ls" | "stat" | "shasum" | "pwd" | "ps" | "pgrep")
+            && read_only_reader(name, &words[1..]) && !reader_follows_links(name, &words[1..]))
+            .then_some(()).ok_or(Other)
     };
     let tokens = tokenize(bash.command());
-    if validate_cd_flow(&tokens).is_err() { return false; }
+    validate_cd_flow(&tokens).map_err(Shell)?;
     for token in tokens {
         match token {
             Token::Word(word) if word.literal && !word.redirection => words.push(word),
-            Token::Separator(_) => { if !safe(&words, &mut cwd) { return false; } words.clear(); },
-            _ => return false,
+            Token::Word(word) if !word.literal && words.first().is_some_and(|first|
+                Path::new(&first.value).file_name().is_some_and(|name| name == "sed")) =>
+                return Err(Shell(SED_EXPANSION.into())),
+            Token::Separator(_) => { safe(&words, &mut cwd)?; words.clear(); },
+            _ => return Err(Other),
         }
     }
     safe(&words, &mut cwd)
 }
+
+const SED_EXPANSION: &str = "sed 인수에 셸 확장이 있어 단순 조회로 확인할 수 없습니다. 끝 행을 뜻하는 $를 그대로 쓰려면 sed 식을 작은따옴표로 감싸세요.";
 
 /// Local work and delegation must fail closed if the installed mode cannot be resolved.
 #[must_use]
@@ -440,11 +469,11 @@ impl Scope<'_> {
         ))
     }
 
-    fn command(&self, words: &[Word], cwd: &mut ShellDirectory, fully_parsed: bool, inherited_path: Option<&std::ffi::OsStr>) -> Result<(), String> {
+    fn command(&self, shell_words: &[Word], cwd: &mut ShellDirectory, fully_parsed: bool, inherited_path: Option<&std::ffi::OsStr>) -> Result<(), String> {
         // Redirections belong to the shell and use its cwd before cd/env/nested commands.
         // Consume them before command options, whose values cannot swallow a shell operator.
         let mut arguments = Vec::new();
-        let mut tokens = words.iter();
+        let mut tokens = shell_words.iter();
         let mut redirects = Vec::new();
         let mut redirected_targets = 0;
         while let Some(word) = tokens.next() {
@@ -459,7 +488,7 @@ impl Scope<'_> {
         let words = arguments.as_slice();
         // A narrow root Git read must not grant authority to an opaque shell tail.
         let management_read = if fully_parsed {
-            management_git_read(words, cwd, self.bootstrap_root, self.project_root).filter(|_|
+            management_git_read(words, cwd, self.bootstrap_root, self.project_root).ok().filter(|_|
                 words.first().is_some_and(|program| super::product_effect::known_tool(
                     program, &[], Some(cwd), self.project_root, inherited_path)))
         } else { None };
@@ -470,7 +499,14 @@ impl Scope<'_> {
             (name == "sqlite3" && super::product_effect::known_tool(&words[position], &words[..position], Some(cwd), self.project_root, inherited_path))
                 .then(|| readonly_sqlite_database(&words[position + 1..])).flatten()
         });
-        let read = management_read.is_some() || sqlite_database.is_some() || executable_position.is_some_and(|position| {
+        let find = executable_position.filter(|&position| self.mode == WorkspaceMode::Maintenance
+            && Path::new(&words[position].value).file_name().is_some_and(|name| name == "find"))
+            .map(|position| find_read::split(&words[position + 1..]));
+        let find_listing = find.is_some_and(|(_, expression)| fully_parsed
+            && shell_words.iter().all(|word| word.literal && !word.shell_glob)
+            && find_read::listing(expression)
+            && super::product_effect::known_tool(&words[index], &words[..index], Some(cwd), self.project_root, inherited_path));
+        let read = find_listing || management_read.is_some() || sqlite_database.is_some() || executable_position.is_some_and(|position| {
                 let name = Path::new(&words[position].value).file_name().and_then(|name| name.to_str()).unwrap_or("");
                 matches!(name, "cat" | "head" | "tail" | "wc" | "nl" | "rg" | "grep" | "sed" | "ls" | "stat" | "shasum")
                     && read_only_reader(name, &words[position + 1..])
@@ -512,10 +548,12 @@ impl Scope<'_> {
         let args = &words[index + 1..];
         let name =
             Path::new(&executable.value).file_name().and_then(|name| name.to_str()).unwrap_or("");
-        // Locate the actual program selector before interpreting data operands.
-        // A -c inside script/module arguments must not hide the next file operand.
+        // Skip only known operand-free Python flags before the selector.
+        // A later -c can belong to a script or module and cannot hide a path.
         let selector = args.iter().enumerate().find(|(_, word)| !(word.literal
-            && matches!(name, "python" | "python3") && word.value == "-B"));
+            && matches!(name, "python" | "python3")
+            && word.value.strip_prefix('-').is_some_and(|flags|
+                !flags.is_empty() && flags.bytes().all(|b| matches!(b, b'B' | b'I')))));
         let interpreter_code = selector.filter(|(_, word)| word.literal
             && matches!((name, word.value.as_str()),
                 ("python" | "python3", "-c") | ("node" | "perl" | "ruby", "-e")))
@@ -551,6 +589,21 @@ impl Scope<'_> {
             if let Some(body) = args.get(1).filter(|word| word.literal) {
                 return self.shell_with_path(&body.value, cwd, search_path.as_deref());
             }
+        }
+        if let Some((roots, expression)) = find {
+            let acts_on_matches = !find_listing && find_read::acts_on_matches(expression);
+            let starts = roots.iter().filter(|word| word.literal).map(|word| word.value.as_str());
+            for root in starts.chain(roots.is_empty().then_some(".")) {
+                let path = self.check(cwd, root, find_listing)?;
+                if acts_on_matches && self.project_root.starts_with(&path) {
+                    return Err(self.project_root.display().to_string());
+                }
+            }
+            if find_listing {
+                // The shell's redirects and executable were checked independently above.
+                return self.check(cwd, ".", true).map(|_| ());
+            }
+            // Keep the ordinary operand checks for actions and unknown expressions.
         }
         if name == "cp" && fully_parsed
             && super::product_effect::known_tool(executable, &words[..index], Some(cwd), self.project_root, inherited_path)
@@ -834,7 +887,12 @@ impl Scope<'_> {
                 return Err(workdir.display().to_string());
             }
         } else {
-            self.check(&command_cwd, ".", self.mode == WorkspaceMode::Maintenance && read)?;
+            self.check(&command_cwd, ".", self.mode == WorkspaceMode::Maintenance && read)
+                .map_err(|reason| {
+                    if name == "sed" && args.iter().any(|word| !word.literal) {
+                        format!("{reason}. {SED_EXPANSION}")
+                    } else { reason }
+                })?;
         }
         Ok(())
     }
@@ -843,7 +901,20 @@ impl Scope<'_> {
 /// Only exact document reads can select their Bootstrap or project Git root.
 /// The returned separator is in `words` (including git), while command operands
 /// are indexed after git. No configuration injection, revisions or output files.
-fn management_git_read(words: &[Word], cwd: &Path, root: &Path, project_root: &Path) -> Option<usize> {
+fn management_git_read(words: &[Word], cwd: &Path, root: &Path, project_root: &Path) -> Result<usize, ManagedReadDenial> {
+    let (git_cwd, separator) = document_git_arguments(words, cwd, root, project_root)
+        .ok_or(ManagedReadDenial::Other)?;
+    for (index, word) in words[separator + 1..].iter().enumerate() {
+        if !(git_cwd == root && super::product_effect::exact_management_document_path(&git_cwd, root, &word.value)
+            || super::product_effect::exact_project_document_read_path(&git_cwd, project_root, &word.value))
+        {
+            return Err(ManagedReadDenial::DocumentPath(index + 1));
+        }
+    }
+    Ok(separator)
+}
+
+fn document_git_arguments(words: &[Word], cwd: &Path, root: &Path, project_root: &Path) -> Option<(PathBuf, usize)> {
     if !words.iter().all(|word| word.literal)
         || !matches!(words.first()?.value.as_str(), "git" | "/usr/bin/git")
     { return None; }
@@ -899,10 +970,7 @@ fn management_git_read(words: &[Word], cwd: &Path, root: &Path, project_root: &P
                     options.iter().any(|word| word.value == *flag))),
         _ => false,
     };
-    (allowed && words[separator + 1..].iter().all(|word|
-        (git_cwd == root && super::product_effect::exact_management_document_path(&git_cwd, root, &word.value))
-            || super::product_effect::exact_project_document_read_path(&git_cwd, project_root, &word.value)))
-        .then_some(separator)
+    allowed.then_some((git_cwd, separator))
 }
 
 /// Ody-owned databases, including SQLite's sidecars, are never direct tool write targets.

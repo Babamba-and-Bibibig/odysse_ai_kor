@@ -1613,14 +1613,20 @@ fn run_protected_cycle_with_preparer(args:&[String],stdin:&mut impl Read,
                         CanonicalEvidenceServiceError::Store(store_error)
                     )) if store_error.commit_effect() == CanonicalCommitEffect::ConfirmedNoCommit
                 );
-            let message = crate::operational_failure_entrypoint::diagnostic(bootstrap_root,
-                admission.canonical_database_path(), cycle_id,
-                ody_application::services::operational_failure_service::FailurePoint::ProtectedOperation,
-                admission.operation(), admission_id, &error.to_string().replace(raw_token, "[redacted]"),
-                if confirmed_no_commit { ody_application::services::operational_failure_service::FailureEffect::ConfirmedNoCommit }
-                else if report_started || crate::operational_failure_entrypoint::required_operation_failure(error.as_ref()) {
-                    ody_application::services::operational_failure_service::FailureEffect::Unknown
-                } else { ody_application::services::operational_failure_service::FailureEffect::NotStarted });
+            use ody_application::services::operational_failure_service::{FailureEffect, FailurePoint};
+            let redacted = error.to_string().replace(raw_token, "[redacted]");
+            let message = if confirmed_no_commit || report_started
+                || crate::operational_failure_entrypoint::required_operation_failure(error.as_ref())
+            {
+                crate::operational_failure_entrypoint::diagnostic(bootstrap_root,
+                    admission.canonical_database_path(), cycle_id, FailurePoint::ProtectedOperation,
+                    admission.operation(), admission_id, &redacted,
+                    if confirmed_no_commit { FailureEffect::ConfirmedNoCommit } else { FailureEffect::Unknown })
+            } else {
+                crate::operational_failure_entrypoint::indeterminate_execution(bootstrap_root,
+                    admission.canonical_database_path(), cycle_id, admission.operation(),
+                    admission_id, &redacted)
+            };
             eprintln!("{message}");
             if confirmed_no_commit {
                 match store.mark_confirmed_no_effect(admission_id) {
@@ -2590,9 +2596,12 @@ fn handle_project_response_in_phase(
         }
         let memory_command = input.bash_pre_tool().and_then(|bash| {
             let arguments = parse_single_shell_command(bash.command()).ok()?;
+            if !crate::short_term_memory_entrypoint::is_command(&arguments) { return None; }
             let executable = current_hook_executable().ok()?;
-            (arguments.first().map(String::as_str) == executable.to_str()
-                && crate::short_term_memory_entrypoint::is_command(&arguments)).then_some(arguments)
+            let program = Path::new(&arguments[0]);
+            (executable.to_str() == Some(arguments[0].as_str())
+                || program.file_name()?.to_str()?.starts_with("xavi-bootstrap-"))
+                .then_some((bash, arguments, executable))
         });
         let document_command = input.bash_pre_tool().and_then(|bash| {
             let arguments = parse_single_shell_command(bash.command()).ok()?;
@@ -2605,13 +2614,38 @@ fn handle_project_response_in_phase(
                 reason: "project-docs에는 진행 중인 프로젝트 문서 마감이 필요합니다; Ody 유지보수는 프로젝트 쓰기 권한을 부여하지 않습니다".into(),
             });
         }
-        if let Some(arguments) = &memory_command {
+        let mut memory_response = CodexHookResponse::Continue;
+        if let Some((bash, arguments, active)) = &memory_command {
             if input.observed_runtime_agent_id().is_some()
                 || !crate::short_term_memory_entrypoint::actor_command_matches(arguments, bootstrap_root, input.runtime_session_id())
             {
                 return Ok(CodexHookResponse::DenyPreTool {
                     reason: "Ody 메모리에는 현재 루트와 정확히 일치하는 작업공간/세션이 필요합니다".to_owned(),
                 });
+            }
+            if !matches!(association, ProjectHookAssociation::Unbound | ProjectHookAssociation::Bound(_)) {
+                return Ok(CodexHookResponse::DenyPreTool {
+                    reason: "Ody 메모리에는 확정된 작업공간 연결이 필요합니다".to_owned(),
+                });
+            }
+            if !ody_project_system::short_term_memory::MemoryStore::enabled(bootstrap_root).unwrap_or(false) {
+                return Ok(CodexHookResponse::DenyPreTool {
+                    reason: "Ody 메모리를 사용할 수 없습니다. ./ody memory status를 확인하세요.".to_owned(),
+                });
+            }
+            if active.to_str() != Some(arguments[0].as_str()) {
+                // An update can replace the payload between UserPromptSubmit and PreToolUse.
+                // Validate just the retained artifact, then emit only the CURRENT executable.
+                if !manager.matches_retained_payload(Path::new(&arguments[0]), active).unwrap_or(false) {
+                    return Ok(CodexHookResponse::DenyPreTool {
+                        reason: "Ody 메모리가 이전 실행파일을 검증하지 못했습니다. 현재 메모리 명령을 사용하세요.".to_owned(),
+                    });
+                }
+                let mut updated = arguments.clone();
+                updated[0] = path_text(active, "설치된 실행파일")?.to_owned();
+                memory_response = CodexHookResponse::AllowPreToolWithUpdatedInput {
+                    updated_input: bash.updated_input_with_command(&encode_single_shell_command(&updated)?)?,
+                };
             }
         }
         let ody_control = input.bash_pre_tool().is_some_and(|bash| {
@@ -2817,9 +2851,14 @@ fn handle_project_response_in_phase(
                         && root_formal_turn_status_in_records(input, records) == RootFormalTurnStatus::Current;
                     let root_id = ody_application::services::control_boundary_service::root_turn_recovery::latest_root(records)
                         .map(|r| r.source().record_id());
-                    return Ok(if crate::operational_failure_entrypoint::matches_scope(arguments, bootstrap_root, root_id, is_root) {
-                        CodexHookResponse::Continue
-                    } else { CodexHookResponse::DenyPreTool { reason: "실패 검토에는 정확히 일치하는 현재 루트와 작업공간이 필요합니다".into() } });
+                    return Ok(match crate::operational_failure_entrypoint::validate_scope(arguments, bootstrap_root, root_id, is_root) {
+                        Ok(()) => CodexHookResponse::Continue,
+                        Err(error) => CodexHookResponse::DenyPreTool {
+                            reason: if is_root {
+                                format!("{error}. 다음 명령으로 조회하세요: cycle failure-review --repo-root <BootstrapRoot>.")
+                            } else { error.to_string() },
+                        },
+                    });
                 }
                 if let Some(response) = project_documents::pre(
                     &bound_root, records, input, document_command.as_deref(),
@@ -2958,7 +2997,7 @@ fn handle_project_response_in_phase(
                         reason: "코드 근거에는 현재 실행 주체, 정확한 지시 주입과 작업공간이 필요합니다".into(),
                     }});
                 }
-                if let Some(arguments) = &memory_command {
+                if let Some((_, arguments, _)) = &memory_command {
                     // FinalClose freezes the canonical turn. Working notes still belong to
                     // the durable current root in a later conversation turn, not to a child
                     // or an earlier formal turn, and do not resume project execution.
@@ -2973,7 +3012,7 @@ fn handle_project_response_in_phase(
                         && (root_formal_turn_status_in_records(input, records) == RootFormalTurnStatus::Current
                             || terminal_root)
                         && crate::short_term_memory_entrypoint::actor_command_matches(arguments, bootstrap_root, input.runtime_session_id());
-                    return Ok(if allowed { CodexHookResponse::Continue } else {
+                    return Ok(if allowed { memory_response } else {
                         CodexHookResponse::DenyPreTool { reason: "Ody 메모리에는 현재 정식 루트와 정확히 일치하는 작업공간/세션이 필요합니다".to_owned() }
                     });
                 }
@@ -3077,6 +3116,9 @@ fn handle_project_response_in_phase(
                 context
             }
             ProjectHookAssociation::Unbound => {
+                if memory_command.is_some() {
+                    return Ok(memory_response);
+                }
                 if input.stop().is_some() {
                     return Ok(operational_exit::reconcile_terminal_stop(&manager, installation_id, bootstrap_root, input)
                         .unwrap_or_else(|error| CodexHookResponse::Continue.with_notice_kind(CodexHookNoticeKind::Error, format!(

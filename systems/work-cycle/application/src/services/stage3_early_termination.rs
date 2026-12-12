@@ -239,14 +239,29 @@ pub fn append(
         .map_err(|e| e.to_string())?;
     Ok(())
 }
-/// Presents original evidence and the minimal explicit review, without authorizing execution.
+fn correction_text(source: &CanonicalSourceEnvelope) -> Result<String> {
+    // The control service verifies the wait, plan and (for hook input) captured prompt links.
+    // A direct two-link correction is already user text, even if it looks like JSON.
+    if let [_, _] = source.related_source_record_ids() {
+        return Ok(String::from_utf8_lossy(source.payload()).into_owned());
+    }
+    #[derive(Deserialize)]
+    struct Submission {
+        prompt: String,
+    }
+    serde_json::from_slice::<Submission>(source.payload())
+        .map(|submission| submission.prompt)
+        .map_err(|error| error.to_string())
+}
+
+/// Presents the original user text and exact review references, without authorizing execution.
 pub fn describe(rows: &[StoredCanonicalSource], state: CycleState) -> Result<Value> {
     let c = correction(rows, state)?;
     let p = plan(rows, c)?;
     let original =
         DelegatedPlanAuthority::decode(p.source().payload()).map_err(|e| e.to_string())?;
     Ok(json!({"schema":"ody.stage3-early-termination.v1", "execution_authorized":false,
-        "original_plan":original.orchestra_plan(), "actual_user_correction":String::from_utf8_lossy(c.source().payload()),
+        "original_plan":original.orchestra_plan(), "actual_user_correction":correction_text(c.source())?,
         "request_shape": {"head_record_id":rows.last().map(|r|r.source().record_id()),
             "root_record_id":latest_root(rows).map(|r|r.source().record_id()), "correction_record_id":c.source().record_id(),
             "plan_record_id":p.source().record_id(), "plan_revision":original.orchestra_plan_revision(),
@@ -258,15 +273,35 @@ pub fn briefing(
     row: &StoredCanonicalSource,
     cleanup: &str,
 ) -> Result<String> {
+    render(rows, row, cleanup, correction_text)
+}
+
+/// Reproduce the exact pre-existing bytes hashed by history preparation, binding and recovery.
+/// This includes the original transport payload and must never be displayed to a user.
+pub fn history_binding_text(
+    rows: &[StoredCanonicalSource],
+    row: &StoredCanonicalSource,
+    cleanup: &str,
+) -> Result<String> {
+    render(rows, row, cleanup, |source| {
+        std::str::from_utf8(source.payload()).map(str::to_owned).map_err(|error| error.to_string())
+    })
+}
+
+fn render(
+    rows: &[StoredCanonicalSource],
+    row: &StoredCanonicalSource,
+    cleanup: &str,
+    correction: fn(&CanonicalSourceEnvelope) -> Result<String>,
+) -> Result<String> {
     let data = decode(row.source())?;
     let original = DelegatedPlanAuthority::decode(data.plan.resolve(rows)?.source().payload())
         .map_err(|e| e.to_string())?;
-    let raw = std::str::from_utf8(data.correction.resolve(rows)?.source().payload())
-        .map_err(|e| e.to_string())?;
+    let request = correction(data.correction.resolve(rows)?.source())?;
     Ok(format!(
         "1. 최초 계획\n{}\n\n2. 실제 사용자 변경 요청\n{}\n\n3. 변경 계획\n{}\n\n4. Stage3 조기 종료\n사유: {}\nDB 상태: EarlyTerminated (Stage3 시도 {}, 기록 {}, 시각 {}). {}\n\n5. 새 작업 시작\n다음 요청을 새 채팅 입력으로 직접 보내세요. 자동으로 시작하지 않습니다.\n\njob_cycle start) {}",
         original.orchestra_plan(),
-        raw,
+        request,
         data.request.changed_plan,
         data.request.reason,
         data.attempt,

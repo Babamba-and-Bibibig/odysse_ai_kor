@@ -282,6 +282,12 @@ pub fn request_definition(text: &str) -> Result<Option<Definition>> {
 
 /// Compiles a fresh caller request with values supplied by the filesystem adapter.
 pub fn capture_request(text: &str, snapshot: Snapshot) -> Result<String> {
+    capture_request_with_ready_order(text, snapshot).map(|(captured, _)| captured)
+}
+
+/// Return selected checks with captured inputs in validated execution order.
+/// The serialized work keeps every unavailable check and the full order.
+pub fn capture_request_with_ready_order(text: &str, snapshot: Snapshot) -> Result<(String, Vec<String>)> {
     let request: Request = serde_json::from_str(text).map_err(|e| e.to_string())?;
     validate_request_version(text, &request)?;
     validate_snapshot(&request.definition, &snapshot)?;
@@ -338,7 +344,11 @@ pub fn capture_request(text: &str, snapshot: Snapshot) -> Result<String> {
         }
     }
     shape(&work)?;
-    serde_json::to_string(&work).map_err(|e| e.to_string())
+    let captured = serde_json::to_string(&work).map_err(|e| e.to_string())?;
+    if let Some(unavailable) = work.managed.as_ref().and_then(|m| m.snapshot.unavailable_checks.as_ref()) {
+        work.execution_order.retain(|id| !unavailable.contains_key(id));
+    }
+    Ok((captured, work.execution_order))
 }
 
 fn validate_request_version(text: &str, request: &Request) -> Result<()> {

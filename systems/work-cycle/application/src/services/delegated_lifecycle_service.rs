@@ -3151,9 +3151,8 @@ fn validate_injection_authority(
     if super::stage_transition::is_record(previous) {
         let data = super::stage_transition::decode(previous.source())
             .map_err(|_| DelegatedLifecycleError::InvalidSource("invalid transition input"))?;
-        let context = super::stage_transition::instruction_context(&data)
-            .map_err(|_| DelegatedLifecycleError::InvalidSource("invalid transition context"))?;
-        if !injection.cautions().contains(&context) {
+        if !super::stage_transition::has_instruction_context(&data, injection.cautions())
+            .map_err(|_| DelegatedLifecycleError::InvalidSource("invalid transition context"))? {
             return Err(DelegatedLifecycleError::InvalidSource("new instruction omitted its transition selection"));
         }
     }

@@ -552,8 +552,36 @@ pub fn capture_for_injection(root: &Path, injection: &ody_domain::canonical_dele
     capture_with_baseline(root,&definition,Some(&baseline))
 }
 
-/// Production dispatch boundary: supplied hashes cannot enter through the v2 request decoder.
+/// Capture only, without an attempt or any claim of command eligibility.
 pub fn prepare_request(text: &str, root: &Path) -> Result<String> {
     let Some(definition) = managed::request_definition(text)? else { return Ok(text.to_owned()) };
     Ok(managed::capture_request(text, capture(root, &definition)?)?)
+}
+
+/// Fresh preparation and dispatch use the runner's policy on this attempt's
+/// actual argv. Neither execution authority nor a reservation is created here.
+pub fn prepare_request_for_attempt(
+    text: &str, project: &Path, cycle: &str, attempt: u64,
+) -> Result<String> {
+    use ody_application::services::control_boundary_service::verification_command_paths;
+    let Some(definition) = managed::request_definition(text)? else { return Ok(text.to_owned()) };
+    let captured = capture_resolved(project, &definition)?;
+    let (request, order) = managed::capture_request_with_ready_order(text, captured.snapshot)?;
+    let root = project.parent().ok_or("ProjectRoot has no BootstrapRoot")?;
+    let root_text = root.to_str().ok_or("invalid BootstrapRoot")?;
+    let (evidence, runtime) = verification_command_paths(&request, root_text, cycle, attempt)?;
+    let commands = definition.checks.iter().map(|c| (&c.id, &c.command)).collect::<BTreeMap<_, _>>();
+    for id in order {
+        let tool = captured.executables.get(&id).ok_or("captured executable is missing")?;
+        let mut command = *commands.get(&id).ok_or("verification command is missing")?;
+        let resolved;
+        if !command.argument_bindings.is_empty() {
+            resolved = managed::resolve_command(command, cycle, attempt, root_text)?;
+            command = &resolved;
+        }
+        crate::codex_hook::workspace_scope::verification_command_resolved(
+            root, project, command, tool, &evidence, &runtime,
+        ).map_err(|error| format!("verification check {id:?} command: {error}"))?;
+    }
+    Ok(request)
 }

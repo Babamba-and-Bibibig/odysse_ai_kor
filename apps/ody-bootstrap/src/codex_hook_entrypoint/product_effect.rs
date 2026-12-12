@@ -84,17 +84,23 @@ pub(super) fn verification_review_wait(
 }
 
 pub(super) fn managed_execution_gate(input: &CodexHookInput, snapshot: &CanonicalCycleSnapshot, bootstrap_root: &Path) -> EntryResult<Option<CodexHookResponse>> {
+    use ody_project_system::codex_hook::workspace_scope::{check_managed_read, ManagedReadDenial};
     if input.is_pre_tool_use() && input.bash_pre_tool().is_some()
         && matches!(snapshot.state().view(), CycleStateView::Active(a)
             if a.stage() == CanonicalStage::Verification)
     {
         let view = DelegatedLifecycleService::project_snapshot(snapshot.records(), snapshot.state())?;
         if view.injection().is_some_and(|i| ody_application::services::selective_verification::managed::is_managed(i.stage_work_input()))
-            && !ody_project_system::codex_hook::workspace_scope::managed_read_only(input, bootstrap_root)
+            && let Err(denial) = check_managed_read(input, bootstrap_root)
         {
-            return Ok(Some(CodexHookResponse::DenyPreTool {
-                reason: "이 Stage 8은 검사별 실행 기록을 사용합니다. 검사는 주입된 verification run 명령으로 실행하고, 재전달·불명확한 종료는 verification status로 기존 실행을 조회하세요.".into(),
-            }));
+            let reason = match denial {
+                ManagedReadDenial::DocumentPath(position) => format!(
+                    "Git 문서 조회에서 -- 뒤 {position}번째 경로를 허용된 문서로 확인할 수 없습니다. 저장소 위치를 확인하고 와일드카드나 링크 없이 정확한 문서 경로를 지정하세요."
+                ),
+                ManagedReadDenial::Shell(reason) => reason,
+                ManagedReadDenial::Other => "이 Stage 8에서 명령 전체를 허용된 조회로 확인할 수 없습니다. 조회는 경로와 인수를 명시해 별도로 요청하세요. 실제 검사는 주입된 verification run 명령으로 실행하고, 재전달·불명확한 종료는 verification status로 기존 실행을 조회하세요.".into(),
+            };
+            return Ok(Some(CodexHookResponse::DenyPreTool { reason }));
         }
     }
     Ok(None)

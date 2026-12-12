@@ -88,6 +88,6 @@ pub fn view(
             "can_seal_under_current_evidence":seal.is_ok() && actor.is_ok(),
             "reason":seal.err().or_else(|| actor.err())},
         "host_permission":"unknown","fresh_input_integrity":"rechecked-at-execution",
-        "instruction":"이는 현재 정식 기록의 조건이지 새로운 권한이 아닙니다. 원래 담당은 원래 run/result 명령을 사용하며, 현재 실행 주체·입력·제한·예약·호스트 권한·중단 보호 조건은 실행 시 다시 확인합니다. 봉인되었거나 반환된 할당은 재개할 수 없습니다."}),
+        "instruction":"이 조건은 저장된 근거만 반영합니다. 원래 담당은 자신의 원래 run/result 명령을 사용합니다. 실행 시 요청 주체, 명령 경로, 입력, 제한, 예약, 호스트 권한과 중단 보호 조건을 다시 확인합니다. 봉인되거나 반환된 배정은 재개할 수 없습니다."}),
     )
 }

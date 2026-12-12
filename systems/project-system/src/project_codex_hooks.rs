@@ -1054,6 +1054,17 @@ impl ProjectCodexHookManager {
         Ok(true)
     }
 
+    /// Verifies the old program path in a cached instruction for this installation.
+    /// This identifies stale input only. The old program must never be executed.
+    ///
+    /// # Errors
+    /// Returns an error if the current installation or retained bytes cannot be verified.
+    pub fn matches_retained_payload(&self, candidate: &Path, active: &Path) -> ProjectCodexHooksResult<bool> {
+        Ok(candidate != active
+            && self.resolve_dispatch_target()?.executable_path() == active
+            && crate::project_codex_hook_store::matches_versioned_payload(&self.repository_root, candidate)?)
+    }
+
     /// Resolves the active payload selected by the immutable stable gate.
     ///
     /// This accepts both the installed configuration and its exact disabled form so a cached gate

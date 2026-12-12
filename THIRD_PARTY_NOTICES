@@ -1,8 +1,6 @@
 Ody 제삼자 구성요소 고지
 
-Ody 원저작물의 비상업 라이선스는 외부 의존성의 라이선스를 변경하지 않습니다.
 제삼자 구성요소에는 각각의 라이선스·저작권·출처 표시가 유지됩니다.
-루트 LICENSE는 해당 라이선스로 배포되는 원저작 자료에만 적용됩니다.
 
 이 소스 저장소는 아래 Rust 의존성의 소스를 직접 포함하지 않습니다. Cargo가 Cargo.lock에 따라 별도 라이선스가 적용되는 소스를 가져옵니다. 목록에는 결정된 빌드·개발·플랫폼 의존성이 포함되므로 모든 실행 파일에 들어가는 라이브러리 목록과 같지 않습니다.
 아래 라이선스 표현은 고정된 크레이트 메타데이터에서 복사했습니다. 각 크레이트의 소스 압축 파일에 적용 라이선스와 출처 고지가 있습니다. 제삼자 코드나 컴파일된 구성요소를 포함해 재배포할 때는 해당 원저작자의 조건과 고지를 보존해야 합니다. 이 목록은 그 조건과 고지를 대체하지 않습니다.
@@ -30,6 +28,7 @@ digest | 0.10.7 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/digest/0.1
 digest | 0.11.3 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/digest/0.11.3/download
 fallible-iterator | 0.3.0 | MIT/Apache-2.0 | https://crates.io/api/v1/crates/fallible-iterator/0.3.0/download
 fallible-streaming-iterator | 0.1.9 | MIT/Apache-2.0 | https://crates.io/api/v1/crates/fallible-streaming-iterator/0.1.9/download
+filetime | 0.2.29 | MIT/Apache-2.0 | https://crates.io/api/v1/crates/filetime/0.2.29/download
 find-msvc-tools | 0.1.9 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/find-msvc-tools/0.1.9/download
 fs2 | 0.4.3 | MIT/Apache-2.0 | https://crates.io/api/v1/crates/fs2/0.4.3/download
 generic-array | 0.14.7 | MIT | https://crates.io/api/v1/crates/generic-array/0.14.7/download
@@ -62,10 +61,12 @@ shlex | 2.0.1 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/shlex/2.0.1/
 smallvec | 1.15.1 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/smallvec/1.15.1/download
 syn | 2.0.117 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/syn/2.0.117/download
 syn | 3.0.6 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/syn/3.0.6/download
+tar | 0.4.46 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/tar/0.4.46/download
 thiserror | 2.0.21 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/thiserror/2.0.21/download
 thiserror-impl | 2.0.21 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/thiserror-impl/2.0.21/download
 tungstenite | 0.30.0 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/tungstenite/0.30.0/download
 typenum | 1.20.1 | MIT OR Apache-2.0 | https://crates.io/api/v1/crates/typenum/1.20.1/download
+unicode-general-category | 1.1.0 | Apache-2.0 | https://crates.io/api/v1/crates/unicode-general-category/1.1.0/download
 unicode-ident | 1.0.24 | (MIT OR Apache-2.0) AND Unicode-3.0 | https://crates.io/api/v1/crates/unicode-ident/1.0.24/download
 uuid | 1.24.0 | Apache-2.0 OR MIT | https://crates.io/api/v1/crates/uuid/1.24.0/download
 vcpkg | 0.2.15 | MIT/Apache-2.0 | https://crates.io/api/v1/crates/vcpkg/0.2.15/download
