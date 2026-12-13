@@ -297,7 +297,7 @@ Stage5~8 수락 검사와 next-operation은 같은 decoder의 `return_validation
 
 불변 산출물 해시와 정확한 프로젝트 이력 연결을 보존한다. 게시 성공은 루프백 서버 접근이나 브라우저 표시 성공을 입증하지 않는다. 시작·중지·교체 전에 실행 파일·인스턴스·포트·현재 게시본·수명주기 잠금 소유권을 맞춘다. 알 수 없는 상태나 다른 프로세스를 제거하지 않는다. 접근 불가는 사실대로 남기며 저장된 접근 결과를 좋게 만들려고 완료된 FinalClose를 재실행하지 않는다.
 
-`project_report_runtime.rs`의 `parse_http_request`·`allowed_report_origin`은 단일 Host가 127.0.0.1/localhost와 실제 서버 포트를 가리키는지 확인한다. 기존 네이티브 요청에서 Host 포트를 생략하면 실제 로컬 포트로 해석한다. Origin이 있으면 같은 HTTP 주소·포트여야 한다. 누락·중복·잘못된 헤더와 외부 출처는 근거 조회나 종료 처리 전에 거절한다. 루프백 bind만으로 외부 페이지의 접근을 막았다고 가정하지 않는다. 브라우저 열기는 명시적 `report open` 경로이며 macOS Chrome과 Linux의 정해진 Chrome/Chromium 경로를 사용하고 시크릿 창 인수와 URL 인수를 구분한다. 화면 없는 환경은 `report start`가 반환한 주소를 이용하며 원격 환경의 같은 포트 SSH 터널은 README의 안내를 따른다. 서버·브라우저 운영 결과를 개발 근거로 다시 넣거나 운영 오류를 이유로 확정된 개발 결과·발행물을 바꾸지 않는다.
+`project_report_runtime.rs`의 `parse_http_request`·`allowed_report_origin`은 단일 Host가 127.0.0.1/localhost와 실제 서버 포트를 가리키는지 확인한다. 기존 네이티브 요청에서 Host 포트를 생략하면 실제 로컬 포트로 해석한다. Origin이 있으면 같은 HTTP 주소·포트여야 한다. 누락·중복·잘못된 헤더와 외부 출처는 근거 조회나 종료 처리 전에 거절한다. 루프백 bind만으로 외부 페이지의 접근을 막았다고 가정하지 않는다. 브라우저 열기는 명시적 `report open` 경로이며 macOS Chrome과 Linux의 정해진 Chrome/Chromium 경로를 사용하고 시크릿 창 인수와 URL 인수를 구분한다. 브라우저를 자동으로 열지 않을 때는 `report start`가 반환한 로컬 주소를 사용한다. 브라우저 탐색 경로만으로 지원 운영체제를 판단하지 않는다. 지원 범위는 [01의 인수 조건](01_full_implementation_plan.md)을 따른다. 서버·브라우저 운영 결과를 개발 근거로 다시 넣거나 운영 오류를 이유로 확정된 개발 결과·발행물을 바꾸지 않는다.
 
 FreshExecution FinalClose는 `begin_execution` 전에 실제 프로세스의 loopback bind/connect 요구를 확인한다. 실패는 `PreEffectRejected`로 남기며 canonical·History·서버 상태를 변경하지 않는다. 새 권한 호출은 새 tool-use와 현재 연산을 사용한다. ExactStoredReplay·다른 연산에 이 사전 검사를 추가하거나 효과 불명·완료 명령을 재실행하지 않는다. 사전 확인은 실제 서버 소유권·readiness·current binding을 대신하지 않으며 Indeterminate 상태를 임의 교체하지 않는다.
 
@@ -581,7 +581,7 @@ raw 조회 인덱스 설치는 writer 준비 경로가 소유하며 query-only r
 
 ### 공개 범위·문서·스킬 정본
 
-선별한 소스와 새 언어별 문서를 배포하며 개발자 Git 이력·프로젝트·DB·설치 훅·인증 정보·컴퓨터 경로·기억·캐시·로그를 포함하지 않는다. 설치기 실행 전에 소스를 빌드한다. 소스 갱신·컴파일 실행 파일·설치 본문·호스트 훅 적재·실제 동작은 별개 결과다. 갱신 중 사용자 상태와 수명주기 수신 확인서를 보존하고 개발자 설치 신원을 복사하지 않는다. `project_codex_hooks`의 setup-plan/setup/status에 전달할 정확한 대상 root와 실제 빌드 payload의 digest·권한을 확인한다. 개발 작업공간 설치 요청을 다른 root의 배포판 교체로 확대하거나 별도 GitHub 업데이트 대상에 진단 후보를 직접 설치하지 않는다. 개발 저장소 commit/push는 언어별 게시·수신자 업데이트가 아니다. 같은 root의 갱신은 installation 관계를 유지하고 receipt 저장 뒤 설정 반영 전 중단도 정확한 후보로 재개한다. 잘못된 대상을 복원할 때는 원래 실행파일·저장 형식의 호환, 설치 ID·훅·활성/대기 연결·원장을 보존하고 상태 복원을 전체 파일 무변경으로 보고하지 않는다. 다른 root의 receipt를 경로 치환해 이식하거나 시간만으로 잠금/staging을 삭제하지 않는다. 제삼자 구성요소의 고지와 출처를 보존한다.
+선별한 소스와 새 언어별 문서를 배포하며 개발자 Git 이력·프로젝트·DB·설치 훅·인증 정보·컴퓨터 경로·기억·캐시·로그를 포함하지 않는다. 설치기 실행 전에 소스를 빌드한다. 소스 갱신·컴파일 실행 파일·설치 본문·호스트 훅 적재·실제 동작은 별개 결과다. 갱신 중 사용자 상태와 수명주기 수신 확인서를 보존하고 개발자 설치 신원을 복사하지 않는다. `project_codex_hooks`의 setup-plan/setup/status에 전달할 정확한 대상 root와 실제 빌드 payload의 digest·권한을 확인한다. 개발 작업공간 설치 요청을 다른 root의 배포판 교체로 확대하거나 별도 GitHub 업데이트 대상에 진단 후보를 직접 설치하지 않는다. 개발 저장소 commit/push는 언어별 게시·수신자 업데이트가 아니다. 같은 root의 갱신은 installation 관계를 유지하고 receipt 저장 뒤 설정 반영 전 중단도 정확한 후보로 재개한다. 잘못된 대상을 복원할 때는 원래 실행파일·저장 형식의 호환, 설치 ID·훅·활성/대기 연결·원장을 보존하고 상태 복원을 전체 파일 무변경으로 보고하지 않는다. 다른 root의 receipt를 경로 치환해 이식하거나 시간만으로 잠금/staging을 삭제하지 않는다. 제3자 구성요소의 고지와 출처를 보존한다.
 
 `skills/link.py`는 표준 연결만 추가하고 기존 스킬·부모 디렉터리 링크·MCP 설정을 덮지 않는다. 실제 탐색 디렉터리를 기준으로 상대 링크를 만들어 기존 공유 폴더 구성을 보존한다. `start.command`는 빌드 성공 뒤 등록하며 공개 배포는 정확한 번들 파일만 포함한다. 개인 `skills/`·`.agents/` 자료와 인증은 공개·Git 대상에 확대하지 않고 갱신 때 보존한다.
 
@@ -595,7 +595,7 @@ raw 조회 인덱스 설치는 writer 준비 경로가 소유하며 query-only r
 
 ### 최초 설치·실행 진입·업데이트 호환
 
-시작 명령은 필수 도구·소스·출력 경로가 요구되는 일반 파일/디렉터리인지 확인하고 사용자 PC에서 `cargo build --release --locked`로 소스를 빌드한다. 빌드와 실행파일 확인은 Git 준비·프로젝트 준비·훅 설치보다 먼저 끝나야 한다. 빌드 실패를 기존 실행파일로 우회하거나 설치 설정을 먼저 바꾸지 않는다. 도구체인·사전 빌드 실행파일은 공급하거나 자동 설치하지 않는다. 빌드·소스 게시 성공을 설치 본문 갱신·호스트 적재 성공으로 보고하지 않는다.
+시작 명령은 필수 도구·소스·출력 경로가 요구되는 일반 파일/디렉터리인지 확인하고 사용자 PC에서 `cargo build --release --locked`로 소스를 빌드한다. 빌드와 실행파일 확인은 Git 준비·프로젝트 준비·훅 설치보다 먼저 끝나야 한다. 빌드 실패를 기존 실행파일로 우회하거나 설치 설정을 먼저 바꾸지 않는다. 사용자가 준비한 도구를 사용하고 설치 과정에서 도구체인을 자동으로 바꾸지 않는다. 빌드·소스 게시 성공을 설치 본문 갱신·호스트 적재 성공으로 보고하지 않는다.
 
 `start.command`·`ody::build_candidate`는 같은 Cargo 호출의 `compiler-artifact`에서 요청한 bin의 실제 실행파일 하나를 선택한다. 빌드는 해당 소스 디렉터리에서 실행해 Cargo 설정을 적용하고, `.cargo/config.toml`·`CARGO_BUILD_TARGET`으로 출력이 달라져도 고정 release/debug 경로로 우회하지 않는다. 성공 종료 뒤 결과 없음·복수·빌드 폴더 밖·실행 불가 파일이면 기존 설치를 보존하며 중단한다. updater의 로그·작업별 후보 복사·setup-plan/setup 순서를 유지한다. 설치 검증 뒤 `finish_install`이 `target/release/ody`에 만드는 호환용 사본은 빌드 결과를 추정하는 경로가 아니다. 독립 updater에 개발용 배포 모듈 의존을 추가하지 않는다.
 
@@ -607,15 +607,13 @@ raw 조회 인덱스 설치는 writer 준비 경로가 소유하며 query-only r
 
 공식 같은 언어 원격·manifest·hash/mode·일반 경로, 로컬 소스 충돌·설치 변조·다른 갱신의 잠금 검사는 유지하되 작업싸이클 종료는 업데이트 조건으로 삼지 않는다. 설치 무결성과 싸이클 자료 유효성을 구분하고 연결·연결 대기 상태·DB·기록을 보존한다. 빌드 전후에는 설치 신원·실행파일·훅·stable gate만 비교하며, 그동안 바뀐 정상 연결은 설치기가 잠금 아래 최신 값으로 보존한다. 도구가 없거나 구버전이 새 경로를 거절하거나 fetch 전에 작업싸이클 종료를 요구하면 [README의 공식 임시 updater 실행 절차](../README.md#업데이트와-로컬-자료)로 한 번 전환한다. 기존 파일 편집·싸이클 종료를 요구하지 않으며 이후 파일 추가 때문에 이 절차를 반복하지 않는다. 새 게시만으로 이미 실행 중인 구버전이 고쳐졌다고 설명하지 않는다.
 
-소스판 CLI는 `ody`, 빌드 대상은 `apps/ody-bootstrap`이다. `.xavi`와 xavi gate/payload 파일명·wrapper 형식은 설치 호환 계약으로 유지한다. `apps/xavi-bootstrap/Cargo.toml`은 이전 gate/실행파일의 소스 루트 확인을 위한 호환 표식이며 현재 빌드 대상이 아니다. 소스판 `project_context`의 설치된 훅 진입과 기존 설치 관리 진입은 문서·소스 파일명 대신 canonical Git 루트·실행파일 위치와 manager의 receipt/해시/설정 검증을 사용한다. 최초 설치의 소스 표식 확인은 유지한다. 문서명 변경이 동결된 gate에서 최신 payload로 넘어가는 과정을 차단하면 안 된다.
+이 저장소의 CLI는 `ody`, 빌드 대상은 `apps/ody-bootstrap`이다. `.xavi`와 xavi gate/payload 파일명·wrapper 형식은 설치 호환 계약으로 유지한다. `apps/xavi-bootstrap/Cargo.toml`은 이전 gate/실행파일의 소스 루트 확인을 위한 호환 표식이며 현재 빌드 대상이 아니다. `project_context`의 설치된 훅 진입과 기존 설치 관리 진입은 문서·소스 파일명 대신 canonical Git 루트·실행파일 위치와 manager의 receipt/해시/설정 검증을 사용한다. 최초 설치의 소스 표식 확인은 유지한다. 문서명 변경이 동결된 gate에서 최신 payload로 넘어가는 과정을 차단하면 안 된다.
 
-소스판의 새 설치 receipt/gate 형식은 v3이며 v1/v2는 `setup-plan/setup`의 정식 전환으로 올린다. `project_codex_hook_store/gate_upgrade.rs`는 새 해시 경로에 gate/payload를 저장하고 기존 실행파일을 덮어쓰지 않는다. 설치 ID·원래 사용자 훅·active/pending·DB를 유지하며 관리 wrapper·receipt·저장된 정의만 동결 계획대로 바꾼다. 과거 v1→v2 pending journal은 검증된 원래 artifact로 원래 v2 완료까지 먼저 재개한 뒤 별도 v3 전환을 수행한다. 원래 artifact 유실/변조·외부 수정·현재 소유 잠금은 우회하지 않는다. `setup-plan`은 재개 중에도 읽기 전용이다. 전환 중 훅 진입/연결 변경을 차단하며 같은 형식의 일반 payload 갱신은 gate/wrapper를 유지한다. 캐시된 구 gate는 새 세션이 필요하고 `fresh_session_required`를 표시한다. 영수증 정상만으로 새 호스트 적재 성공을 주장하지 않는다.
-
-macOS 베타 0.1.6부터는 전용 v4 영수증의 `project_identity_sha256`이 설치 ID·저장된 언어·정규 경로와 Ody 루트·직속 `project/`의 파일 식별자를 묶는다. 폴더 교체, 다른 설치의 영수증, 외부 연결이나 훼손이 확인되면 설치 ID를 새로 발급해 덮지 않는다. 구형 프로젝트를 처음 전환할 때는 두 기존 Git 디렉터리를 원래 위치에 둔다. 전환 뒤에도 기존 이력은 보존하고 새 프로젝트에 Git을 강제하지 않는다.
+GitHub에서 복제한 Ody의 새 설치 receipt/gate 형식은 v3이며 v1/v2는 `setup-plan/setup`의 정식 전환으로 올린다. `project_codex_hook_store/gate_upgrade.rs`는 새 해시 경로에 gate/payload를 저장하고 기존 실행파일을 덮어쓰지 않는다. 설치 ID·원래 사용자 훅·active/pending·DB를 유지하며 관리 wrapper·receipt·저장된 정의만 동결 계획대로 바꾼다. 과거 v1→v2 pending journal은 검증된 원래 artifact로 원래 v2 완료까지 먼저 재개한 뒤 별도 v3 전환을 수행한다. 원래 artifact 유실/변조·외부 수정·현재 소유 잠금은 우회하지 않는다. `setup-plan`은 재개 중에도 읽기 전용이다. 전환 중 훅 진입/연결 변경을 차단하며 같은 형식의 일반 payload 갱신은 gate/wrapper를 유지한다. 캐시된 구 gate는 새 세션이 필요하고 `fresh_session_required`를 표시한다. 영수증 정상만으로 새 호스트 적재 성공을 주장하지 않는다.
 
 **고정 gate의 두 채널:** v3는 기존11개 동기 control과 Interrupt를 제외한10개 `--channel observation` async handler를 별도 정의로 설치한다. async timeout15초는 내부 부가 조회/정리의 호스트 창이며 control/Interrupt의 기존 제어 계약은 유지한다. 두 채널 모두 같은 설치 provenance·shell→gate→현재 payload를 검증하고 알 수 없는 채널은 거절한다. v2 gate의 인수 계약에 hooks.json만 덧붙여 전환을 우회하지 않는다. 설치 완료 전 두 채널의 읽기 전용 check를 실행하며 disable/rollback은 원래 사용자 훅 bytes/mode를 복원한다. 실제21개 명령·구 cached wrapper 거절·새 세션 적재·async 실행은 정의 JSON 검사와 별도로 인수한다. async의 관측은 승인/거절·Stop·canonical 권위를 만들지 않는다.
 
-설치 CLI는 완료 응답 전에 실제 설치 gate→payload의 `--check-only true` 진입을 검사한다. 이 검사는 세션 이벤트·사용자 입력·작업 이력을 만들지 않는다. 실제 사용자 설치에는 가짜 성공 이벤트를 넣지 않으며 읽기 전용 진입과 새 Codex 호스트 화면 인수는 구분한다. README의 제삼자 고지는 배포본에 포함된 `THIRD_PARTY_NOTICES`로 연결하고, 의존성 목록을 `Cargo.lock`과 대조한다.
+설치 CLI는 완료 응답 전에 실제 설치 gate→payload의 `--check-only true` 진입을 검사한다. 이 검사는 세션 이벤트·사용자 입력·작업 이력을 만들지 않는다. 실제 사용자 설치에는 가짜 성공 이벤트를 넣지 않으며 읽기 전용 진입과 새 Codex 호스트 화면 인수는 구분한다. README의 제3자 고지는 배포본에 포함된 `THIRD_PARTY_NOTICES`로 연결하고, 의존성 목록을 `Cargo.lock`과 대조한다.
 
 <a id="guard-05-16-update"></a>
 

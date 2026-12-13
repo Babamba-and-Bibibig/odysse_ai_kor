@@ -4,11 +4,19 @@
 
 **Codex가 무엇을 왜 바꿨고, 어디까지 검사했을까요?**
 
-**Ody는 Codex와 함께 쓰는 개발 하네스입니다.** 프로젝트마다 작업 지침과 도구를 조정할 수 있도록 소스 코드를 공개합니다. 코드를 바꾸기 전에 계획을 승인하고, 작업 후에는 **HTML 보고서**에서 파일별 변경 이유와 검사 결과, 남은 문제를 확인하세요.
+**Ody는 Codex와 함께 쓰는 개발 하네스입니다.** 코드를 바꾸기 전에 계획을 승인하고, 작업 후에는 **HTML 보고서**에서 파일별 변경 이유와 검사 결과, 남은 문제를 확인하세요.
 
-[한국어](https://github.com/Babamba-and-Bibibig/odysse_ai_kor) · [English](https://github.com/Babamba-and-Bibibig/odysse_ai_eng) · [공식 사이트](https://odysse-ai.win/) · [시작 안내](https://odysse-ai.win/?page=start&lang=ko) · [시작 안내(영어)](https://odysse-ai.win/?page=start&lang=en)
+**[비상업적 이용 전용](#license-terms)** · 이 저장소의 소스 코드와 작업 지침을 프로젝트에 맞게 수정할 수 있습니다.
+
+[한국어](https://github.com/Babamba-and-Bibibig/odysse_ai_kor) · [English](https://github.com/Babamba-and-Bibibig/odysse_ai_eng) · [공식 사이트](https://odysse-ai.win/)
 
 **[설치](#install) · [단기기억](#memory) · [첫 요청](#first-task) · [보고서](#report) · [업데이트](#업데이트와-로컬-자료)**
+
+> **사용 전 안내**
+>
+> Ody는 제가 개발을 배우면서 만든 개인 프로젝트입니다. 지금은 다른 프로젝트에 집중하고 있어 당분간 Ody 개발을 쉽니다. 그동안은 **업데이트, 버그 수정, 개별 지원을 제공하지 않습니다.**
+>
+> 처음에는 [작은 예제](#first-task)로 시작해 보세요. 낯선 코드나 명령은 Codex에게 “어떤 파일이 바뀌고, 어떻게 되돌릴 수 있어?”라고 물어보세요. 직접 변경 내용을 확인하고, 필요한 부분은 프로젝트에 맞게 편하게 고쳐 쓰셔도 좋습니다.
 
 ## 요청부터 결과 확인까지
 
@@ -24,9 +32,9 @@
 
 <a id="install"></a>
 
-## 소스 배포판 설치하기
+## GitHub에서 설치하기
 
-**현재는 macOS만 지원합니다.** Codex를 설치하고 로그인하세요. 소스 빌드에는 Bash, Git, Rust 1.88 이상과 Cargo, Python 3, C 컴파일러(`cc`)가 필요합니다. 처음 빌드할 때는 라이브러리를 내려받을 수 있습니다.
+**현재는 macOS만 지원합니다.** Codex를 설치하고 로그인하세요. 설치에 필요한 도구는 Bash, Git, Rust 1.88 이상과 Cargo, Python 3, C 컴파일러(`cc`)입니다.
 
 <details>
 <summary>시작 전 확인할 Codex 설정과 권장 사용 환경</summary>
@@ -38,7 +46,9 @@
 
 </details>
 
-**1. 프로젝트 전용 폴더에 설치합니다.** 아래에서 언어 하나를 고르세요. 이미 복제했다면 `start.command`와 `starter.md`가 있는 Ody 루트에서 `bash start.command`를 실행하세요. 설치가 실패하면 오류를 먼저 해결하세요.
+**1. 한국어 또는 영어 저장소를 선택하세요.** 프로젝트마다 전용 폴더를 사용하세요. 아래에서 선택한 명령을 터미널에 붙여 넣으면 저장소를 복제한 뒤 사용 중인 Mac에서 Ody를 컴파일하고 설치합니다. 처음 실행할 때는 필요한 라이브러리를 내려받을 수 있습니다.
+
+이미 복제했다면 `start.command`와 `starter.md`가 있는 Ody 폴더에서 `bash start.command`만 실행하세요. 설치가 실패하면 오류를 먼저 해결하세요.
 
 <details>
 <summary><strong>한국어판</strong> · 설치 명령 보기</summary>
@@ -62,7 +72,7 @@ git clone https://github.com/Babamba-and-Bibibig/odysse_ai_eng.git &&
 
 </details>
 
-**2. Codex에서 Ody 폴더를 엽니다.** 폴더 신뢰 설정을 확인하고, 설치기가 안내하면 같은 폴더에서 새 세션을 여세요. [설치 확인과 문제 해결](ody_doc/hook-installation.md#hook-install-quick-start)
+**2. Codex에서 복제한 Ody 폴더를 엽니다.** 폴더 신뢰 설정을 확인하고, 터미널에 새 세션을 열라는 안내가 나오면 같은 폴더에서 새 세션을 여세요. [설치 확인과 문제 해결](ody_doc/hook-installation.md#hook-install-quick-start)
 
 > **Codex에서 여는 폴더는 Ody, 제품 파일을 두는 곳은 그 안의 `project/`입니다.** 다른 프로젝트의 `.xavi`나 `.codex`는 복사하지 마세요.
 
@@ -151,18 +161,24 @@ Ody 폴더에서 아래 명령을 실행하고 출력의 `project_report_url` �
 
 <a id="license-terms"></a>
 
-## 제삼자 고지
+## 이용 조건
 
-Ody에서 사용하는 라이브러리와 각 라이선스는 [제삼자 구성요소 안내](THIRD_PARTY_NOTICES)에서 확인하세요.
+Ody의 코드와 문서는 비상업적 목적으로만 사용·복사·수정·재배포할 수 있습니다. 상업용 제품이나 서비스, 유료 의뢰, 영리 기업의 내부 업무에는 사용할 수 없습니다. 재배포할 때는 이 이용 조건과 기존 저작권·출처 표시를 유지하고 수정한 내용을 밝혀 주세요.
+
+## 제3자 고지
+
+Ody가 사용하는 라이브러리에는 각각의 라이선스가 적용됩니다. [제3자 구성요소와 라이선스 목록](THIRD_PARTY_NOTICES)을 확인하세요.
 
 <a id="업데이트와-로컬-자료"></a>
 
 ## 수신자 업데이트 도구
 
-사용 중인 언어판의 Ody 루트에서 실행하세요. 세 명령 모두 프로그램과 패키지 정보를 갱신합니다.
+> **업데이트 안내** · 업데이트 기능은 그대로 사용할 수 있습니다. 다만 제가 다른 프로젝트에 집중하고 있어 앞으로 새 버전이 나올 가능성은 낮습니다.
+
+이전 버전을 사용 중이라면 Ody 폴더에서 아래 명령 중 하나를 실행하세요. 같은 언어의 GitHub 저장소에 이미 올라와 있는 소스와 패키지 정보를 가져옵니다.
 
 - `./ody update`는 README를 비롯한 기존 Markdown 문서와 `project/` 전체를 보존합니다.
-- `./ody update -ody_doc`은 README, 루트 지침, Ody 기본 문서와 번들 스킬 문서도 공식 배포본으로 교체합니다. `project/`는 그대로 둡니다.
+- `./ody update -ody_doc`은 README, 루트 지침, Ody 기본 문서와 함께 제공되는 스킬 문서까지 최신 버전으로 교체합니다. `project/`는 그대로 둡니다.
 - `./ody update -project_doc`은 `project/doc/`의 **기본 문서 9개를 초기화합니다.** 제품의 목표와 변경 기록, 문제 내역을 초기화하려는 경우에만 사용하세요. 제품 코드, 프로젝트 Git, 직접 추가한 문서는 보존합니다.
 
 두 문서 옵션은 함께 쓸 수 있습니다. 교체 전 파일은 `.xavi/updates/<id>/before/`에 백업됩니다. 로컬 변경이나 구버전 도구 때문에 멈추면 [업데이트와 복구 안내](ody_doc/hook-installation.md#recipient-update-recovery)를 확인하세요.
